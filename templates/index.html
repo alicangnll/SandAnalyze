@@ -67,7 +67,13 @@
       <!-- INSPECTOR WINDOW -->
       <section class="win open" id="win-inspector" data-win="inspector">
         <div class="win-titlebar">
-          <span class="win-title">Inspector</span>
+          <div class="win-title-left">
+            <button class="win-btn win-pane-toggle" data-toggle-pane="win-inspector" data-pane-label="Tree" title="Hide/Show Inspector tree">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
+              <span>Hide Tree</span>
+            </button>
+            <span class="win-title">Inspector</span>
+          </div>
           <div class="win-controls">
             <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
             <button class="win-btn" data-snap="tr" title="Top-Right">TR</button>
@@ -82,7 +88,7 @@
         <div class="win-body">
         <div id="inspector-empty" class="empty-pane">
           <p class="empty-title">No binary selected</p>
-          <p class="empty-sub">Upload a PE, ELF, Mach-O, or raw binary from the sidebar to inspect headers, sections, disassembly, strings, and hex.</p>
+          <p class="empty-sub">Upload a PE, ELF, Mach-O, or raw binary from the sidebar to inspect headers, sections, disassembly, entropy, signatures, strings, and hex.</p>
         </div>
 
         <div id="inspector-content" class="inspector-wrap hidden">
@@ -107,70 +113,369 @@
             <div class="kv"><span class="k">Profile</span><span class="v mono" id="stat-hint">—</span></div>
           </div>
 
-          <div class="hash-strip" id="insp-hashes"></div>
+          <div class="die-split">
+            <!-- DIE-style Left Navigation Tree -->
+            <nav class="die-tree" id="inspector-tree" aria-label="Binary Structure Tree">
+              <button class="die-node" data-subtab="hexdump"><span class="die-tag">HEX</span><span>Hex</span></button>
+              <button class="die-node active" data-subtab="disasm"><span class="die-tag">ASM</span><span>Disasm</span></button>
+              <button class="die-node" data-subtab="summary"><span class="die-tag">SUM</span><span>Summary</span></button>
+              <button class="die-node" data-subtab="strings"><span class="die-tag">STR</span><span>Strings</span></button>
+              <button class="die-node" data-subtab="signatures"><span class="die-tag">SIG</span><span>Signatures</span></button>
+              <button class="die-node" data-subtab="memmap"><span class="die-tag">MEM</span><span>Memory Map</span></button>
+              <button class="die-node" data-subtab="entropy"><span class="die-tag">ENT</span><span>Entropy</span></button>
+              <button class="die-node" data-subtab="extractor"><span class="die-tag">EXT</span><span>Extractor</span></button>
+              <button class="die-node" data-subtab="search"><span class="die-tag">SRC</span><span>Search</span></button>
+              <button class="die-node" data-subtab="tools"><span class="die-tag">UTL</span><span>Tools</span></button>
 
-          <div class="subbar">
-            <div class="subtabs">
-              <button class="subtab active" data-subtab="disasm">Disassembly</button>
-              <button class="subtab" data-subtab="peinfo">PE &amp; Signatures</button>
-              <button class="subtab" data-subtab="sections">Sections &amp; Imports</button>
-              <button class="subtab" data-subtab="strings">Strings</button>
-              <button class="subtab" data-subtab="hexdump">Hex</button>
-            </div>
-          </div>
+              <div class="die-sep pe-only-tree"></div>
+              <button class="die-node pe-only-tree" data-subtab="dos_header"><span class="die-tag">HDR</span><span>IMAGE_DOS_HEADER</span></button>
+              <button class="die-node pe-only-tree" data-subtab="dos_stub"><span class="die-tag">16B</span><span>DOS Stub</span></button>
 
-          <div class="subview active" id="subtab-disasm">
-            <div class="table-scroll">
-              <table class="grid-table mono">
-                <thead>
-                  <tr>
-                    <th style="width: 110px">Address</th>
-                    <th style="width: 210px">Bytes</th>
-                    <th style="width: 90px">Mnemonic</th>
-                    <th>Operands</th>
-                  </tr>
-                </thead>
-                <tbody id="insp-disasm-body"></tbody>
-              </table>
-            </div>
-          </div>
+              <div class="die-group pe-only-tree" data-group="nt_headers">
+                <button class="die-node die-branch" data-subtab="file_header" data-toggle-group="nt_headers">
+                  <span class="die-caret">▾</span><span class="die-tag">NT</span><span>IMAGE_NT_HEADERS</span>
+                </button>
+                <div class="die-children">
+                  <button class="die-node" data-subtab="file_header"><span class="die-tag">FH</span><span>IMAGE_FILE_HEADER</span></button>
+                  <div class="die-group" data-group="opt_header">
+                    <button class="die-node die-branch" data-subtab="opt_header" data-toggle-group="opt_header">
+                      <span class="die-caret">▾</span><span class="die-tag">OH</span><span>IMAGE_OPTIONAL_HEADER</span>
+                    </button>
+                    <div class="die-children">
+                      <button class="die-node" data-subtab="data_dirs"><span class="die-tag">DIR</span><span>IMAGE_DIRECTORY_ENTRIES</span></button>
+                    </div>
+                  </div>
+                </div>
+              </div>
 
-          <div class="subview" id="subtab-peinfo">
-            <div class="activity-scroll" id="insp-peinfo-body">
-              <div class="empty-line">No PE metadata available for this binary.</div>
-            </div>
-          </div>
+              <div class="die-group" data-group="sections">
+                <button class="die-node die-branch" data-subtab="sections" data-toggle-group="sections">
+                  <span class="die-caret">▾</span><span class="die-tag">SEC</span><span>Sections</span>
+                </button>
+                <div class="die-children">
+                  <button class="die-node" data-subtab="sections_info"><span class="die-tag">INF</span><span>Info</span></button>
+                </div>
+              </div>
 
-          <div class="subview" id="subtab-sections">
-            <div class="split-vertical">
-              <div class="pane">
-                <div class="pane-head">Sections</div>
+              <div class="die-group" data-group="imports">
+                <button class="die-node die-branch" data-subtab="imports" data-toggle-group="imports">
+                  <span class="die-caret">▾</span><span class="die-tag">IMP</span><span>Imports</span>
+                </button>
+                <div class="die-children">
+                  <button class="die-node" data-subtab="imports_info"><span class="die-tag">INF</span><span>Info</span></button>
+                </div>
+              </div>
+
+              <button class="die-node pe-only-tree" data-subtab="exports"><span class="die-tag">EXP</span><span>Exports</span></button>
+              <button class="die-node pe-only-tree" data-subtab="exceptions"><span class="die-tag">EXC</span><span>Exceptions</span></button>
+
+              <div class="die-group pe-only-tree" data-group="tls">
+                <button class="die-node die-branch" data-subtab="tls" data-toggle-group="tls">
+                  <span class="die-caret">▾</span><span class="die-tag">TLS</span><span>TLS</span>
+                </button>
+                <div class="die-children">
+                  <button class="die-node" data-subtab="tls_callbacks"><span class="die-tag">CB</span><span>TLS Callbacks</span></button>
+                </div>
+              </div>
+            </nav>
+
+            <!-- Right Detail Pane -->
+            <div class="die-main">
+              <!-- HEX -->
+              <div class="subview" id="subtab-hexdump">
+                <div class="filter-bar">
+                  <label class="muted">Offset</label>
+                  <input type="text" id="hex-offset-input" class="mono" value="0x0" style="width:110px" />
+                  <label class="muted">Length</label>
+                  <select id="hex-length-select" style="width:96px">
+                    <option value="512">512 B</option>
+                    <option value="1024" selected>1 KB</option>
+                    <option value="4096">4 KB</option>
+                    <option value="8192">8 KB</option>
+                  </select>
+                  <button class="btn btn-sm" id="hex-go-btn">Go</button>
+                  <button class="btn btn-sm" id="hex-prev-btn">Prev</button>
+                  <button class="btn btn-sm" id="hex-next-btn">Next</button>
+                  <span class="mono muted" id="hex-range-info"></span>
+                </div>
+                <pre class="mono-view" id="insp-hexdump-box"></pre>
+              </div>
+
+              <!-- DISASM -->
+              <div class="subview active" id="subtab-disasm">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead>
+                      <tr>
+                        <th style="width: 110px">Address</th>
+                        <th style="width: 210px">Bytes</th>
+                        <th style="width: 90px">Mnemonic</th>
+                        <th>Operands</th>
+                      </tr>
+                    </thead>
+                    <tbody id="insp-disasm-body"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- SUMMARY / HASHES -->
+              <div class="subview" id="subtab-summary">
+                <div class="activity-scroll" id="insp-summary-body"></div>
+              </div>
+
+              <!-- STRINGS -->
+              <div class="subview" id="subtab-strings">
+                <div class="filter-bar">
+                  <input type="text" id="strings-filter" placeholder="Filter ASCII &amp; UTF-16LE strings..." />
+                  <span class="mono muted" id="strings-count">0</span>
+                </div>
+                <pre class="mono-view" id="insp-strings-box"></pre>
+              </div>
+
+              <!-- SIGNATURES (Packer/Compiler + Authenticode) -->
+              <div class="subview" id="subtab-signatures">
+                <div class="activity-scroll" id="insp-signatures-body"></div>
+              </div>
+
+              <!-- MEMORY MAP -->
+              <div class="subview" id="subtab-memmap">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead>
+                      <tr>
+                        <th>Region</th>
+                        <th>VA Start</th>
+                        <th>VA End</th>
+                        <th>RVA</th>
+                        <th>Virtual Size</th>
+                        <th>Raw Offset</th>
+                        <th>Raw Size</th>
+                        <th>Perms</th>
+                      </tr>
+                    </thead>
+                    <tbody id="insp-memmap-body"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- ENTROPY -->
+              <div class="subview" id="subtab-entropy">
+                <div class="activity-scroll" id="insp-entropy-body"></div>
+              </div>
+
+              <!-- EXTRACTOR -->
+              <div class="subview" id="subtab-extractor">
                 <div class="table-scroll">
                   <table class="grid-table">
                     <thead>
-                      <tr><th>Name</th><th>Virtual Addr</th><th>Virtual Size</th><th>Raw Size</th><th>Entropy</th></tr>
+                      <tr>
+                        <th>Artifact</th>
+                        <th>Kind</th>
+                        <th>Type / Magic</th>
+                        <th>Offset</th>
+                        <th>Size</th>
+                        <th>Entropy</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody id="insp-extractor-body"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- SEARCH -->
+              <div class="subview" id="subtab-search">
+                <form class="filter-bar" id="insp-search-form">
+                  <select id="insp-search-mode" style="width:110px">
+                    <option value="ascii">ASCII</option>
+                    <option value="utf16">UTF-16LE</option>
+                    <option value="hex">Hex Bytes</option>
+                  </select>
+                  <input type="text" id="insp-search-input" class="mono" placeholder="Search pattern (e.g. CreateProcess or 4d 5a 90 00)..." />
+                  <button type="submit" class="btn btn-sm btn-primary">Search</button>
+                  <span class="mono muted" id="insp-search-count"></span>
+                </form>
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead>
+                      <tr>
+                        <th style="width:110px">Offset</th>
+                        <th>Hex Context</th>
+                        <th>ASCII</th>
+                        <th style="width:70px">Hex</th>
+                      </tr>
+                    </thead>
+                    <tbody id="insp-search-body">
+                      <tr><td colspan="4" class="muted">Enter a pattern and click Search.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- TOOLS (RVA/VA/Offset Converter + Decoder) -->
+              <div class="subview" id="subtab-tools">
+                <div class="activity-scroll">
+                  <div class="activity-block">
+                    <div class="pane-head">PE Address Converter (File Offset / RVA / VA)</div>
+                    <div class="tools-form">
+                      <div class="field-row">
+                        <select id="tool-addr-kind">
+                          <option value="rva">Input: RVA</option>
+                          <option value="va">Input: Virtual Address (VA)</option>
+                          <option value="offset">Input: File Offset</option>
+                        </select>
+                        <input type="text" id="tool-addr-input" class="mono" placeholder="e.g. 0x1000" />
+                        <button class="btn btn-sm btn-primary" id="tool-addr-btn" type="button">Convert</button>
+                      </div>
+                      <pre id="tool-addr-out">Select a PE binary and enter an address to convert.</pre>
+                    </div>
+                  </div>
+                  <div class="activity-block">
+                    <div class="pane-head">Data Decoder / Encoder (Base64 / Hex / XOR)</div>
+                    <div class="tools-form">
+                      <div class="field-row">
+                        <select id="tool-dec-mode">
+                          <option value="b64dec">Base64 Decode</option>
+                          <option value="b64enc">Base64 Encode</option>
+                          <option value="hex2str">Hex to ASCII</option>
+                          <option value="str2hex">ASCII to Hex</option>
+                          <option value="xor">XOR (Hex Data + Hex Key)</option>
+                        </select>
+                        <input type="text" id="tool-dec-key" class="mono" placeholder="XOR hex key (e.g. 5a)" />
+                        <button class="btn btn-sm btn-primary" id="tool-dec-btn" type="button">Run</button>
+                      </div>
+                      <textarea id="tool-dec-input" class="mono" rows="3" placeholder="Input text or hex bytes..."></textarea>
+                      <pre id="tool-dec-out"></pre>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- IMAGE_DOS_HEADER -->
+              <div class="subview" id="subtab-dos_header">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead>
+                      <tr><th>Offset</th><th>Field</th><th>Type</th><th>Value</th><th>Description</th></tr>
+                    </thead>
+                    <tbody id="insp-dos-header-body"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- DOS STUB -->
+              <div class="subview" id="subtab-dos_stub">
+                <div class="activity-scroll" id="insp-dos-stub-body"></div>
+              </div>
+
+              <!-- IMAGE_FILE_HEADER -->
+              <div class="subview" id="subtab-file_header">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead>
+                      <tr><th>Field</th><th>Type</th><th>Value</th><th>Description</th></tr>
+                    </thead>
+                    <tbody id="insp-file-header-body"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- IMAGE_OPTIONAL_HEADER -->
+              <div class="subview" id="subtab-opt_header">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead>
+                      <tr><th>Field</th><th>Type</th><th>Value</th><th>Description</th></tr>
+                    </thead>
+                    <tbody id="insp-opt-header-body"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- IMAGE_DIRECTORY_ENTRIES -->
+              <div class="subview" id="subtab-data_dirs">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead>
+                      <tr><th>#</th><th>Directory</th><th>RVA</th><th>Size</th><th>Section</th></tr>
+                    </thead>
+                    <tbody id="insp-data-dirs-body"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- SECTIONS -->
+              <div class="subview" id="subtab-sections">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead>
+                      <tr><th>Name</th><th>Virtual Addr</th><th>Virtual Size</th><th>Raw Offset</th><th>Raw Size</th><th>Perms</th><th>Characteristics</th><th>Entropy</th></tr>
                     </thead>
                     <tbody id="insp-sections-body"></tbody>
                   </table>
                 </div>
               </div>
-              <div class="pane">
-                <div class="pane-head">Imports</div>
-                <div id="insp-imports-body" class="imports-wrap"></div>
+
+              <!-- SECTIONS INFO -->
+              <div class="subview" id="subtab-sections_info">
+                <div class="activity-scroll" id="insp-sections-info-body"></div>
+              </div>
+
+              <!-- IMPORTS -->
+              <div class="subview" id="subtab-imports">
+                <div class="filter-bar">
+                  <input type="text" id="imports-filter" placeholder="Filter imported DLLs or API functions..." />
+                  <span class="mono muted" id="imports-count">0</span>
+                </div>
+                <div id="insp-imports-body" class="imports-wrap" style="flex:1;overflow:auto"></div>
+              </div>
+
+              <!-- IMPORTS INFO -->
+              <div class="subview" id="subtab-imports_info">
+                <div class="activity-scroll" id="insp-imports-info-body"></div>
+              </div>
+
+              <!-- EXPORTS -->
+              <div class="subview" id="subtab-exports">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead>
+                      <tr><th style="width:80px">Ordinal</th><th style="width:140px">Address</th><th>Function Name</th></tr>
+                    </thead>
+                    <tbody id="insp-exports-body"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- EXCEPTIONS (.pdata) -->
+              <div class="subview" id="subtab-exceptions">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead>
+                      <tr><th style="width:70px">#</th><th>BeginAddress</th><th>EndAddress</th><th>Size</th><th>UnwindInfo</th></tr>
+                    </thead>
+                    <tbody id="insp-exceptions-body"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- TLS -->
+              <div class="subview" id="subtab-tls">
+                <div class="activity-scroll" id="insp-tls-body"></div>
+              </div>
+
+              <!-- TLS CALLBACKS -->
+              <div class="subview" id="subtab-tls_callbacks">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead>
+                      <tr><th style="width:70px">#</th><th>Callback VA</th><th>RVA</th><th>Section</th></tr>
+                    </thead>
+                    <tbody id="insp-tls-cb-body"></tbody>
+                  </table>
+                </div>
               </div>
             </div>
-          </div>
-
-          <div class="subview" id="subtab-strings">
-            <div class="filter-bar">
-              <input type="text" id="strings-filter" placeholder="Filter strings..." />
-              <span class="mono muted" id="strings-count">0</span>
-            </div>
-            <pre class="mono-view" id="insp-strings-box"></pre>
-          </div>
-
-          <div class="subview" id="subtab-hexdump">
-            <pre class="mono-view" id="insp-hexdump-box"></pre>
           </div>
         </div>
         </div>

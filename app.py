@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import os
 from flask import Flask, jsonify, render_template, request, send_file
 from werkzeug.utils import secure_filename
@@ -11,7 +12,13 @@ from sandanalyze import __version__
 from sandanalyze.ai_agent import get_providers_status, list_provider_models, load_dotenv, run_ai_chat
 from sandanalyze.cfg import analyze_cfg
 from sandanalyze.engine import SandboxManager
-from sandanalyze.inspector import disassemble_bytes, inspect_binary
+from sandanalyze.inspector import (
+    disassemble_bytes,
+    extract_artifact,
+    inspect_binary,
+    read_hex_slice,
+    search_binary,
+)
 from sandanalyze.mcp_server import SandAnalyzeMCP
 from sandanalyze.qdb_manager import QdbManager
 from sandanalyze.yara_engine import YaraManager
@@ -84,6 +91,65 @@ def api_inspect_sample(filename: str):
         return jsonify({"error": "Sample not found"}), 404
     except Exception as exc:
         return jsonify({"error": f"Inspection failed: {exc}"}), 500
+
+
+@app.route("/api/inspect/<path:filename>/hex", methods=["GET"])
+def api_inspect_hex(filename: str):
+    try:
+        path = manager.resolve_sample_path(filename)
+        off_str = request.args.get("offset", "0").strip() or "0"
+        len_str = request.args.get("length", "1024").strip() or "1024"
+        offset = int(off_str, 0)
+        length = int(len_str, 0)
+        return jsonify(read_hex_slice(path, offset=offset, length=length))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": f"Invalid offset/length: {exc}"}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Hex read failed: {exc}"}), 500
+
+
+@app.route("/api/inspect/<path:filename>/search", methods=["POST"])
+def api_inspect_search(filename: str):
+    try:
+        path = manager.resolve_sample_path(filename)
+        payload = request.get_json(silent=True) or {}
+        query = str(payload.get("query", ""))
+        mode = str(payload.get("mode", "ascii"))
+        return jsonify(search_binary(path, query=query, mode=mode))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Search failed: {exc}"}), 500
+
+
+@app.route("/api/inspect/<path:filename>/extract", methods=["GET", "POST"])
+def api_inspect_extract(filename: str):
+    try:
+        path = manager.resolve_sample_path(filename)
+        if request.method == "POST":
+            payload = request.get_json(silent=True) or {}
+            kind = str(payload.get("kind", "resource"))
+            index = int(payload.get("index", 0))
+            out_name, raw = extract_artifact(path, kind=kind, index=index)
+            safe = secure_filename(out_name) or "extracted.bin"
+            dst = os.path.join(manager.uploads_dir, safe)
+            with open(dst, "wb") as f:
+                f.write(raw)
+            return jsonify({"message": f"Extracted to samples as {safe}", "filename": safe, "size": len(raw)}), 201
+        kind = request.args.get("kind", "resource")
+        index = int(request.args.get("index", "0"))
+        out_name, raw = extract_artifact(path, kind=kind, index=index)
+        return send_file(io.BytesIO(raw), as_attachment=True, download_name=out_name, mimetype="application/octet-stream")
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Extraction failed: {exc}"}), 500
 
 
 @app.route("/api/cfg/<path:filename>", methods=["GET"])

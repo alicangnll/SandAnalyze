@@ -348,10 +348,21 @@ function initWindowManager() {
   syncNavTabs();
 }
 
-$$(".subtab").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    $$(".subtab").forEach((b) => b.classList.toggle("active", b === btn));
-    $$(".subview").forEach((v) => v.classList.toggle("active", v.id === `subtab-${btn.dataset.subtab}`));
+function switchInspectorView(subtab) {
+  $$("#inspector-tree .die-node").forEach((n) => n.classList.toggle("active", n.dataset.subtab === subtab));
+  $$("#win-inspector .subview").forEach((v) => v.classList.toggle("active", v.id === `subtab-${subtab}`));
+}
+
+$$("#inspector-tree .die-node").forEach((btn) => {
+  btn.addEventListener("click", (e) => {
+    const groupName = btn.dataset.toggleGroup;
+    if (groupName && (e.target.classList.contains("die-caret") || btn.classList.contains("active"))) {
+      const grp = btn.closest(".die-group");
+      if (grp) grp.classList.toggle("collapsed");
+    }
+    if (btn.dataset.subtab) {
+      switchInspectorView(btn.dataset.subtab);
+    }
   });
 });
 
@@ -546,10 +557,10 @@ function renderInspection(r) {
   $("#stat-entropy").textContent = `${r.entropy}`;
   $("#stat-hint").textContent = r.platform_hint || "—";
 
-  $("#insp-hashes").innerHTML = ["md5", "sha1", "sha256"]
-    .map((k) => `<span><strong>${k.toUpperCase()}</strong>${escapeHtml(r.hashes?.[k] || "")}</span>`)
-    .join("");
+  const isPe = (r.format || "").startsWith("PE");
+  $$("#inspector-tree .pe-only-tree").forEach((el) => el.classList.toggle("hidden", !isPe));
 
+  // 1. Disasm
   const disasm = r.disassembly || [];
   $("#insp-disasm-body").innerHTML = disasm.length
     ? disasm
@@ -565,102 +576,545 @@ function renderInspection(r) {
         .join("")
     : `<tr><td colspan="4" class="muted">No disassembly available.</td></tr>`;
 
-  renderPeMetadata(r);
+  // 2. Hex (initial slice)
+  $("#hex-offset-input").value = "0x0";
+  const hexRows = r.hexdump || [];
+  $("#insp-hexdump-box").textContent = hexRows.map((row) => `${row.offset}  ${row.hex}  |${row.ascii}|`).join("\n");
+  $("#hex-range-info").textContent = `0x0 – 0x${Math.min(r.size || 0, hexRows.length * 16).toString(16)} / ${formatBytes(r.size || 0)}`;
 
+  // 3. Summary & Hashes
+  renderSummary(r);
+
+  // 4. Strings
+  renderStrings();
+
+  // 5. Signatures (Packers/Compilers + Authenticode)
+  renderSignatures(r);
+
+  // 6. Memory Map
+  const mmap = r.memory_map || [];
+  $("#insp-memmap-body").innerHTML = mmap.length
+    ? mmap
+        .map(
+          (m) => `
+          <tr>
+            <td>${escapeHtml(m.name)}</td>
+            <td>${escapeHtml(m.va_start)}</td>
+            <td>${escapeHtml(m.va_end)}</td>
+            <td>${escapeHtml(m.rva)}</td>
+            <td>${formatBytes(m.virtual_size)}</td>
+            <td>${escapeHtml(m.raw_offset)}</td>
+            <td>${formatBytes(m.raw_size)}</td>
+            <td>${escapeHtml(m.perms)}</td>
+          </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="8" class="muted">No virtual memory map available for this format.</td></tr>`;
+
+  // 7. Entropy Profile
+  renderEntropy(r);
+
+  // 8. Extractor
+  renderExtractor(r);
+
+  // 9. Reset Search table
+  $("#insp-search-count").textContent = "";
+  $("#insp-search-body").innerHTML = `<tr><td colspan="4" class="muted">Enter a pattern and click Search.</td></tr>`;
+
+  // 10. PE Headers (DOS Header, DOS Stub, File Header, Optional Header, Data Directories)
+  const dosHdr = r.dos_header || [];
+  $("#insp-dos-header-body").innerHTML = dosHdr.length
+    ? dosHdr
+        .map(
+          (f) => `<tr><td>${escapeHtml(f.offset)}</td><td><strong>${escapeHtml(f.name)}</strong></td><td class="muted">${escapeHtml(f.type)}</td><td>${escapeHtml(f.value)}</td><td class="muted">${escapeHtml(f.desc)}</td></tr>`
+        )
+        .join("")
+    : `<tr><td colspan="5" class="muted">No IMAGE_DOS_HEADER available.</td></tr>`;
+
+  const stub = r.dos_stub;
+  if (stub && stub.size > 0) {
+    const stubHex = (stub.hexdump || []).map((row) => `${row.offset}  ${row.hex}  |${row.ascii}|`).join("\n");
+    const stubAsm = (stub.disassembly || []).map((i) => `${i.address}  ${i.bytes.padEnd(20)}  ${i.mnemonic} ${i.op_str}`).join("\n");
+    $("#insp-dos-stub-body").innerHTML = `
+      <div class="activity-block"><div class="pane-head">DOS Stub Hex (${stub.offset}, ${stub.size} bytes)</div><pre>${escapeHtml(stubHex)}</pre></div>
+      <div class="activity-block"><div class="pane-head">16-bit Real Mode Disassembly</div><pre>${escapeHtml(stubAsm || "No 16-bit instructions decoded.")}</pre></div>
+    `;
+  } else {
+    $("#insp-dos-stub-body").innerHTML = `<div class="empty-line">No DOS stub present.</div>`;
+  }
+
+  const fileHdr = r.file_header || [];
+  $("#insp-file-header-body").innerHTML = fileHdr.length
+    ? fileHdr
+        .map((f) => `<tr><td><strong>${escapeHtml(f.name)}</strong></td><td class="muted">${escapeHtml(f.type)}</td><td>${escapeHtml(f.value)}</td><td class="muted">${escapeHtml(f.desc)}</td></tr>`)
+        .join("")
+    : `<tr><td colspan="4" class="muted">No IMAGE_FILE_HEADER available.</td></tr>`;
+
+  const optHdr = r.optional_header || [];
+  $("#insp-opt-header-body").innerHTML = optHdr.length
+    ? optHdr
+        .map((f) => `<tr><td><strong>${escapeHtml(f.name)}</strong></td><td class="muted">${escapeHtml(f.type)}</td><td>${escapeHtml(f.value)}</td><td class="muted">${escapeHtml(f.desc)}</td></tr>`)
+        .join("")
+    : `<tr><td colspan="4" class="muted">No IMAGE_OPTIONAL_HEADER available.</td></tr>`;
+
+  const dirs = r.data_directories || [];
+  $("#insp-data-dirs-body").innerHTML = dirs.length
+    ? dirs
+        .map(
+          (d) => `
+          <tr class="${d.size > 0 ? "" : "muted"}">
+            <td>${d.index}</td>
+            <td>${escapeHtml(d.name)}</td>
+            <td>${escapeHtml(d.rva)}</td>
+            <td>${formatBytes(d.size)}</td>
+            <td>${escapeHtml(d.section)}</td>
+          </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="5" class="muted">No IMAGE_DIRECTORY_ENTRIES available.</td></tr>`;
+
+  // 11. Sections & Sections Info
   const sections = r.sections || [];
   $("#insp-sections-body").innerHTML = sections.length
     ? sections
         .map(
           (s) => `
           <tr>
-            <td class="mono">${escapeHtml(s.name)}</td>
-            <td class="mono">${escapeHtml(s.virtual_address)}</td>
+            <td><strong>${escapeHtml(s.name)}</strong></td>
+            <td>${escapeHtml(s.virtual_address)}</td>
             <td>${formatBytes(s.virtual_size)}</td>
+            <td>${escapeHtml(s.raw_offset || "—")}</td>
             <td>${formatBytes(s.raw_size)}</td>
-            <td class="mono">${s.entropy}</td>
+            <td>${escapeHtml(s.perms || "—")}</td>
+            <td class="muted">${escapeHtml(s.characteristics || "—")}</td>
+            <td>${s.entropy}</td>
           </tr>`
         )
         .join("")
-    : `<tr><td colspan="5" class="muted">No sections parsed.</td></tr>`;
+    : `<tr><td colspan="8" class="muted">No sections parsed.</td></tr>`;
 
-  const imports = r.imports || [];
-  $("#insp-imports-body").innerHTML = imports.length
-    ? imports
-        .map(
-          (imp) => `
-          <div class="import-group">
-            <strong>${escapeHtml(imp.dll)}</strong>
-            <ul>${imp.functions.map((fn) => `<li>${escapeHtml(fn)}</li>`).join("")}</ul>
-          </div>`
-        )
-        .join("")
-    : `<div class="empty-line">No imports parsed.</div>`;
-
-  renderStrings();
-
-  const hex = (r.hexdump || []).map((row) => `${row.offset}  ${row.hex}  |${row.ascii}|`).join("\n");
-  $("#insp-hexdump-box").textContent = hex || "";
-}
-
-function renderPeMetadata(r) {
-  const box = $("#insp-peinfo-body");
-  if (!r || !(r.format || "").startsWith("PE")) {
-    box.innerHTML = `<div class="empty-line">PE metadata &amp; Authenticode signatures are only available for Windows PE binaries.</div>`;
-    return;
+  if (sections.length) {
+    const rwx = sections.filter((s) => (s.perms || "").includes("w") && (s.perms || "").includes("x")).map((s) => s.name);
+    const highEnt = sections.filter((s) => s.entropy >= 7.0).map((s) => `${s.name} (${s.entropy})`);
+    const lines = [
+      `Section Count       : ${sections.length}`,
+      `RWX Sections        : ${rwx.length ? rwx.join(", ") : "None"}`,
+      `High Entropy (>=7.0): ${highEnt.length ? highEnt.join(", ") : "None"}`,
+      `Total Virtual Size  : ${formatBytes(sections.reduce((a, b) => a + (b.virtual_size || 0), 0))}`,
+      `Total Raw Size      : ${formatBytes(sections.reduce((a, b) => a + (b.raw_size || 0), 0))}`,
+    ];
+    $("#insp-sections-info-body").innerHTML = `<div class="activity-block"><div class="pane-head">Sections Summary</div><pre>${escapeHtml(lines.join("\n"))}</pre></div>`;
+  } else {
+    $("#insp-sections-info-body").innerHTML = `<div class="empty-line">No section information available.</div>`;
   }
 
-  const blocks = [];
+  // 12. Imports & Imports Info
+  $("#imports-filter").value = "";
+  renderImports();
+  const imports = r.imports || [];
+  const totalApis = imports.reduce((acc, g) => acc + (g.functions?.length || 0), 0);
+  const suspiciousList = [
+    "VirtualAlloc", "VirtualAllocEx", "VirtualProtect", "WriteProcessMemory", "CreateRemoteThread",
+    "NtUnmapViewOfSection", "LoadLibrary", "GetProcAddress", "CreateProcess", "WinExec", "ShellExecute",
+    "URLDownloadToFile", "InternetOpen", "CryptEncrypt", "CryptAcquireContext", "IsDebuggerPresent",
+    "CheckRemoteDebuggerPresent", "SetWindowsHookEx", "RegSetValue", "CreateService",
+  ];
+  const foundSusp = [];
+  imports.forEach((g) => {
+    (g.functions || []).forEach((fn) => {
+      if (suspiciousList.some((s) => fn.toLowerCase().includes(s.toLowerCase()))) {
+        foundSusp.push(`${g.dll}!${fn}`);
+      }
+    });
+  });
+  const impInfoLines = [
+    `Imported DLLs       : ${imports.length}`,
+    `Imported Functions  : ${totalApis}`,
+    `Imphash             : ${r.imphash || "—"}`,
+    `Notable / High-Risk : ${foundSusp.length ? foundSusp.join(", ") : "None flagged"}`,
+  ];
+  $("#insp-imports-info-body").innerHTML = `<div class="activity-block"><div class="pane-head">Imports Analysis</div><pre>${escapeHtml(impInfoLines.join("\n"))}</pre></div>`;
 
-  // 1. Authenticode Digital Signature
+  // 13. Exports
+  const exports = r.exports || [];
+  $("#insp-exports-body").innerHTML = exports.length
+    ? exports.map((e) => `<tr><td>${e.ordinal}</td><td>${escapeHtml(e.address)}</td><td>${escapeHtml(e.name)}</td></tr>`).join("")
+    : `<tr><td colspan="3" class="muted">No exports present.</td></tr>`;
+
+  // 14. Exceptions (.pdata)
+  const excs = r.exceptions || [];
+  $("#insp-exceptions-body").innerHTML = excs.length
+    ? excs
+        .map((e) => `<tr><td>${e.index}</td><td>${escapeHtml(e.begin)}</td><td>${escapeHtml(e.end)}</td><td>${formatBytes(e.size)}</td><td>${escapeHtml(e.unwind_info)}</td></tr>`)
+        .join("")
+    : `<tr><td colspan="5" class="muted">No IMAGE_DIRECTORY_ENTRY_EXCEPTION (.pdata) entries present.</td></tr>`;
+
+  // 15. TLS & TLS Callbacks
+  if (r.tls) {
+    const tlsLines = Object.entries(r.tls).map(([k, v]) => `${k.padEnd(24)} : ${v}`).join("\n");
+    $("#insp-tls-body").innerHTML = `<div class="activity-block"><div class="pane-head">IMAGE_TLS_DIRECTORY</div><pre>${escapeHtml(tlsLines)}</pre></div>`;
+  } else {
+    $("#insp-tls-body").innerHTML = `<div class="empty-line">No TLS directory present.</div>`;
+  }
+  const tlsCbs = r.tls_callbacks || [];
+  $("#insp-tls-cb-body").innerHTML = tlsCbs.length
+    ? tlsCbs.map((cb) => `<tr><td>${escapeHtml(cb.index)}</td><td>${escapeHtml(cb.va)}</td><td>${escapeHtml(cb.rva)}</td><td>${escapeHtml(cb.section)}</td></tr>`).join("")
+    : `<tr><td colspan="4" class="muted">No TLS callbacks present.</td></tr>`;
+}
+
+function renderSummary(r) {
+  const hashes = r.hashes || {};
+  const hashLines = [
+    `Filename     : ${r.filename}`,
+    `Size         : ${r.size} bytes (${formatBytes(r.size)})`,
+    `Format       : ${r.format || "—"} (${r.arch || "?"}${r.bits ? ` ${r.bits}-bit` : ""})`,
+    `Entry Point  : ${r.entry_point || "—"}  |  ImageBase: ${r.image_base || "—"}`,
+    `Compile Time : ${r.compile_time || "—"}`,
+    `Subsystem    : ${r.subsystem || "—"}`,
+    `Entropy      : ${r.entropy} (${r.entropy_profile?.status || "—"})`,
+    ``,
+    `CRC32        : ${hashes.crc32 || "—"}`,
+    `MD5          : ${hashes.md5 || "—"}`,
+    `SHA1         : ${hashes.sha1 || "—"}`,
+    `SHA256       : ${hashes.sha256 || "—"}`,
+    `SHA512       : ${hashes.sha512 || "—"}`,
+    `Imphash      : ${r.imphash || "—"}`,
+  ];
+  const blocks = [
+    `<div class="activity-block"><div class="pane-head">File Summary &amp; Cryptographic Hashes</div><pre>${escapeHtml(hashLines.join("\n"))}</pre></div>`,
+  ];
+
+  if (r.mitigations) {
+    const mitLines = Object.entries(r.mitigations)
+      .map(([k, v]) => `${k.padEnd(18)} : ${v ? "ENABLED" : "disabled"}`)
+      .join("\n");
+    blocks.push(`<div class="activity-block"><div class="pane-head">Security Mitigations (DllCharacteristics)</div><pre>${escapeHtml(mitLines)}</pre></div>`);
+  }
+
+  if (r.version_info && Object.keys(r.version_info).length) {
+    blocks.push(`<div class="activity-block"><div class="pane-head">Version Info (VS_VERSIONINFO)</div><pre>${escapeHtml(JSON.stringify(r.version_info, null, 2))}</pre></div>`);
+  }
+  $("#insp-summary-body").innerHTML = blocks.join("");
+}
+
+function renderSignatures(r) {
+  const blocks = [];
+  const sigs = r.signatures || [];
+  if (sigs.length) {
+    const rows = sigs.map((s) => `${s.category.padEnd(22)} | ${s.name.padEnd(24)} | ${s.detail}`).join("\n");
+    blocks.push(`<div class="activity-block"><div class="pane-head">Detected Compilers / Packers / Linkers (${sigs.length})</div><pre>${escapeHtml(rows)}</pre></div>`);
+  } else {
+    blocks.push(`<div class="activity-block"><div class="pane-head">Detected Compilers / Packers / Linkers</div><pre>No known packer or compiler signature matched.</pre></div>`);
+  }
+
+  if (r.rich_header && r.rich_header.length) {
+    const richRows = r.rich_header
+      .map((e) => `${e.prod_id}  build=${String(e.build).padEnd(6)}  count=${String(e.count).padEnd(4)}  ${e.tool}`)
+      .join("\n");
+    blocks.push(`<div class="activity-block"><div class="pane-head">Rich Header Entries (${r.rich_header.length})</div><pre>${escapeHtml(richRows)}</pre></div>`);
+  }
+
   const sig = r.signature || { signed: false, certificates: [] };
-  const sigSummary = sig.signed
+  let sigBody = sig.signed
     ? `SIGNED (${sig.cert_type || "Authenticode"}, offset=${sig.offset}, size=${formatBytes(sig.size)})`
     : "UNSIGNED (no Authenticode certificate directory present)";
-  let sigBody = sigSummary;
   if (sig.certificates && sig.certificates.length) {
     sigBody += "\n\n" + JSON.stringify(sig.certificates, null, 2);
   }
   blocks.push(`<div class="activity-block"><div class="pane-head">Digital Signature (Authenticode)</div><pre>${escapeHtml(sigBody)}</pre></div>`);
 
-  // 2. General PE Header & Mitigations
-  const metaLines = [
-    `Compile Time : ${r.compile_time || "—"}`,
-    `Subsystem    : ${r.subsystem || "—"}`,
-    `Image Base   : ${r.image_base || "—"}`,
-    `Imphash      : ${r.imphash || "—"}`,
-  ];
-  if (r.mitigations) {
-    const flags = Object.entries(r.mitigations)
-      .map(([k, v]) => `${k}=${v ? "ON" : "off"}`)
-      .join("  |  ");
-    metaLines.push(`Mitigations  : ${flags}`);
-  }
-  blocks.push(`<div class="activity-block"><div class="pane-head">PE Headers &amp; Security Mitigations</div><pre>${escapeHtml(metaLines.join("\n"))}</pre></div>`);
-
-  // 3. Version Info
-  if (r.version_info && Object.keys(r.version_info).length) {
-    blocks.push(`<div class="activity-block"><div class="pane-head">Version Info (VS_VERSIONINFO)</div><pre>${escapeHtml(JSON.stringify(r.version_info, null, 2))}</pre></div>`);
-  }
-
-  // 4. Embedded Resources
-  if (r.resources && r.resources.length) {
-    const rows = r.resources
-      .map((res) => `${res.type.padEnd(16)} name=${String(res.name).padEnd(10)} rva=${res.rva.padEnd(10)} size=${formatBytes(res.size).padEnd(10)} entropy=${res.entropy}`)
-      .join("\n");
-    blocks.push(`<div class="activity-block"><div class="pane-head">Embedded Resources (${r.resources.length})</div><pre>${escapeHtml(rows)}</pre></div>`);
-  }
-
-  // 5. Exports & TLS Callbacks
-  if (r.exports && r.exports.length) {
-    const rows = r.exports.map((e) => `[${e.ordinal}] ${e.address}  ${e.name}`).join("\n");
-    blocks.push(`<div class="activity-block"><div class="pane-head">Exports (${r.exports.length})</div><pre>${escapeHtml(rows)}</pre></div>`);
-  }
-  if (r.tls_callbacks && r.tls_callbacks.length) {
-    blocks.push(`<div class="activity-block"><div class="pane-head">TLS Callbacks (${r.tls_callbacks.length})</div><pre>${escapeHtml(r.tls_callbacks.join("\n"))}</pre></div>`);
-  }
-
-  box.innerHTML = blocks.join("");
+  $("#insp-signatures-body").innerHTML = blocks.join("");
 }
+
+function renderEntropy(r) {
+  const prof = r.entropy_profile || { overall: r.entropy || 0, status: "—", blocks: [] };
+  const pts = prof.blocks || [];
+  let svg = "";
+  if (pts.length > 1) {
+    const w = 640;
+    const h = 140;
+    const padX = 8;
+    const padY = 10;
+    const stepX = (w - padX * 2) / (pts.length - 1);
+    const coords = pts.map((p, i) => {
+      const x = (padX + i * stepX).toFixed(1);
+      const y = (h - padY - (Math.min(8, p.entropy) / 8) * (h - padY * 2)).toFixed(1);
+      return `${x},${y}`;
+    });
+    const polyPoints = coords.join(" ");
+    const areaPoints = `${padX},${h - padY} ${polyPoints} ${(padX + (pts.length - 1) * stepX).toFixed(1)},${h - padY}`;
+    const y7 = (h - padY - (7 / 8) * (h - padY * 2)).toFixed(1);
+    svg = `
+      <svg class="entropy-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+        <line x1="0" y1="${y7}" x2="${w}" y2="${y7}" stroke="#7f1d1d" stroke-dasharray="4 4" stroke-width="1"/>
+        <polygon points="${areaPoints}" fill="rgba(96,165,250,0.14)"/>
+        <polyline points="${polyPoints}" fill="none" stroke="#60a5fa" stroke-width="1.6"/>
+        <text x="8" y="${Number(y7) - 3}" fill="#f87171" font-size="9" font-family="monospace">7.0 (packed threshold)</text>
+      </svg>`;
+  }
+
+  const sections = r.sections || [];
+  const secBars = sections.length
+    ? sections
+        .map((s) => {
+          const pct = Math.min(100, Math.round((s.entropy / 8) * 100));
+          const cls = s.entropy >= 7.0 ? "high" : s.entropy >= 6.2 ? "med" : "";
+          return `
+            <div class="entropy-bar-row">
+              <span>${escapeHtml(s.name)}</span>
+              <div class="entropy-bar-track"><div class="entropy-bar-fill ${cls}" style="width:${pct}%"></div></div>
+              <span>${s.entropy.toFixed(4)}</span>
+            </div>`;
+        })
+        .join("")
+    : `<div class="empty-line">No sections for per-section entropy.</div>`;
+
+  $("#insp-entropy-body").innerHTML = `
+    <div class="activity-block">
+      <div class="pane-head">File Entropy Profile — Overall: ${prof.overall} (${escapeHtml(prof.status)})</div>
+      <div class="entropy-chart-wrap">${svg || `<div class="empty-line">Not enough data for entropy graph.</div>`}</div>
+    </div>
+    <div class="activity-block">
+      <div class="pane-head">Per-Section Entropy (0.0 – 8.0)</div>
+      <div>${secBars}</div>
+    </div>`;
+}
+
+function renderExtractor(r) {
+  const items = r.extractables || [];
+  const tbody = $("#insp-extractor-body");
+  if (!items.length) {
+    tbody.innerHTML = `<tr><td colspan="7" class="muted">No embedded PE resources or overlay data detected.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = items
+    .map(
+      (it) => `
+      <tr>
+        <td class="mono"><strong>${escapeHtml(it.name)}</strong></td>
+        <td class="muted">${escapeHtml(it.kind)}</td>
+        <td>${escapeHtml(it.magic)}</td>
+        <td class="mono">${escapeHtml(it.offset)}</td>
+        <td>${formatBytes(it.size)}</td>
+        <td class="mono">${it.entropy}</td>
+        <td>
+          <a class="btn btn-sm" href="/api/inspect/${encodeURIComponent(r.filename)}/extract?kind=${encodeURIComponent(it.kind)}&index=${it.index}">Download</a>
+          <button class="btn btn-sm btn-primary ext-load-btn" data-kind="${escapeHtml(it.kind)}" data-index="${it.index}">Load Sample</button>
+        </td>
+      </tr>`
+    )
+    .join("");
+
+  $$(".ext-load-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        const res = await api(`/api/inspect/${encodeURIComponent(r.filename)}/extract`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ kind: btn.dataset.kind, index: Number(btn.dataset.index) }),
+        });
+        showToast(res.message);
+        await loadSamples();
+      } catch (err) {
+        showToast(`Extract failed: ${err.message}`);
+      }
+    });
+  });
+}
+
+function renderImports() {
+  const imports = state.inspection?.imports || [];
+  const q = ($("#imports-filter").value || "").toLowerCase();
+  let shown = 0;
+  const groups = [];
+  imports.forEach((imp) => {
+    const dllMatch = imp.dll.toLowerCase().includes(q);
+    const funcs = q && !dllMatch ? imp.functions.filter((fn) => fn.toLowerCase().includes(q)) : imp.functions;
+    if (funcs.length || (dllMatch && !q)) {
+      shown += funcs.length;
+      groups.push(`
+        <div class="import-group">
+          <strong>${escapeHtml(imp.dll)} (${funcs.length})</strong>
+          <ul>${funcs.map((fn) => `<li>${escapeHtml(fn)}</li>`).join("")}</ul>
+        </div>`);
+    }
+  });
+  $("#imports-count").textContent = `${shown} APIs`;
+  $("#insp-imports-body").innerHTML = groups.length ? groups.join("") : `<div class="empty-line">No matching imports.</div>`;
+}
+
+$("#imports-filter").addEventListener("input", renderImports);
+
+/* Interactive Hex Navigation */
+async function loadHexAt(offsetVal) {
+  if (!state.selectedSample) return;
+  const len = Number($("#hex-length-select").value) || 1024;
+  try {
+    const res = await api(`/api/inspect/${encodeURIComponent(state.selectedSample)}/hex?offset=${encodeURIComponent(offsetVal)}&length=${len}`);
+    $("#hex-offset-input").value = res.offset_hex;
+    $("#insp-hexdump-box").textContent = (res.rows || []).map((row) => `${row.offset}  ${row.hex}  |${row.ascii}|`).join("\n");
+    $("#hex-range-info").textContent = `${res.offset_hex} – 0x${(res.offset + res.length).toString(16)} / ${formatBytes(res.file_size)}`;
+  } catch (err) {
+    showToast(`Hex read failed: ${err.message}`);
+  }
+}
+
+$("#hex-go-btn").addEventListener("click", () => loadHexAt($("#hex-offset-input").value.trim() || "0"));
+$("#hex-offset-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    loadHexAt($("#hex-offset-input").value.trim() || "0");
+  }
+});
+$("#hex-prev-btn").addEventListener("click", () => {
+  const cur = parseInt($("#hex-offset-input").value, 16) || 0;
+  const step = Number($("#hex-length-select").value) || 1024;
+  loadHexAt(`0x${Math.max(0, cur - step).toString(16)}`);
+});
+$("#hex-next-btn").addEventListener("click", () => {
+  const cur = parseInt($("#hex-offset-input").value, 16) || 0;
+  const step = Number($("#hex-length-select").value) || 1024;
+  loadHexAt(`0x${(cur + step).toString(16)}`);
+});
+
+/* Binary Search */
+$("#insp-search-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!state.selectedSample) return;
+  const query = $("#insp-search-input").value.trim();
+  const mode = $("#insp-search-mode").value;
+  if (!query) return;
+  try {
+    const res = await api(`/api/inspect/${encodeURIComponent(state.selectedSample)}/search`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query, mode }),
+    });
+    $("#insp-search-count").textContent = `${res.count} hit${res.count === 1 ? "" : "s"}${res.truncated ? " (truncated)" : ""}`;
+    const tbody = $("#insp-search-body");
+    tbody.innerHTML = res.hits.length
+      ? res.hits
+          .map(
+            (h) => `
+            <tr>
+              <td>${escapeHtml(h.offset)}</td>
+              <td class="asm-bytes">${escapeHtml(h.hex)}</td>
+              <td>${escapeHtml(h.ascii)}</td>
+              <td><button class="btn btn-sm search-jump-btn" data-offset="${escapeHtml(h.offset)}">Hex</button></td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="4" class="muted">No matches found.</td></tr>`;
+    $$(".search-jump-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchInspectorView("hexdump");
+        loadHexAt(btn.dataset.offset);
+      });
+    });
+  } catch (err) {
+    showToast(`Search failed: ${err.message}`);
+  }
+});
+
+/* Tools: PE Address Converter & Data Decoder */
+$("#tool-addr-btn").addEventListener("click", () => {
+  const r = state.inspection;
+  const out = $("#tool-addr-out");
+  if (!r || !r.sections || !r.sections.length) {
+    out.textContent = "No PE section table available for address conversion.";
+    return;
+  }
+  const rawStr = $("#tool-addr-input").value.trim();
+  const val = Number(rawStr.startsWith("0x") || rawStr.startsWith("0X") ? rawStr : `0x${rawStr}`);
+  if (!Number.isFinite(val) || Number.isNaN(val)) {
+    out.textContent = "Invalid address value (use hex like 0x1000).";
+    return;
+  }
+  const imgBase = BigInt(r.image_base || "0x400000");
+  const kind = $("#tool-addr-kind").value;
+  let rva = null;
+  let offset = null;
+  let secName = "PE Headers / Unmapped";
+
+  if (kind === "va") {
+    rva = Number(BigInt(val) - imgBase);
+  } else if (kind === "rva") {
+    rva = val;
+  }
+
+  if (rva !== null) {
+    for (const s of r.sections) {
+      const sva = parseInt(s.virtual_address, 16);
+      const sraw = parseInt(s.raw_offset || "0", 16);
+      const span = Math.max(s.virtual_size || 0, s.raw_size || 0);
+      if (rva >= sva && rva < sva + span) {
+        offset = sraw + (rva - sva);
+        secName = s.name;
+        break;
+      }
+    }
+    if (offset === null && rva < 0x1000) offset = rva;
+  } else {
+    offset = val;
+    for (const s of r.sections) {
+      const sva = parseInt(s.virtual_address, 16);
+      const sraw = parseInt(s.raw_offset || "0", 16);
+      if (offset >= sraw && offset < sraw + (s.raw_size || 0)) {
+        rva = sva + (offset - sraw);
+        secName = s.name;
+        break;
+      }
+    }
+    if (rva === null && offset < 0x1000) rva = offset;
+  }
+
+  const vaOut = rva !== null && rva >= 0 ? `0x${(imgBase + BigInt(rva)).toString(16)}` : "N/A";
+  const rvaOut = rva !== null && rva >= 0 ? `0x${rva.toString(16)}` : "N/A";
+  const offOut = offset !== null && offset >= 0 ? `0x${offset.toString(16)}` : "N/A";
+  out.textContent = `Section     : ${secName}\nVA          : ${vaOut}\nRVA         : ${rvaOut}\nFile Offset : ${offOut}`;
+});
+
+$("#tool-dec-btn").addEventListener("click", () => {
+  const mode = $("#tool-dec-mode").value;
+  const inp = $("#tool-dec-input").value;
+  const out = $("#tool-dec-out");
+  try {
+    if (mode === "b64dec") {
+      out.textContent = atob(inp.trim());
+    } else if (mode === "b64enc") {
+      out.textContent = btoa(inp);
+    } else if (mode === "hex2str") {
+      const clean = inp.replace(/[^0-9a-fA-F]/g, "");
+      let res = "";
+      for (let i = 0; i < clean.length - 1; i += 2) {
+        const b = parseInt(clean.slice(i, i + 2), 16);
+        res += b >= 32 && b <= 126 ? String.fromCharCode(b) : ".";
+      }
+      out.textContent = res;
+    } else if (mode === "str2hex") {
+      out.textContent = Array.from(inp).map((c) => c.charCodeAt(0).toString(16).padStart(2, "0")).join(" ");
+    } else if (mode === "xor") {
+      const dataClean = inp.replace(/[^0-9a-fA-F]/g, "");
+      const keyClean = ($("#tool-dec-key").value || "").replace(/[^0-9a-fA-F]/g, "");
+      if (!dataClean || !keyClean || dataClean.length % 2 !== 0 || keyClean.length % 2 !== 0) {
+        out.textContent = "Provide valid hex bytes for both input and XOR key.";
+        return;
+      }
+      const keyBytes = [];
+      for (let i = 0; i < keyClean.length; i += 2) keyBytes.push(parseInt(keyClean.slice(i, i + 2), 16));
+      const hexRes = [];
+      let asciiRes = "";
+      for (let i = 0, k = 0; i < dataClean.length; i += 2, k++) {
+        const b = parseInt(dataClean.slice(i, i + 2), 16) ^ keyBytes[k % keyBytes.length];
+        hexRes.push(b.toString(16).padStart(2, "0"));
+        asciiRes += b >= 32 && b <= 126 ? String.fromCharCode(b) : ".";
+      }
+      out.textContent = `HEX   : ${hexRes.join(" ")}\nASCII : ${asciiRes}`;
+    }
+  } catch (err) {
+    out.textContent = `Error: ${err.message}`;
+  }
+});
 
 function renderStrings() {
   const all = state.inspection?.strings || [];

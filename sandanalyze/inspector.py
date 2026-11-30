@@ -1,7 +1,11 @@
 """Static binary inspector for PE, ELF, Mach-O, and raw binaries/shellcode.
 
 Works out-of-the-box with Python stdlib and enriches output when ``pefile``
-and/or ``capstone`` are installed.
+and/or ``capstone`` are installed. Provides DIE-style structural analysis:
+DOS Header, DOS Stub, NT/File/Optional Headers, Data Directories, Sections,
+Imports, Exports, Exceptions (.pdata), TLS & Callbacks, Memory Map, Entropy
+profile, Compiler/Packer Signatures, Resource/Overlay Extractor, Binary Search,
+and interactive Hex slicing.
 """
 
 from __future__ import annotations
@@ -12,6 +16,7 @@ import math
 import os
 import re
 import struct
+import zlib
 from collections import Counter
 from typing import Any
 
@@ -57,6 +62,85 @@ MACHO_CPUS = {
     0x0100000C: ("ARM64", 64),
 }
 
+PE_SUBSYSTEMS = {
+    0: "UNKNOWN",
+    1: "NATIVE (Driver)",
+    2: "WINDOWS_GUI",
+    3: "WINDOWS_CUI (Console)",
+    5: "OS2_CUI",
+    7: "POSIX_CUI",
+    9: "WINDOWS_CE_GUI",
+    10: "EFI_APPLICATION",
+    11: "EFI_BOOT_SERVICE_DRIVER",
+    12: "EFI_RUNTIME_DRIVER",
+    14: "XBOX",
+}
+
+PE_DATA_DIRECTORY_NAMES = [
+    "IMAGE_DIRECTORY_ENTRY_EXPORT",
+    "IMAGE_DIRECTORY_ENTRY_IMPORT",
+    "IMAGE_DIRECTORY_ENTRY_RESOURCE",
+    "IMAGE_DIRECTORY_ENTRY_EXCEPTION",
+    "IMAGE_DIRECTORY_ENTRY_SECURITY",
+    "IMAGE_DIRECTORY_ENTRY_BASERELOC",
+    "IMAGE_DIRECTORY_ENTRY_DEBUG",
+    "IMAGE_DIRECTORY_ENTRY_ARCHITECTURE",
+    "IMAGE_DIRECTORY_ENTRY_GLOBALPTR",
+    "IMAGE_DIRECTORY_ENTRY_TLS",
+    "IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG",
+    "IMAGE_DIRECTORY_ENTRY_BOUND_IMPORT",
+    "IMAGE_DIRECTORY_ENTRY_IAT",
+    "IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT",
+    "IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR",
+    "IMAGE_DIRECTORY_ENTRY_RESERVED",
+]
+
+PE_FILE_CHARACTERISTICS = [
+    (0x0001, "RELOCS_STRIPPED"),
+    (0x0002, "EXECUTABLE_IMAGE"),
+    (0x0004, "LINE_NUMS_STRIPPED"),
+    (0x0008, "LOCAL_SYMS_STRIPPED"),
+    (0x0020, "LARGE_ADDRESS_AWARE"),
+    (0x0100, "32BIT_MACHINE"),
+    (0x0200, "DEBUG_STRIPPED"),
+    (0x0400, "REMOVABLE_RUN_FROM_SWAP"),
+    (0x0800, "NET_RUN_FROM_SWAP"),
+    (0x1000, "SYSTEM"),
+    (0x2000, "DLL"),
+    (0x4000, "UP_SYSTEM_ONLY"),
+]
+
+RICH_PROD_IDS = {
+    0x0001: "Import0",
+    0x0002: "Linker510",
+    0x0004: "Cvtomf510",
+    0x000A: "Utc11_Basic (VC5)",
+    0x001C: "Utc12_C (VC6)",
+    0x001D: "Utc12_CPP (VC6)",
+    0x005A: "Utc13_C (VS2002)",
+    0x005B: "Utc13_CPP (VS2002)",
+    0x006D: "Utc1310_C (VS2003)",
+    0x006E: "Utc1310_CPP (VS2003)",
+    0x0083: "Utc1400_C (VS2005)",
+    0x0084: "Utc1400_CPP (VS2005)",
+    0x0093: "Linker800 (VS2005)",
+    0x00AA: "Utc1500_C (VS2008)",
+    0x00AB: "Utc1500_CPP (VS2008)",
+    0x00C9: "Masm1000 (VS2010)",
+    0x00CA: "Utc1600_C (VS2010)",
+    0x00CB: "Utc1600_CPP (VS2010)",
+    0x00D9: "Utc1700_C (VS2012)",
+    0x00DA: "Utc1700_CPP (VS2012)",
+    0x00E0: "Utc1800_C (VS2013)",
+    0x00E1: "Utc1800_CPP (VS2013)",
+    0x00FE: "Masm1400 (VS2015)",
+    0x0101: "Linker1400 (VS2015)",
+    0x0104: "Utc1900_C (VS2015)",
+    0x0105: "Utc1900_CPP (VS2015)",
+    0x0103: "Export1400",
+    0x0102: "Implib1400",
+}
+
 
 def calculate_entropy(data: bytes) -> float:
     if not data:
@@ -67,30 +151,78 @@ def calculate_entropy(data: bytes) -> float:
     return round(entropy, 4)
 
 
-def compute_hashes(data: bytes) -> dict[str, str]:
+def compute_entropy_profile(data: bytes, blocks: int = 64) -> dict[str, Any]:
+    total = len(data)
+    overall = calculate_entropy(data)
+    if total == 0:
+        return {"overall": 0.0, "status": "Empty", "block_size": 0, "blocks": []}
+
+    num_blocks = min(blocks, max(1, total))
+    block_size = max(1, total // num_blocks)
+    points: list[dict[str, Any]] = []
+    for i in range(num_blocks):
+        start = i * block_size
+        end = total if i == num_blocks - 1 else min(total, start + block_size)
+        chunk = data[start:end]
+        points.append(
+            {
+                "index": i,
+                "offset": f"0x{start:08x}",
+                "size": len(chunk),
+                "entropy": calculate_entropy(chunk),
+            }
+        )
+
+    if overall >= 7.2:
+        status = "Packed / Encrypted (High Entropy)"
+    elif overall >= 6.5:
+        status = "Compressed / Partially Packed"
+    else:
+        status = "Not Packed (Normal)"
+
     return {
-        "md5": hashlib.md5(data).hexdigest(),
-        "sha1": hashlib.sha1(data).hexdigest(),
-        "sha256": hashlib.sha256(data).hexdigest(),
+        "overall": overall,
+        "status": status,
+        "block_size": block_size,
+        "blocks": points,
     }
 
 
-def extract_strings(data: bytes, min_len: int = 4, limit: int = 200) -> list[str]:
-    pattern = rb"[\x20-\x7e]{" + str(min_len).encode() + rb",}"
-    matches = re.findall(pattern, data)
+def compute_hashes(data: bytes) -> dict[str, str]:
+    return {
+        "crc32": f"{zlib.crc32(data) & 0xFFFFFFFF:08x}",
+        "md5": hashlib.md5(data).hexdigest(),
+        "sha1": hashlib.sha1(data).hexdigest(),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "sha512": hashlib.sha512(data).hexdigest(),
+    }
+
+
+def extract_strings(data: bytes, min_len: int = 4, limit: int = 300) -> list[str]:
+    ascii_pattern = rb"[\x20-\x7e]{" + str(min_len).encode() + rb",}"
+    utf16_pattern = rb"(?:[\x20-\x7e]\x00){" + str(min_len).encode() + rb",}"
     results: list[str] = []
     seen: set[str] = set()
-    for m in matches:
+
+    for m in re.findall(ascii_pattern, data):
         s = m.decode("ascii", errors="ignore")
         if s not in seen:
             seen.add(s)
             results.append(s)
         if len(results) >= limit:
+            return results
+
+    for m in re.findall(utf16_pattern, data):
+        s = m.decode("utf-16le", errors="ignore")
+        if s not in seen:
+            seen.add(s)
+            results.append(f"[W] {s}")
+        if len(results) >= limit:
             break
     return results
 
 
-def format_hexdump(data: bytes, max_bytes: int = 512, base_offset: int = 0) -> list[dict[str, str]]:
+def format_hexdump(data: bytes, max_bytes: int = 1024, base_offset: int = 0) -> list[dict[str, str]]:
     chunk = data[:max_bytes]
     rows: list[dict[str, str]] = []
     for offset in range(0, len(chunk), 16):
@@ -107,6 +239,24 @@ def format_hexdump(data: bytes, max_bytes: int = 512, base_offset: int = 0) -> l
     return rows
 
 
+def read_hex_slice(path: str, offset: int = 0, length: int = 1024) -> dict[str, Any]:
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"File not found: {path}")
+    file_size = os.path.getsize(path)
+    offset = max(0, min(offset, max(0, file_size - 1)))
+    length = max(16, min(length, 16384))
+    with open(path, "rb") as f:
+        f.seek(offset)
+        chunk = f.read(length)
+    return {
+        "offset": offset,
+        "offset_hex": f"0x{offset:08x}",
+        "length": len(chunk),
+        "file_size": file_size,
+        "rows": format_hexdump(chunk, max_bytes=length, base_offset=offset),
+    }
+
+
 def disassemble_bytes(
     code: bytes,
     arch: str = "x86_64",
@@ -117,7 +267,9 @@ def disassemble_bytes(
         return []
 
     arch_key = arch.lower()
-    if arch_key in ("x86", "i386", "32"):
+    if arch_key in ("x86_16", "16", "dos16"):
+        cs_arch, cs_mode = capstone.CS_ARCH_X86, capstone.CS_MODE_16
+    elif arch_key in ("x86", "i386", "32"):
         cs_arch, cs_mode = capstone.CS_ARCH_X86, capstone.CS_MODE_32
     elif arch_key in ("x86_64", "amd64", "64"):
         cs_arch, cs_mode = capstone.CS_ARCH_X86, capstone.CS_MODE_64
@@ -144,78 +296,187 @@ def disassemble_bytes(
     return instructions
 
 
-def _parse_pe_fallback(data: bytes) -> dict[str, Any]:
-    info: dict[str, Any] = {"format": "PE", "platform_hint": "windows"}
-    if len(data) < 0x40:
-        return info
-    e_lfanew = struct.unpack_from("<I", data, 0x3C)[0]
-    if e_lfanew + 24 > len(data) or data[e_lfanew : e_lfanew + 4] != b"PE\x00\x00":
-        return info
+def _detect_magic(blob: bytes) -> str:
+    if len(blob) < 4:
+        return "Raw"
+    if blob[:2] == b"MZ":
+        return "PE/MZ Executable"
+    if blob[:4] == b"PK\x03\x04":
+        return "ZIP Archive"
+    if blob[:4] == b"\x7fELF":
+        return "ELF Binary"
+    if blob[:8] == b"\x89PNG\r\n\x1a\n":
+        return "PNG Image"
+    if blob[:2] == b"BM":
+        return "BMP Image"
+    if blob[:3] == b"\xff\xd8\xff":
+        return "JPEG Image"
+    if blob[:4] == b"\x00\x00\x01\x00":
+        return "ICO Icon"
+    if blob[:4] == b"%PDF":
+        return "PDF Document"
+    if blob[:5] in (b"<?xml", b"<asse"):
+        return "XML / Manifest"
+    if blob[:6] == b"Rar!\x1a\x07":
+        return "RAR Archive"
+    if blob[:6] == b"7z\xbc\xaf\x27\x1c":
+        return "7-Zip Archive"
+    if blob[:2] == b"\x1f\x8b":
+        return "GZIP Stream"
+    return "Raw Data"
 
-    machine, num_sections, timestamp, _, _, opt_size, characteristics = struct.unpack_from(
-        "<HHIIIHH", data, e_lfanew + 4
-    )
-    arch_name, bits = PE_MACHINES.get(machine, (f"0x{machine:04x}", 32))
-    info["arch"] = arch_name
-    info["bits"] = bits
-    info["num_sections"] = num_sections
-    info["timestamp"] = timestamp
-    info["characteristics"] = f"0x{characteristics:04x}"
 
-    opt_offset = e_lfanew + 24
-    entry_rva = 0
-    image_base = 0x400000
-    if opt_offset + 28 <= len(data):
-        opt_magic = struct.unpack_from("<H", data, opt_offset)[0]
-        entry_rva = struct.unpack_from("<I", data, opt_offset + 16)[0]
-        if opt_magic == 0x10B and opt_offset + 32 <= len(data):
-            image_base = struct.unpack_from("<I", data, opt_offset + 28)[0]
-        elif opt_magic == 0x20B and opt_offset + 32 <= len(data):
-            image_base = struct.unpack_from("<Q", data, opt_offset + 24)[0]
+def _parse_dos_header_and_stub(data: bytes) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        return [], {}
 
-    info["entry_point"] = f"0x{entry_rva:08x}"
-    info["image_base"] = f"0x{image_base:x}"
+    fields_raw = struct.unpack_from("<14H4H2H10HI", data, 0)
+    e_magic = fields_raw[0]
+    e_cblp = fields_raw[1]
+    e_cp = fields_raw[2]
+    e_crlc = fields_raw[3]
+    e_cparhdr = fields_raw[4]
+    e_minalloc = fields_raw[5]
+    e_maxalloc = fields_raw[6]
+    e_ss = fields_raw[7]
+    e_sp = fields_raw[8]
+    e_csum = fields_raw[9]
+    e_ip = fields_raw[10]
+    e_cs = fields_raw[11]
+    e_lfarlc = fields_raw[12]
+    e_ovno = fields_raw[13]
+    e_res = fields_raw[14:18]
+    e_oemid = fields_raw[18]
+    e_oeminfo = fields_raw[19]
+    e_res2 = fields_raw[20:30]
+    e_lfanew = fields_raw[30]
 
-    sections = []
-    sec_offset = opt_offset + opt_size
-    entry_file_offset = None
-    for i in range(min(num_sections, 64)):
-        off = sec_offset + i * 40
-        if off + 40 > len(data):
+    dos_header = [
+        {"offset": "0x00", "name": "e_magic", "type": "WORD", "value": f"0x{e_magic:04x}", "desc": "Magic number (MZ)"},
+        {"offset": "0x02", "name": "e_cblp", "type": "WORD", "value": f"0x{e_cblp:04x}", "desc": "Bytes on last page of file"},
+        {"offset": "0x04", "name": "e_cp", "type": "WORD", "value": f"0x{e_cp:04x}", "desc": "Pages in file"},
+        {"offset": "0x06", "name": "e_crlc", "type": "WORD", "value": f"0x{e_crlc:04x}", "desc": "Relocations"},
+        {"offset": "0x08", "name": "e_cparhdr", "type": "WORD", "value": f"0x{e_cparhdr:04x}", "desc": "Size of header in paragraphs"},
+        {"offset": "0x0A", "name": "e_minalloc", "type": "WORD", "value": f"0x{e_minalloc:04x}", "desc": "Minimum extra paragraphs needed"},
+        {"offset": "0x0C", "name": "e_maxalloc", "type": "WORD", "value": f"0x{e_maxalloc:04x}", "desc": "Maximum extra paragraphs needed"},
+        {"offset": "0x0E", "name": "e_ss", "type": "WORD", "value": f"0x{e_ss:04x}", "desc": "Initial (relative) SS value"},
+        {"offset": "0x10", "name": "e_sp", "type": "WORD", "value": f"0x{e_sp:04x}", "desc": "Initial SP value"},
+        {"offset": "0x12", "name": "e_csum", "type": "WORD", "value": f"0x{e_csum:04x}", "desc": "Checksum"},
+        {"offset": "0x14", "name": "e_ip", "type": "WORD", "value": f"0x{e_ip:04x}", "desc": "Initial IP value"},
+        {"offset": "0x16", "name": "e_cs", "type": "WORD", "value": f"0x{e_cs:04x}", "desc": "Initial (relative) CS value"},
+        {"offset": "0x18", "name": "e_lfarlc", "type": "WORD", "value": f"0x{e_lfarlc:04x}", "desc": "File address of relocation table"},
+        {"offset": "0x1A", "name": "e_ovno", "type": "WORD", "value": f"0x{e_ovno:04x}", "desc": "Overlay number"},
+        {"offset": "0x1C", "name": "e_res[4]", "type": "WORD[4]", "value": " ".join(f"{x:04x}" for x in e_res), "desc": "Reserved words"},
+        {"offset": "0x24", "name": "e_oemid", "type": "WORD", "value": f"0x{e_oemid:04x}", "desc": "OEM identifier"},
+        {"offset": "0x26", "name": "e_oeminfo", "type": "WORD", "value": f"0x{e_oeminfo:04x}", "desc": "OEM information"},
+        {"offset": "0x28", "name": "e_res2[10]", "type": "WORD[10]", "value": " ".join(f"{x:04x}" for x in e_res2), "desc": "Reserved words"},
+        {"offset": "0x3C", "name": "e_lfanew", "type": "DWORD", "value": f"0x{e_lfanew:08x}", "desc": "File offset to PE header"},
+    ]
+
+    stub_end = min(len(data), e_lfanew) if e_lfanew > 0x40 else 0x40
+    stub_bytes = data[0x40:stub_end]
+    dos_stub = {
+        "offset": "0x00000040",
+        "size": len(stub_bytes),
+        "hexdump": format_hexdump(stub_bytes, max_bytes=512, base_offset=0x40),
+        "disassembly": disassemble_bytes(stub_bytes[:128], arch="x86_16", base_addr=0x0, max_instructions=32),
+    }
+    return dos_header, dos_stub
+
+
+def _parse_rich_header(data: bytes, e_lfanew: int) -> list[dict[str, Any]]:
+    region = data[0x40 : min(len(data), e_lfanew)]
+    rich_pos = region.find(b"Rich")
+    if rich_pos == -1 or rich_pos + 8 > len(region):
+        return []
+    xor_key = struct.unpack_from("<I", region, rich_pos + 4)[0]
+    dan_sig = struct.pack("<I", 0x536E6144 ^ xor_key)  # "DanS"
+    dan_pos = region.find(dan_sig, 0, rich_pos)
+    if dan_pos == -1:
+        return []
+
+    entries: list[dict[str, Any]] = []
+    for off in range(dan_pos + 16, rich_pos, 8):
+        if off + 8 > rich_pos:
             break
-        raw_name, vsize, vaddr, raw_size, raw_ptr = struct.unpack_from("<8sIIII", data, off)
-        name = raw_name.split(b"\x00", 1)[0].decode("ascii", errors="replace")
-        sec_bytes = data[raw_ptr : raw_ptr + raw_size] if raw_ptr < len(data) else b""
-        sections.append(
+        comp_id_enc, count_enc = struct.unpack_from("<II", region, off)
+        comp_id = comp_id_enc ^ xor_key
+        count = count_enc ^ xor_key
+        prod_id = (comp_id >> 16) & 0xFFFF
+        build_id = comp_id & 0xFFFF
+        if prod_id == 0 and build_id == 0:
+            continue
+        entries.append(
             {
-                "name": name,
-                "virtual_address": f"0x{vaddr:08x}",
-                "virtual_size": vsize,
-                "raw_size": raw_size,
-                "entropy": calculate_entropy(sec_bytes),
+                "prod_id": f"0x{prod_id:04x}",
+                "build": build_id,
+                "count": count,
+                "tool": RICH_PROD_IDS.get(prod_id, f"MSVC Tool 0x{prod_id:04x}"),
             }
         )
-        if vaddr <= entry_rva < vaddr + max(vsize, raw_size):
-            entry_file_offset = raw_ptr + (entry_rva - vaddr)
-
-    info["sections"] = sections
-    if entry_file_offset is not None and entry_file_offset < len(data):
-        info["disassembly"] = disassemble_bytes(
-            data[entry_file_offset : entry_file_offset + 1024],
-            arch=arch_name,
-            base_addr=image_base + entry_rva,
-        )
-    return info
+    return entries
 
 
-PE_SUBSYSTEMS = {
-    1: "NATIVE (Driver)",
-    2: "WINDOWS_GUI",
-    3: "WINDOWS_CUI (Console)",
-    9: "WINDOWS_CE_GUI",
-    10: "EFI_APPLICATION",
-    14: "XBOX",
-}
+def _detect_signatures(
+    data: bytes,
+    sections: list[dict[str, Any]],
+    imports: list[dict[str, Any]],
+    data_directories: list[dict[str, Any]],
+    rich_entries: list[dict[str, Any]],
+    linker_ver: str = "",
+) -> list[dict[str, str]]:
+    sigs: list[dict[str, str]] = []
+    sec_names = {s.get("name", "").lower() for s in sections}
+    dll_names = {imp.get("dll", "").lower() for imp in imports}
+
+    # Packer signatures
+    if any(n in sec_names for n in ("upx0", "upx1", "upx2")) or b"UPX!" in data[:4096]:
+        sigs.append({"category": "Packer", "name": "UPX", "detail": "UPX section/signature detected"})
+    if ".mpress1" in sec_names or ".mpress2" in sec_names:
+        sigs.append({"category": "Packer", "name": "MPRESS", "detail": "MPRESS packer section detected"})
+    if ".aspack" in sec_names or ".adata" in sec_names:
+        sigs.append({"category": "Packer", "name": "ASPack", "detail": "ASPack section detected"})
+    if ".vmp0" in sec_names or ".vmp1" in sec_names:
+        sigs.append({"category": "Protector", "name": "VMProtect", "detail": "VMProtect section detected"})
+    if ".themida" in sec_names or ".winlice" in sec_names:
+        sigs.append({"category": "Protector", "name": "Themida / WinLicense", "detail": "Themida section detected"})
+    if "pebundle" in sec_names or ".petite" in sec_names:
+        sigs.append({"category": "Packer", "name": "Petite / PEBundle", "detail": "Packer section detected"})
+
+    # Installer / Bundler
+    if b"MEI\x0c\x0b\x0a\x0b\x0e" in data[-65536:] or b"pyi-windows-manifest-filename" in data:
+        sigs.append({"category": "Bundler", "name": "PyInstaller", "detail": "Python PyInstaller archive detected"})
+    if b"NullsoftInst" in data[:65536] or b"Nullsoft.NSIS" in data:
+        sigs.append({"category": "Installer", "name": "NSIS", "detail": "Nullsoft Scriptable Install System"})
+    if b"Inno Setup" in data[:131072]:
+        sigs.append({"category": "Installer", "name": "Inno Setup", "detail": "Inno Setup installer signature"})
+
+    # .NET / CLR
+    com_dir = next((d for d in data_directories if d.get("index") == 14), None)
+    if (com_dir and com_dir.get("size", 0) > 0) or "mscoree.dll" in dll_names:
+        sigs.append({"category": "Runtime", "name": ".NET / CLR", "detail": "COM Descriptor / mscoree.dll present"})
+
+    # Language / Compiler heuristics
+    if b"Go build ID:" in data or b"runtime.main" in data:
+        sigs.append({"category": "Compiler", "name": "Go (gc)", "detail": "Go runtime symbols detected"})
+    if b"rustc/" in data or b"__rust_alloc" in data:
+        sigs.append({"category": "Compiler", "name": "Rust (rustc)", "detail": "Rust runtime markers detected"})
+    if b"GCC: (GNU)" in data or b"mingw" in data.lower() or "libgcc_s_dw2-1.dll" in dll_names or ".CRT" in {s.get("name", "") for s in sections}:
+        if b"GCC:" in data or b"mingw" in data.lower():
+            sigs.append({"category": "Compiler", "name": "MinGW / GCC", "detail": "GNU/MinGW compiler signature"})
+    if b"Borland" in data[:65536] or "code" in sec_names and "bss" in sec_names:
+        sigs.append({"category": "Compiler", "name": "Borland / Delphi", "detail": "Borland compiler markers"})
+
+    if rich_entries:
+        top_tools = ", ".join(dict.fromkeys(e["tool"] for e in rich_entries[:4]))
+        sigs.append({"category": "Compiler (Rich Header)", "name": "Microsoft Visual C/C++", "detail": top_tools})
+    elif any(d.startswith(("msvcr", "vcruntime", "ucrtbase")) for d in dll_names):
+        sigs.append({"category": "Compiler", "name": "Microsoft Visual C/C++", "detail": f"MSVC CRT import ({linker_ver or 'detected'})"})
+
+    if linker_ver:
+        sigs.append({"category": "Linker", "name": f"Linker {linker_ver}", "detail": "From IMAGE_OPTIONAL_HEADER"})
+
+    return sigs
 
 
 def _decode_mitigations(dll_chars: int) -> dict[str, bool]:
@@ -230,6 +491,10 @@ def _decode_mitigations(dll_chars: int) -> dict[str, bool]:
     }
 
 
+def _decode_file_characteristics(chars: int) -> list[str]:
+    return [name for bit, name in PE_FILE_CHARACTERISTICS if chars & bit]
+
+
 def _parse_authenticode(data: bytes, sec_offset: int, sec_size: int) -> dict[str, Any]:
     sig_info: dict[str, Any] = {
         "signed": False,
@@ -241,7 +506,6 @@ def _parse_authenticode(data: bytes, sec_offset: int, sec_size: int) -> dict[str
         return sig_info
 
     sig_info["signed"] = True
-    # WIN_CERTIFICATE header: dwLength (4), wRevision (2), wCertificateType (2), bCertificate[...]
     win_cert_len, revision, cert_type = struct.unpack_from("<IHH", data, sec_offset)
     sig_info["revision"] = f"0x{revision:04x}"
     sig_info["cert_type"] = "PKCS#7 (Authenticode)" if cert_type == 2 else f"0x{cert_type:04x}"
@@ -266,12 +530,194 @@ def _parse_authenticode(data: bytes, sec_offset: int, sec_size: int) -> dict[str
     return sig_info
 
 
+def _find_section_for_rva(sections: list[dict[str, Any]], rva: int) -> str:
+    if rva == 0:
+        return "—"
+    for s in sections:
+        va = int(s["virtual_address"], 16)
+        vsize = max(int(s.get("virtual_size", 0)), int(s.get("raw_size", 0)))
+        if va <= rva < va + vsize:
+            return s["name"]
+    return "—"
+
+
+def _parse_pe_fallback(data: bytes) -> dict[str, Any]:
+    info: dict[str, Any] = {"format": "PE", "platform_hint": "windows"}
+    if len(data) < 0x40:
+        return info
+    dos_header, dos_stub = _parse_dos_header_and_stub(data)
+    info["dos_header"] = dos_header
+    info["dos_stub"] = dos_stub
+
+    e_lfanew = struct.unpack_from("<I", data, 0x3C)[0]
+    if e_lfanew + 24 > len(data) or data[e_lfanew : e_lfanew + 4] != b"PE\x00\x00":
+        return info
+
+    machine, num_sections, timestamp, sym_ptr, num_syms, opt_size, characteristics = struct.unpack_from(
+        "<HHIIIHH", data, e_lfanew + 4
+    )
+    arch_name, bits = PE_MACHINES.get(machine, (f"0x{machine:04x}", 32))
+    info["arch"] = arch_name
+    info["bits"] = bits
+    info["num_sections"] = num_sections
+    info["timestamp"] = timestamp
+    info["characteristics"] = f"0x{characteristics:04x}"
+
+    try:
+        compile_time = datetime.datetime.fromtimestamp(timestamp, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    except Exception:
+        compile_time = str(timestamp)
+    info["compile_time"] = compile_time
+
+    info["file_header"] = [
+        {"name": "Machine", "type": "WORD", "value": f"0x{machine:04x}", "desc": arch_name},
+        {"name": "NumberOfSections", "type": "WORD", "value": f"0x{num_sections:04x}", "desc": str(num_sections)},
+        {"name": "TimeDateStamp", "type": "DWORD", "value": f"0x{timestamp:08x}", "desc": compile_time},
+        {"name": "PointerToSymbolTable", "type": "DWORD", "value": f"0x{sym_ptr:08x}", "desc": "COFF symbol table offset"},
+        {"name": "NumberOfSymbols", "type": "DWORD", "value": f"0x{num_syms:08x}", "desc": str(num_syms)},
+        {"name": "SizeOfOptionalHeader", "type": "WORD", "value": f"0x{opt_size:04x}", "desc": f"{opt_size} bytes"},
+        {"name": "Characteristics", "type": "WORD", "value": f"0x{characteristics:04x}", "desc": ", ".join(_decode_file_characteristics(characteristics))},
+    ]
+
+    opt_offset = e_lfanew + 24
+    entry_rva = 0
+    image_base = 0x400000
+    size_of_headers = 0x400
+    if opt_offset + 28 <= len(data):
+        opt_magic = struct.unpack_from("<H", data, opt_offset)[0]
+        entry_rva = struct.unpack_from("<I", data, opt_offset + 16)[0]
+        if opt_magic == 0x10B and opt_offset + 64 <= len(data):
+            image_base = struct.unpack_from("<I", data, opt_offset + 28)[0]
+            size_of_headers = struct.unpack_from("<I", data, opt_offset + 60)[0]
+        elif opt_magic == 0x20B and opt_offset + 64 <= len(data):
+            image_base = struct.unpack_from("<Q", data, opt_offset + 24)[0]
+            size_of_headers = struct.unpack_from("<I", data, opt_offset + 60)[0]
+
+    info["entry_point"] = f"0x{entry_rva:08x}"
+    info["image_base"] = f"0x{image_base:x}"
+
+    sections = []
+    sec_offset = opt_offset + opt_size
+    entry_file_offset = None
+    last_raw_end = size_of_headers
+    for i in range(min(num_sections, 64)):
+        off = sec_offset + i * 40
+        if off + 40 > len(data):
+            break
+        raw_name, vsize, vaddr, raw_size, raw_ptr, _, _, _, _, s_chars = struct.unpack_from("<8sIIIIIIHHI", data, off)
+        name = raw_name.split(b"\x00", 1)[0].decode("ascii", errors="replace")
+        sec_bytes = data[raw_ptr : raw_ptr + raw_size] if raw_ptr < len(data) else b""
+        perms = (
+            ("r" if s_chars & 0x40000000 else "-")
+            + ("w" if s_chars & 0x80000000 else "-")
+            + ("x" if s_chars & 0x20000000 else "-")
+        )
+        sections.append(
+            {
+                "name": name,
+                "virtual_address": f"0x{vaddr:08x}",
+                "virtual_size": vsize,
+                "raw_offset": f"0x{raw_ptr:08x}",
+                "raw_size": raw_size,
+                "perms": perms,
+                "characteristics": f"0x{s_chars:08x}",
+                "entropy": calculate_entropy(sec_bytes),
+            }
+        )
+        last_raw_end = max(last_raw_end, raw_ptr + raw_size)
+        if vaddr <= entry_rva < vaddr + max(vsize, raw_size):
+            entry_file_offset = raw_ptr + (entry_rva - vaddr)
+
+    info["sections"] = sections
+    info["memory_map"] = _build_memory_map(image_base, size_of_headers, sections)
+    rich_entries = _parse_rich_header(data, e_lfanew)
+    info["rich_header"] = rich_entries
+    info["signatures"] = _detect_signatures(data, sections, [], [], rich_entries)
+    info["extractables"] = _build_extractables(data, [], last_raw_end)
+
+    if entry_file_offset is not None and entry_file_offset < len(data):
+        info["disassembly"] = disassemble_bytes(
+            data[entry_file_offset : entry_file_offset + 1024],
+            arch=arch_name,
+            base_addr=image_base + entry_rva,
+        )
+    return info
+
+
+def _build_memory_map(image_base: int, size_of_headers: int, sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    mmap: list[dict[str, Any]] = [
+        {
+            "name": "PE Headers",
+            "va_start": f"0x{image_base:08x}",
+            "va_end": f"0x{image_base + size_of_headers:08x}",
+            "rva": "0x00000000",
+            "virtual_size": size_of_headers,
+            "raw_offset": "0x00000000",
+            "raw_size": size_of_headers,
+            "perms": "r--",
+        }
+    ]
+    for s in sections:
+        rva = int(s["virtual_address"], 16)
+        vsize = int(s["virtual_size"])
+        mmap.append(
+            {
+                "name": s["name"],
+                "va_start": f"0x{image_base + rva:08x}",
+                "va_end": f"0x{image_base + rva + vsize:08x}",
+                "rva": s["virtual_address"],
+                "virtual_size": vsize,
+                "raw_offset": s.get("raw_offset", "0x00000000"),
+                "raw_size": int(s["raw_size"]),
+                "perms": s.get("perms", "---"),
+            }
+        )
+    return mmap
+
+
+def _build_extractables(data: bytes, resources: list[dict[str, Any]], last_raw_end: int) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for idx, res in enumerate(resources):
+        items.append(
+            {
+                "kind": "resource",
+                "index": idx,
+                "name": f"{res['type']}/{res['name']}",
+                "offset": res.get("file_offset", "—"),
+                "rva": res["rva"],
+                "size": res["size"],
+                "entropy": res["entropy"],
+                "magic": res.get("magic", "Raw Data"),
+            }
+        )
+    if 0 < last_raw_end < len(data):
+        ov = data[last_raw_end:]
+        items.append(
+            {
+                "kind": "overlay",
+                "index": 0,
+                "name": "PE Overlay (appended data)",
+                "offset": f"0x{last_raw_end:08x}",
+                "rva": "—",
+                "size": len(ov),
+                "entropy": calculate_entropy(ov[:256 * 1024]),
+                "magic": _detect_magic(ov[:64]),
+            }
+        )
+    return items
+
+
 def _parse_pe_with_pefile(path: str, data: bytes) -> dict[str, Any]:
     pe = pefile.PE(path)
+    dos_header, dos_stub = _parse_dos_header_and_stub(data)
+    e_lfanew = pe.DOS_HEADER.e_lfanew
+    rich_entries = _parse_rich_header(data, e_lfanew)
+
     machine = pe.FILE_HEADER.Machine
     arch_name, bits = PE_MACHINES.get(machine, (f"0x{machine:04x}", 32))
-    entry_rva = pe.OPTIONAL_HEADER.AddressOfEntryPoint
-    image_base = pe.OPTIONAL_HEADER.ImageBase
+    opt = pe.OPTIONAL_HEADER
+    entry_rva = opt.AddressOfEntryPoint
+    image_base = opt.ImageBase
     ts = pe.FILE_HEADER.TimeDateStamp
     try:
         compile_time = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -283,20 +729,63 @@ def _parse_pe_with_pefile(path: str, data: bytes) -> dict[str, Any]:
     except Exception:
         imphash = ""
 
-    subsystem_id = getattr(pe.OPTIONAL_HEADER, "Subsystem", 0)
-    dll_chars = getattr(pe.OPTIONAL_HEADER, "DllCharacteristics", 0)
+    subsystem_id = getattr(opt, "Subsystem", 0)
+    dll_chars = getattr(opt, "DllCharacteristics", 0)
     file_chars = pe.FILE_HEADER.Characteristics
     pe_kind = "DLL" if (file_chars & 0x2000) else ("SYS (Driver)" if subsystem_id == 1 else "EXE")
+    linker_ver = f"{getattr(opt, 'MajorLinkerVersion', 0)}.{getattr(opt, 'MinorLinkerVersion', 0)}"
 
-    # Digital signature (Security Data Directory index 4)
-    sec_dir = pe.OPTIONAL_HEADER.DATA_DIRECTORY[4] if len(pe.OPTIONAL_HEADER.DATA_DIRECTORY) > 4 else None
-    signature = _parse_authenticode(
-        data,
-        sec_dir.VirtualAddress if sec_dir else 0,
-        sec_dir.Size if sec_dir else 0,
+    # IMAGE_FILE_HEADER structured rows
+    file_header = [
+        {"name": "Machine", "type": "WORD", "value": f"0x{machine:04x}", "desc": arch_name},
+        {"name": "NumberOfSections", "type": "WORD", "value": f"0x{pe.FILE_HEADER.NumberOfSections:04x}", "desc": str(pe.FILE_HEADER.NumberOfSections)},
+        {"name": "TimeDateStamp", "type": "DWORD", "value": f"0x{ts:08x}", "desc": compile_time},
+        {"name": "PointerToSymbolTable", "type": "DWORD", "value": f"0x{pe.FILE_HEADER.PointerToSymbolTable:08x}", "desc": "COFF symbol table offset"},
+        {"name": "NumberOfSymbols", "type": "DWORD", "value": f"0x{pe.FILE_HEADER.NumberOfSymbols:08x}", "desc": str(pe.FILE_HEADER.NumberOfSymbols)},
+        {"name": "SizeOfOptionalHeader", "type": "WORD", "value": f"0x{pe.FILE_HEADER.SizeOfOptionalHeader:04x}", "desc": f"{pe.FILE_HEADER.SizeOfOptionalHeader} bytes"},
+        {"name": "Characteristics", "type": "WORD", "value": f"0x{file_chars:04x}", "desc": ", ".join(_decode_file_characteristics(file_chars))},
+    ]
+
+    # IMAGE_OPTIONAL_HEADER structured rows
+    opt_magic = getattr(opt, "Magic", 0)
+    magic_label = "PE32 (0x10b)" if opt_magic == 0x10B else ("PE32+ / 64-bit (0x20b)" if opt_magic == 0x20B else f"0x{opt_magic:04x}")
+    ptr_type = "ULONGLONG" if bits == 64 else "DWORD"
+    optional_header = [
+        {"name": "Magic", "type": "WORD", "value": f"0x{opt_magic:04x}", "desc": magic_label},
+        {"name": "MajorLinkerVersion", "type": "BYTE", "value": f"0x{getattr(opt, 'MajorLinkerVersion', 0):02x}", "desc": str(getattr(opt, "MajorLinkerVersion", 0))},
+        {"name": "MinorLinkerVersion", "type": "BYTE", "value": f"0x{getattr(opt, 'MinorLinkerVersion', 0):02x}", "desc": str(getattr(opt, "MinorLinkerVersion", 0))},
+        {"name": "SizeOfCode", "type": "DWORD", "value": f"0x{getattr(opt, 'SizeOfCode', 0):08x}", "desc": f"{getattr(opt, 'SizeOfCode', 0)} bytes"},
+        {"name": "SizeOfInitializedData", "type": "DWORD", "value": f"0x{getattr(opt, 'SizeOfInitializedData', 0):08x}", "desc": f"{getattr(opt, 'SizeOfInitializedData', 0)} bytes"},
+        {"name": "SizeOfUninitializedData", "type": "DWORD", "value": f"0x{getattr(opt, 'SizeOfUninitializedData', 0):08x}", "desc": f"{getattr(opt, 'SizeOfUninitializedData', 0)} bytes"},
+        {"name": "AddressOfEntryPoint", "type": "DWORD", "value": f"0x{entry_rva:08x}", "desc": f"VA 0x{image_base + entry_rva:x}"},
+        {"name": "BaseOfCode", "type": "DWORD", "value": f"0x{getattr(opt, 'BaseOfCode', 0):08x}", "desc": "RVA of code section"},
+    ]
+    if hasattr(opt, "BaseOfData"):
+        optional_header.append({"name": "BaseOfData", "type": "DWORD", "value": f"0x{opt.BaseOfData:08x}", "desc": "RVA of data section"})
+    optional_header.extend(
+        [
+            {"name": "ImageBase", "type": ptr_type, "value": f"0x{image_base:x}", "desc": "Preferred load address"},
+            {"name": "SectionAlignment", "type": "DWORD", "value": f"0x{getattr(opt, 'SectionAlignment', 0):08x}", "desc": f"{getattr(opt, 'SectionAlignment', 0)} bytes"},
+            {"name": "FileAlignment", "type": "DWORD", "value": f"0x{getattr(opt, 'FileAlignment', 0):08x}", "desc": f"{getattr(opt, 'FileAlignment', 0)} bytes"},
+            {"name": "OSVersion", "type": "WORD.WORD", "value": f"{getattr(opt, 'MajorOperatingSystemVersion', 0)}.{getattr(opt, 'MinorOperatingSystemVersion', 0)}", "desc": "Minimum OS version"},
+            {"name": "ImageVersion", "type": "WORD.WORD", "value": f"{getattr(opt, 'MajorImageVersion', 0)}.{getattr(opt, 'MinorImageVersion', 0)}", "desc": "Image version"},
+            {"name": "SubsystemVersion", "type": "WORD.WORD", "value": f"{getattr(opt, 'MajorSubsystemVersion', 0)}.{getattr(opt, 'MinorSubsystemVersion', 0)}", "desc": "Subsystem version"},
+            {"name": "SizeOfImage", "type": "DWORD", "value": f"0x{getattr(opt, 'SizeOfImage', 0):08x}", "desc": f"{getattr(opt, 'SizeOfImage', 0)} bytes"},
+            {"name": "SizeOfHeaders", "type": "DWORD", "value": f"0x{getattr(opt, 'SizeOfHeaders', 0):08x}", "desc": f"{getattr(opt, 'SizeOfHeaders', 0)} bytes"},
+            {"name": "CheckSum", "type": "DWORD", "value": f"0x{getattr(opt, 'CheckSum', 0):08x}", "desc": "Image checksum"},
+            {"name": "Subsystem", "type": "WORD", "value": f"0x{subsystem_id:04x}", "desc": PE_SUBSYSTEMS.get(subsystem_id, "UNKNOWN")},
+            {"name": "DllCharacteristics", "type": "WORD", "value": f"0x{dll_chars:04x}", "desc": ", ".join(k for k, v in _decode_mitigations(dll_chars).items() if v) or "None"},
+            {"name": "SizeOfStackReserve", "type": ptr_type, "value": f"0x{getattr(opt, 'SizeOfStackReserve', 0):x}", "desc": f"{getattr(opt, 'SizeOfStackReserve', 0)} bytes"},
+            {"name": "SizeOfStackCommit", "type": ptr_type, "value": f"0x{getattr(opt, 'SizeOfStackCommit', 0):x}", "desc": f"{getattr(opt, 'SizeOfStackCommit', 0)} bytes"},
+            {"name": "SizeOfHeapReserve", "type": ptr_type, "value": f"0x{getattr(opt, 'SizeOfHeapReserve', 0):x}", "desc": f"{getattr(opt, 'SizeOfHeapReserve', 0)} bytes"},
+            {"name": "SizeOfHeapCommit", "type": ptr_type, "value": f"0x{getattr(opt, 'SizeOfHeapCommit', 0):x}", "desc": f"{getattr(opt, 'SizeOfHeapCommit', 0)} bytes"},
+            {"name": "NumberOfRvaAndSizes", "type": "DWORD", "value": f"0x{getattr(opt, 'NumberOfRvaAndSizes', 0):08x}", "desc": str(getattr(opt, "NumberOfRvaAndSizes", 0))},
+        ]
     )
 
+    # Sections
     sections = []
+    last_raw_end = getattr(opt, "SizeOfHeaders", 0)
     for s in pe.sections:
         sec_data = s.get_data()
         perms = (
@@ -309,25 +798,54 @@ def _parse_pe_with_pefile(path: str, data: bytes) -> dict[str, Any]:
                 "name": s.Name.rstrip(b"\x00").decode("ascii", errors="replace"),
                 "virtual_address": f"0x{s.VirtualAddress:08x}",
                 "virtual_size": s.Misc_VirtualSize,
+                "raw_offset": f"0x{s.PointerToRawData:08x}",
                 "raw_size": s.SizeOfRawData,
                 "perms": perms,
+                "characteristics": f"0x{s.Characteristics:08x}",
                 "entropy": calculate_entropy(sec_data),
             }
         )
+        last_raw_end = max(last_raw_end, s.PointerToRawData + s.SizeOfRawData)
 
+    # Data Directories (all 16)
+    data_directories = []
+    for idx, dd in enumerate(opt.DATA_DIRECTORY):
+        dname = PE_DATA_DIRECTORY_NAMES[idx] if idx < len(PE_DATA_DIRECTORY_NAMES) else f"DIR_{idx}"
+        rva = dd.VirtualAddress
+        sec_name = "(file offset)" if idx == 4 and rva else _find_section_for_rva(sections, rva)
+        data_directories.append(
+            {
+                "index": idx,
+                "name": dname,
+                "rva": f"0x{rva:08x}",
+                "size": dd.Size,
+                "section": sec_name,
+            }
+        )
+
+    # Digital signature (Security Data Directory index 4)
+    sec_dir = opt.DATA_DIRECTORY[4] if len(opt.DATA_DIRECTORY) > 4 else None
+    signature = _parse_authenticode(
+        data,
+        sec_dir.VirtualAddress if sec_dir else 0,
+        sec_dir.Size if sec_dir else 0,
+    )
+
+    # Imports
     imports = []
     if hasattr(pe, "DIRECTORY_ENTRY_IMPORT"):
-        for entry in pe.DIRECTORY_ENTRY_IMPORT[:40]:
+        for entry in pe.DIRECTORY_ENTRY_IMPORT[:60]:
             dll_name = entry.dll.decode("ascii", errors="replace")
             funcs = [
                 (imp.name.decode("ascii", errors="replace") if imp.name else f"ord_{imp.ordinal}")
-                for imp in entry.imports[:40]
+                for imp in entry.imports[:120]
             ]
             imports.append({"dll": dll_name, "functions": funcs})
 
+    # Exports
     exports = []
     if hasattr(pe, "DIRECTORY_ENTRY_EXPORT"):
-        for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols[:80]:
+        for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols[:120]:
             exports.append(
                 {
                     "ordinal": exp.ordinal,
@@ -351,14 +869,20 @@ def _parse_pe_with_pefile(path: str, data: bytes) -> dict[str, Any]:
                     ds = res_lang.data.struct
                     rva = ds.OffsetToData
                     rsize = ds.Size
+                    try:
+                        foff = pe.get_offset_from_rva(rva)
+                    except Exception:
+                        foff = 0
                     rbytes = pe.get_data(rva, min(rsize, 256 * 1024)) if rsize > 0 else b""
                     resources.append(
                         {
                             "type": type_name,
                             "name": id_name,
-                            "rva": f"0x{rva:x}",
+                            "rva": f"0x{rva:08x}",
+                            "file_offset": f"0x{foff:08x}",
                             "size": rsize,
                             "entropy": calculate_entropy(rbytes),
+                            "magic": _detect_magic(rbytes[:64]),
                         }
                     )
 
@@ -372,25 +896,67 @@ def _parse_pe_with_pefile(path: str, data: bytes) -> dict[str, Any]:
                         for k, v in st.entries.items():
                             version_info[k.decode("utf-8", errors="replace")] = v.decode("utf-8", errors="replace")
 
-    # TLS Callbacks
-    tls_callbacks: list[str] = []
+    # Exceptions (.pdata RUNTIME_FUNCTION entries)
+    exceptions: list[dict[str, Any]] = []
+    if len(opt.DATA_DIRECTORY) > 3:
+        exc_dir = opt.DATA_DIRECTORY[3]
+        if exc_dir.VirtualAddress and exc_dir.Size >= 12:
+            raw_pdata = pe.get_data(exc_dir.VirtualAddress, min(exc_dir.Size, 12 * 300))
+            for idx in range(0, len(raw_pdata) - 11, 12):
+                begin_rva, end_rva, unwind_rva = struct.unpack_from("<III", raw_pdata, idx)
+                if begin_rva == 0 and end_rva == 0:
+                    continue
+                exceptions.append(
+                    {
+                        "index": idx // 12,
+                        "begin": f"0x{begin_rva:08x}",
+                        "end": f"0x{end_rva:08x}",
+                        "size": max(0, end_rva - begin_rva),
+                        "unwind_info": f"0x{unwind_rva:08x}",
+                    }
+                )
+
+    # TLS Directory & Callbacks
+    tls_info: dict[str, Any] | None = None
+    tls_callbacks: list[dict[str, str]] = []
     if hasattr(pe, "DIRECTORY_ENTRY_TLS") and pe.DIRECTORY_ENTRY_TLS:
-        cb_va = pe.DIRECTORY_ENTRY_TLS.struct.AddressOfCallBacks
+        ts_struct = pe.DIRECTORY_ENTRY_TLS.struct
+        tls_info = {
+            "StartAddressOfRawData": f"0x{ts_struct.StartAddressOfRawData:x}",
+            "EndAddressOfRawData": f"0x{ts_struct.EndAddressOfRawData:x}",
+            "AddressOfIndex": f"0x{ts_struct.AddressOfIndex:x}",
+            "AddressOfCallBacks": f"0x{ts_struct.AddressOfCallBacks:x}",
+            "SizeOfZeroFill": f"0x{ts_struct.SizeOfZeroFill:08x}",
+            "Characteristics": f"0x{ts_struct.Characteristics:08x}",
+        }
+        cb_va = ts_struct.AddressOfCallBacks
         if cb_va and cb_va > image_base:
             cb_rva = cb_va - image_base
             ptr_size = 8 if bits == 64 else 4
             fmt = "<Q" if bits == 64 else "<I"
-            for idx in range(16):
+            for idx in range(32):
                 raw_ptr = pe.get_data(cb_rva + idx * ptr_size, ptr_size)
                 if len(raw_ptr) < ptr_size:
                     break
                 val = struct.unpack(fmt, raw_ptr)[0]
                 if val == 0:
                     break
-                tls_callbacks.append(f"0x{val:x}")
+                rva = val - image_base if val >= image_base else val
+                tls_callbacks.append(
+                    {
+                        "index": str(idx),
+                        "va": f"0x{val:x}",
+                        "rva": f"0x{rva:08x}",
+                        "section": _find_section_for_rva(sections, rva),
+                    }
+                )
 
     mapped = pe.get_memory_mapped_image()
     code_slice = mapped[entry_rva : entry_rva + 1024] if entry_rva < len(mapped) else b""
+
+    memory_map = _build_memory_map(image_base, getattr(opt, "SizeOfHeaders", 0), sections)
+    signatures = _detect_signatures(data, sections, imports, data_directories, rich_entries, linker_ver)
+    extractables = _build_extractables(data, resources[:60], last_raw_end)
 
     return {
         "format": f"PE ({pe_kind})",
@@ -405,9 +971,20 @@ def _parse_pe_with_pefile(path: str, data: bytes) -> dict[str, Any]:
         "subsystem": PE_SUBSYSTEMS.get(subsystem_id, f"0x{subsystem_id:x}"),
         "mitigations": _decode_mitigations(dll_chars),
         "signature": signature,
+        "signatures": signatures,
+        "rich_header": rich_entries,
+        "dos_header": dos_header,
+        "dos_stub": dos_stub,
+        "file_header": file_header,
+        "optional_header": optional_header,
+        "data_directories": data_directories,
+        "memory_map": memory_map,
         "version_info": version_info,
         "resources": resources[:60],
+        "extractables": extractables,
         "exports": exports,
+        "exceptions": exceptions,
+        "tls": tls_info,
         "tls_callbacks": tls_callbacks,
         "sections": sections,
         "imports": imports,
@@ -452,7 +1029,6 @@ def _parse_elf(data: bytes) -> dict[str, Any]:
         }
     )
 
-    # Disassemble starting around entry offset if it maps within file size
     offset = e_entry if 0 < e_entry < len(data) else 0x100
     if offset >= len(data):
         offset = 0
@@ -487,6 +1063,103 @@ def _parse_macho(data: bytes) -> dict[str, Any]:
     return info
 
 
+def search_binary(path: str, query: str, mode: str = "ascii", max_hits: int = 200) -> dict[str, Any]:
+    """Search for ASCII, UTF-16LE, or Hex byte patterns inside a binary."""
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"File not found: {path}")
+    if not query:
+        raise ValueError("Search query cannot be empty")
+
+    mode_l = (mode or "ascii").lower()
+    if mode_l == "hex":
+        cleaned = re.sub(r"[^0-9a-fA-F]", "", query)
+        if not cleaned or len(cleaned) % 2 != 0:
+            raise ValueError("Hex query must contain an even number of hex digits (e.g. '4d 5a 90 00')")
+        needle = bytes.fromhex(cleaned)
+    elif mode_l in ("utf16", "utf-16", "utf16le", "unicode"):
+        needle = query.encode("utf-16le")
+    else:
+        needle = query.encode("utf-8")
+
+    with open(path, "rb") as f:
+        data = f.read()
+
+    hits: list[dict[str, Any]] = []
+    start = 0
+    while len(hits) < max_hits:
+        pos = data.find(needle, start)
+        if pos == -1:
+            break
+        ctx_start = max(0, pos - 8)
+        ctx_end = min(len(data), pos + len(needle) + 16)
+        ctx = data[ctx_start:ctx_end]
+        hits.append(
+            {
+                "offset": f"0x{pos:08x}",
+                "offset_dec": pos,
+                "hex": ctx.hex(" "),
+                "ascii": "".join(chr(b) if 32 <= b <= 126 else "." for b in ctx),
+            }
+        )
+        start = pos + 1
+
+    return {
+        "query": query,
+        "mode": mode_l,
+        "pattern_hex": needle.hex(" "),
+        "count": len(hits),
+        "truncated": len(hits) >= max_hits,
+        "hits": hits,
+    }
+
+
+def extract_artifact(path: str, kind: str, index: int = 0) -> tuple[str, bytes]:
+    """Extract a PE resource or overlay as raw bytes."""
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"File not found: {path}")
+
+    with open(path, "rb") as f:
+        data = f.read()
+
+    base = os.path.splitext(os.path.basename(path))[0]
+
+    if kind == "overlay":
+        if pefile is not None and data[:2] == b"MZ":
+            pe = pefile.PE(path)
+            ov_off = pe.get_overlay_data_start_offset()
+            if ov_off is None or ov_off >= len(data):
+                raise ValueError("No overlay present in PE")
+            return f"{base}_overlay.bin", data[ov_off:]
+        raise ValueError("Overlay extraction requires a PE file with pefile")
+
+    if kind == "resource":
+        if pefile is None or data[:2] != b"MZ":
+            raise ValueError("Resource extraction requires a PE file with pefile")
+        pe = pefile.PE(path)
+        if not hasattr(pe, "DIRECTORY_ENTRY_RESOURCE"):
+            raise ValueError("No resources present in PE")
+        cur = 0
+        for res_type in pe.DIRECTORY_ENTRY_RESOURCE.entries:
+            type_name = str(res_type.name) if res_type.name else pefile.RESOURCE_TYPE.get(res_type.struct.Id, str(res_type.struct.Id))
+            if not hasattr(res_type, "directory"):
+                continue
+            for res_id in res_type.directory.entries:
+                id_name = str(res_id.name) if res_id.name else str(res_id.struct.Id)
+                if not hasattr(res_id, "directory"):
+                    continue
+                for res_lang in res_id.directory.entries:
+                    if cur == index:
+                        ds = res_lang.data.struct
+                        raw = pe.get_data(ds.OffsetToData, ds.Size)
+                        safe_name = re.sub(r"[^a-zA-Z0-9_.-]+", "_", f"{base}_res_{type_name}_{id_name}")
+                        ext = ".zip" if raw[:4] == b"PK\x03\x04" else (".exe" if raw[:2] == b"MZ" else ".bin")
+                        return f"{safe_name}{ext}", raw
+                    cur += 1
+        raise ValueError(f"Resource index {index} not found")
+
+    raise ValueError(f"Unsupported artifact kind: {kind}")
+
+
 def inspect_binary(path: str) -> dict[str, Any]:
     """Perform comprehensive static analysis on a file."""
     if not os.path.isfile(path):
@@ -500,15 +1173,22 @@ def inspect_binary(path: str) -> dict[str, Any]:
         "path": path,
         "size": len(data),
         "entropy": calculate_entropy(data),
+        "entropy_profile": compute_entropy_profile(data),
         "hashes": compute_hashes(data),
         "strings": extract_strings(data),
-        "hexdump": format_hexdump(data),
+        "hexdump": format_hexdump(data, max_bytes=1024),
         "format": "Raw / Binary",
         "arch": "unknown",
         "bits": None,
         "platform_hint": "windows_disk",
         "sections": [],
         "imports": [],
+        "exports": [],
+        "exceptions": [],
+        "data_directories": [],
+        "memory_map": [],
+        "signatures": [],
+        "extractables": [],
         "disassembly": [],
     }
 
