@@ -3539,14 +3539,21 @@ function renderDecompiler(data) {
     el.addEventListener("click", () => scrollToDecLabel(el.textContent));
   });
 
-  // Clickable sub_* / discovered function calls inside Pseudo-C (r2dec / IDA style jump)
+  // Clickable sub_* / super() / Dalvik & native function calls inside Pseudo-C (IDA-style jump)
   const fnByName = new Map((data.functions || []).map((f) => [f.name, f.address]));
+  const callTargets = data.call_targets || {};
   $$("#dec-code-output .c-fn").forEach((el) => {
     const nm = el.textContent.trim();
-    const targetAddr = fnByName.get(nm) || (/^sub_[0-9a-f]+$/i.test(nm) ? `0x${nm.slice(4)}` : null);
+    const ct = callTargets[nm];
+    const targetAddr =
+      ct?.address ||
+      fnByName.get(nm) ||
+      (/^sub_[0-9a-f]+$/i.test(nm) ? `0x${nm.slice(4)}` : null);
     if (targetAddr) {
       el.style.cursor = "pointer";
-      el.title = `Jump to ${nm} (${targetAddr})`;
+      el.style.textDecoration = "underline";
+      el.style.textDecorationStyle = "dotted";
+      el.title = `Jump to ${ct?.name || nm} (${targetAddr})`;
       el.addEventListener("click", () => loadDecompiler(state.selectedSample, targetAddr, false));
     }
   });

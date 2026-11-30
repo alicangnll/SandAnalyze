@@ -894,6 +894,14 @@ def decompile_dex_method(
         (m for _, _, d in dex_list for m in d.defined_methods if m["address"].lower() == active_fn["address"].lower()),
         None,
     )
+    # Build exact smali_sig -> (address, full_name) lookup across all DEXes for clickable call/super() jumps
+    sig_to_target: dict[str, dict[str, str]] = {}
+    for _, _, d in dex_list:
+        for dm in d.defined_methods:
+            sig = dm.get("smali_sig")
+            if sig and sig not in sig_to_target:
+                sig_to_target[sig] = {"address": dm["address"], "name": dm["full_name"]}
+    call_targets: dict[str, dict[str, str]] = {}
 
     from sandanalyze.apk_decompiler import _JAVA_CAST_OPS, _expand_dalvik_regs, _structure_java_body
 
@@ -1096,12 +1104,16 @@ def decompile_dex_method(
                 mname = cls_m[-1].split("(")[0]
                 raw_args = _expand_dalvik_regs(regs_part)
 
+                target_info = sig_to_target.get(sig_part)
+
                 if mname == "<init>" and raw_args:
                     obj_reg = raw_args[0]
                     ctor_args = ", ".join(rval(a) for a in raw_args[1:])
                     if obj_reg in pending_new:
                         cls_new = pending_new.pop(obj_reg)
                         invalidate(obj_reg)
+                        if target_info:
+                            call_targets[cls_new] = target_info
                         expr = f"new {cls_new}({ctor_args})"
                         next_ins = insns[idx + 1] if idx + 1 < len(insns) else None
                         if next_ins and next_ins["mnemonic"] in ("throw", "return-object") and next_ins["op_str"].strip() == obj_reg:
@@ -1109,11 +1121,22 @@ def decompile_dex_method(
                         else:
                             body.append(f"  {rname(obj_reg)} = {expr};")
                     elif rname(obj_reg) == "this":
-                        body.append(f"  super({ctor_args});")
+                        if target_info:
+                            call_targets["super"] = target_info
+                            body.append(f"  super({ctor_args}); // -> {target_info['name']}")
+                        else:
+                            body.append(f"  super({ctor_args});")
                     else:
                         invalidate(obj_reg)
+                        if target_info:
+                            call_targets[cname] = target_info
                         body.append(f"  {rname(obj_reg)} = new {cname}({ctor_args});")
                     continue
+
+                if target_info:
+                    call_targets[mname] = target_info
+                    if cname:
+                        call_targets[f"{cname}.{mname}"] = target_info
 
                 if m.startswith("invoke-static"):
                     call_expr = f"{cname}.{mname}({', '.join(rval(a) for a in raw_args)})"
@@ -1186,6 +1209,7 @@ def decompile_dex_method(
         "active_function": active_fn,
         "functions": cfg.get("functions", []),
         "labels": surviving_labels,
+        "call_targets": call_targets,
         "block_count": len(blocks),
         "instruction_count": len(asm_lines),
         "pseudo_code": pseudo_code,
