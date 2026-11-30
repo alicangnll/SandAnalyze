@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SandAnalyze — Malware Analysis &amp; Qiling Sandbox WebUI</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-icon">🛡️</span>
+      <div>
+        <h1>SandAnalyze</h1>
+        <span class="brand-sub">Multi-Platform Binary Inspector &amp; Qiling Sandbox · v{{ version }}</span>
+      </div>
+    </div>
+    <div class="env-badges" id="env-badges">
+      <span class="badge badge-muted">Loading environment…</span>
+    </div>
+  </header>
+
+  <div class="layout">
+    <!-- Left Sidebar: Sample Repository -->
+    <aside class="sidebar">
+      <div class="panel-header">
+        <h2>Samples (exefiles/)</h2>
+        <button class="btn-icon" id="refresh-samples-btn" title="Refresh samples">↻</button>
+      </div>
+
+      <label class="upload-dropzone" id="upload-dropzone">
+        <input type="file" id="file-upload-input" hidden />
+        <div class="dropzone-icon">⬆️</div>
+        <div class="dropzone-text">Drop binary here or <span>browse</span></div>
+        <div class="dropzone-hint">EXE, ELF, Mach-O, BIN, DLL</div>
+      </label>
+
+      <div class="sample-list" id="sample-list">
+        <div class="empty-state">Loading samples…</div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="panel-header">
+          <h2>Recent Jobs</h2>
+        </div>
+        <div class="job-mini-list" id="job-mini-list">
+          <div class="empty-state">No jobs yet</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="workspace">
+      <nav class="tabs">
+        <button class="tab active" data-tab="inspector">🔍 Static Inspector</button>
+        <button class="tab" data-tab="sandbox">🧪 Sandbox Emulation</button>
+        <button class="tab" data-tab="shellcode">⚡ Shellcode Lab</button>
+        <button class="tab" data-tab="environment">⚙️ Rootfs &amp; Environment</button>
+      </nav>
+
+      <!-- TAB 1: STATIC INSPECTOR -->
+      <section class="tab-panel active" id="tab-inspector">
+        <div id="inspector-empty" class="hero-card">
+          <h3>Select a binary from the left sidebar</h3>
+          <p>Click any file in <code>exefiles/</code> or upload a new sample to inspect PE/ELF/Mach-O headers, Capstone disassembly, strings, entropy, and hex dump.</p>
+        </div>
+
+        <div id="inspector-content" class="hidden">
+          <div class="inspector-toolbar">
+            <div>
+              <h2 id="insp-filename">—</h2>
+              <span class="mono muted" id="insp-meta">—</span>
+            </div>
+            <div class="toolbar-actions">
+              <button class="btn btn-primary" id="send-to-sandbox-btn">▶ Run in Sandbox</button>
+              <button class="btn btn-danger-outline" id="delete-sample-btn">🗑 Delete</button>
+            </div>
+          </div>
+
+          <div class="stat-grid">
+            <div class="stat-card"><span class="stat-label">Format</span><strong id="stat-format">—</strong></div>
+            <div class="stat-card"><span class="stat-label">Architecture</span><strong id="stat-arch">—</strong></div>
+            <div class="stat-card"><span class="stat-label">Entry Point</span><strong class="mono" id="stat-entry">—</strong></div>
+            <div class="stat-card"><span class="stat-label">File Size</span><strong id="stat-size">—</strong></div>
+            <div class="stat-card"><span class="stat-label">Entropy</span><strong id="stat-entropy">—</strong></div>
+            <div class="stat-card"><span class="stat-label">Suggested Profile</span><strong id="stat-hint">—</strong></div>
+          </div>
+
+          <div class="card">
+            <h3>Cryptographic Hashes</h3>
+            <div class="hash-grid" id="insp-hashes"></div>
+          </div>
+
+          <div class="subtabs">
+            <button class="subtab active" data-subtab="disasm">Disassembly</button>
+            <button class="subtab" data-subtab="sections">Sections &amp; Imports</button>
+            <button class="subtab" data-subtab="strings">Strings</button>
+            <button class="subtab" data-subtab="hexdump">Hex Dump</button>
+          </div>
+
+          <div class="subtab-panel active" id="subtab-disasm">
+            <div class="code-table-wrap">
+              <table class="code-table">
+                <thead>
+                  <tr><th>Address</th><th>Bytes</th><th>Mnemonic</th><th>Operands</th></tr>
+                </thead>
+                <tbody id="insp-disasm-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="subtab-panel" id="subtab-sections">
+            <div class="card">
+              <h4>Sections</h4>
+              <table class="data-table">
+                <thead><tr><th>Name</th><th>Virtual Addr</th><th>Virtual Size</th><th>Raw Size</th><th>Entropy</th></tr></thead>
+                <tbody id="insp-sections-body"></tbody>
+              </table>
+            </div>
+            <div class="card">
+              <h4>Imported Libraries</h4>
+              <div id="insp-imports-body" class="imports-list"></div>
+            </div>
+          </div>
+
+          <div class="subtab-panel" id="subtab-strings">
+            <div class="strings-bar">
+              <input type="text" id="strings-filter" placeholder="Filter strings (e.g. http, kernel32, dll, /bin)…" />
+              <span class="muted" id="strings-count">0 strings</span>
+            </div>
+            <pre class="code-box" id="insp-strings-box"></pre>
+          </div>
+
+          <div class="subtab-panel" id="subtab-hexdump">
+            <pre class="code-box mono" id="insp-hexdump-box"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: SANDBOX EMULATION -->
+      <section class="tab-panel" id="tab-sandbox">
+        <div class="sandbox-grid">
+          <div class="card">
+            <h3>Sandbox Configuration</h3>
+            <form id="sandbox-form" class="form-stack">
+              <div class="field">
+                <label for="sb-sample">Target Binary (from exefiles/)</label>
+                <select id="sb-sample" required></select>
+              </div>
+
+              <div class="field">
+                <label for="sb-mode">Analysis Profile</label>
+                <select id="sb-mode" required></select>
+                <small class="muted" id="sb-mode-desc"></small>
+              </div>
+
+              <div class="field-row">
+                <div class="field">
+                  <label for="sb-arch">Architecture</label>
+                  <select id="sb-arch">
+                    <option value="auto">Auto-detect</option>
+                    <option value="x86_64">x86_64 (64-bit)</option>
+                    <option value="x86">x86 (32-bit)</option>
+                    <option value="arm64">ARM64</option>
+                    <option value="arm">ARM (32-bit)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="sb-debugger">Debugger</label>
+                  <select id="sb-debugger">
+                    <option value="nodebug">None (Run Directly)</option>
+                    <option value="qdb">QDB (Qiling Debugger)</option>
+                    <option value="gdb">GDB Server</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="field-row">
+                <div class="field">
+                  <label for="sb-verbose">Verbosity</label>
+                  <select id="sb-verbose">
+                    <option value="debug">DEBUG</option>
+                    <option value="default">DEFAULT</option>
+                    <option value="disasm">DISASM</option>
+                    <option value="dump">DUMP</option>
+                    <option value="off">OFF</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="sb-timeout">Timeout (ms, 0 = none)</label>
+                  <input type="number" id="sb-timeout" value="0" min="0" step="500" />
+                </div>
+              </div>
+
+              <!-- Profile-specific options -->
+              <div id="opt-windows-sandbox" class="opt-group">
+                <label class="checkbox-row">
+                  <input type="checkbox" id="sb-hook-gpa" />
+                  Hook <code>GetProcAddress</code> API calls
+                </label>
+              </div>
+
+              <div id="opt-windows-disk" class="opt-group hidden">
+                <div class="field">
+                  <label for="sb-drive-id">Virtual PhysicalDrive ID (<code>\\.\PHYSICALDRIVE{id}</code>)</label>
+                  <input type="number" id="sb-drive-id" value="0" min="0" max="15" />
+                </div>
+              </div>
+
+              <div id="opt-linux" class="opt-group hidden">
+                <div class="field-row">
+                  <div class="field">
+                    <label for="sb-patch-addr">Optional Patch Addr (hex)</label>
+                    <input type="text" id="sb-patch-addr" placeholder="0x575" />
+                  </div>
+                  <div class="field">
+                    <label for="sb-patch-hex">Patch Bytes (hex)</label>
+                    <input type="text" id="sb-patch-hex" placeholder="71696c696e6700" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="sb-patch-target">Patch Target Library (optional)</label>
+                  <input type="text" id="sb-patch-target" placeholder="libpatch_test.so" />
+                </div>
+                <label class="checkbox-row">
+                  <input type="checkbox" id="sb-mem-snapshot" />
+                  Test memory snapshot save/restore before run
+                </label>
+              </div>
+
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary" id="start-sandbox-btn">▶ Launch Emulation</button>
+                <button type="button" class="btn btn-danger hidden" id="stop-job-btn">■ Stop Job</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card console-card">
+            <div class="panel-header">
+              <div>
+                <h3>Live Emulation Console</h3>
+                <span class="mono muted" id="active-job-meta">No active job</span>
+              </div>
+              <span class="badge badge-muted" id="active-job-status">IDLE</span>
+            </div>
+            <pre class="terminal" id="job-console">Ready. Select a sample and profile, then click "Launch Emulation".</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: SHELLCODE LAB -->
+      <section class="tab-panel" id="tab-shellcode">
+        <div class="sandbox-grid">
+          <div class="card">
+            <h3>Shellcode Payload</h3>
+            <div class="form-stack">
+              <div class="field-row">
+                <div class="field">
+                  <label for="sc-os">Target OS</label>
+                  <select id="sc-os">
+                    <option value="linux">Linux</option>
+                    <option value="windows">Windows</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="sc-arch">Architecture</label>
+                  <select id="sc-arch">
+                    <option value="x86">x86 (32-bit)</option>
+                    <option value="x86_64">x86_64 (64-bit)</option>
+                    <option value="arm">ARM</option>
+                    <option value="arm64">ARM64</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="sc-hex">Hex Payload (supports spaces or \x notation)</label>
+                <textarea id="sc-hex" rows="6" class="mono" placeholder="31 c0 50 68 2f 2f 73 68 68 2f 62 69 6e 89 e3 50 53 89 e1 b0 0b cd 80">31 c0 50 68 2f 2f 73 68 68 2f 62 69 6e 89 e3 50 53 89 e1 b0 0b cd 80</textarea>
+              </div>
+              <div class="form-actions">
+                <button class="btn btn-secondary" id="sc-disasm-btn">🔍 Disassemble (Capstone)</button>
+                <button class="btn btn-primary" id="sc-run-btn">▶ Emulate in Qiling</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Shellcode Disassembly Preview</h3>
+            <div class="code-table-wrap">
+              <table class="code-table">
+                <thead>
+                  <tr><th>Address</th><th>Bytes</th><th>Mnemonic</th><th>Operands</th></tr>
+                </thead>
+                <tbody id="sc-disasm-body">
+                  <tr><td colspan="4" class="muted">Click "Disassemble (Capstone)" to inspect instructions.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: ENVIRONMENT & ROOTFS -->
+      <section class="tab-panel" id="tab-environment">
+        <div class="stat-grid" id="env-detail-cards"></div>
+        <div class="card">
+          <h3>Available Rootfs Environments (<code>examples/rootfs/</code>)</h3>
+          <div class="rootfs-grid" id="rootfs-grid"></div>
+        </div>
+        <div class="card">
+          <h3>Setup Notes</h3>
+          <ul class="notes-list">
+            <li><strong>Windows DLLs:</strong> Run <code>dllscollector.bat</code> as Administrator on a Windows machine and copy the generated <code>examples/rootfs/x8664_windows</code> and <code>x86_windows</code> directories into this project.</li>
+            <li><strong>macOS Dylibs:</strong> Run <code>./dylibcollector_macos.sh</code> on macOS to populate <code>examples/rootfs/x8664_macos</code>.</li>
+            <li><strong>Python Dependencies:</strong> Install full emulation support with <code>pip install -r requirements.txt</code>. Static binary inspection &amp; Capstone disassembly work even when Qiling is not installed.</li>
+          </ul>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

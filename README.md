@@ -1,72 +1,44 @@
-# 🚀 SandAnalyze - Simulate Windows EXE on Linux or macOS!
+# 🚀 SandAnalyze — Multi-Platform Malware Analysis & Qiling Sandbox WebUI
 
-<h2>❓What is This ?</h2>
-<p>
-<h3>ENGLISH</h3>
-SandAnalyze is a program that allows you to examine Windows EXE files on Linux with the help of GDB Debugger or QDB Debugger and perform operations on memory.
-<br><br>
-<h3>TURKISH</h3>
-<hr>
-SandAnalyze, Linux üzerinde Windows EXE dosyalarını GDB Debugger veya QDB Debugger yardımıyla inceleyebileceğiniz ve memory üzerinde işlem yapabileceğiniz bir programdır.
-</p>
+SandAnalyze is a unified web-based binary inspection and dynamic sandbox emulation application powered by **Flask**, **Capstone**, **pefile**, and the **Qiling Framework**.
 
-<h2>❗Supports</h2>
-<ul>
-  <li>Windows (EXE and BIN)</li>
-  <li>macOS (DMG and BIN)</li>
-  <li>Android (APK, Testing)</li>
-  <li>iOS (APK, Testing)</li>
-</ul>
+## ✨ Features
 
+- **Static Binary Inspector**: Inspect Windows PE, Linux/Android/FreeBSD ELF, iOS/macOS Mach-O, and raw `.bin` files with cryptographic hashes (MD5/SHA1/SHA256), Shannon entropy, section tables, PE imports, Capstone disassembly, searchable strings, and hex dump.
+- **Unified Multi-Platform Sandbox**:
+  - **Windows PE Sandbox** (`x86` / `x86_64`) with auto architecture detection, optional `GetProcAddress` hooking, and `GDB` / `QDB` debugger support.
+  - **Windows Disk / Raw Analyzer** with virtualized `\\.\PHYSICALDRIVE{id}` (`FakeDrive`) mapping.
+  - **Android (`ARM` / `ARM64`)** and **iOS (`ARM64`)** emulation with `FakeMaps` (`/proc/self/task/2000/maps`) and `close()` syscall protection.
+  - **Linux (`x86`, `x86_64`, `ARM`) & FreeBSD (`x86_64`)** with runtime memory/library patching (`ql.patch`) and memory snapshot save/restore.
+- **Shellcode Lab**: Instant Capstone disassembly preview and Qiling shellcode emulation for Linux and Windows targets.
+- **Live Job Console**: Isolated subprocess execution with live streaming logs and one-click job termination.
+- **Sample Manager**: Drag-and-drop upload and management of binaries inside `exefiles/`.
 
-<br>
-<img src="pic/test2.png" />
-<br>
+## 📦 Installation & Usage
 
-<h2>😎 Installation</h2>
-<p>
-<h3>ENGLISH</h3>
-<br>
-First, run the "dllscollector.bat" file on a Windows computer.
-If the file you want to examine, copy the EXE file into the "exefiles" folder.
-Then, run the "pip3 install -r requirements.txt" command on a Linux computer and install the Python PIP packages.
-After all these procedures, you can start examining your EXE file with the "python3 example.py example.exe" command.
-<br>
-<h3>TURKISH</h3>
-<br>
-Öncelikle, Windows bir bilgisayar üzerinde "dllscollector.bat" dosyasını çalıştırın.
-İncelemek istediğiniz dosyayı "exefiles" klasörü içerisine kopyalayın
-Ardından Linux bir bilgisayar üzerinden "pip3 install -r requirements.txt" komutunu çalıştırıp Python PIP paketlerini kurun.
-Tüm bu işlemlerden sonra "python3 example.py example.exe" komutuyla EXE dosyanızı incelemeye başlayabilirsiniz.
-</p>
+1. *(Optional, for Windows PE emulation)* Run `dllscollector.bat` as Administrator on a Windows machine to populate `examples/rootfs/x8664_windows` and `examples/rootfs/x86_windows`.
+2. *(Optional, for macOS emulation)* Run `./dylibcollector_macos.sh` on macOS.
+3. Install Python dependencies:
+   ```bash
+   pip3 install -r requirements.txt
+   ```
+   *(Note: Static binary inspection and Capstone disassembly work out-of-the-box even if `qiling` or `pefile` are not installed.)*
+4. Launch the WebUI:
+   ```bash
+   python3 app.py
+   ```
+   Then open **http://127.0.0.1:5050** in your browser. You can customize the host/port with `--host` and `--port`.
 
-<br>
-<img src="pic/test1.png" />
-<br>
+## 🗂 Project Structure
 
-<h2>📷 Video</h2>
+- `app.py` — Flask WebUI server and REST API
+- `sandanalyze/inspector.py` — Static binary parser (PE/ELF/Mach-O), entropy, strings, hex dump, Capstone disassembly
+- `sandanalyze/engine.py` — Background job manager & environment diagnostics
+- `sandanalyze/worker.py` — Isolated Qiling emulation worker covering Windows, Android, iOS, Linux, FreeBSD, and shellcode
+- `templates/index.html`, `static/style.css`, `static/app.js` — WebUI frontend
+- `exefiles/` — Sample binaries directory
+- `examples/rootfs/` — Qiling rootfs environments
 
-<a href="https://github.com/alicangnll/SandAnalyze/blob/main/pic/installation.mp4">Installation</a>
-<br>
-<a href="https://github.com/alicangnll/SandAnalyze/assets/23417905/d91f09bb-c50c-4706-9489-fa96c72dec7f">Proof of Concepts</a>
+---
 
-<h2>NOTE </h2>
-<p>
-<b>UC_ERR_FETCH_UNMAPPED, UC_ERR_WRITE_UNMAPPED and related issues</b>
-
-This is not a "bug". There are several possibilities why these errors occur.
-<br>
-1 - Windows API or syscall not being implemented
-<br><br>
-SandAnalyze with Qiling Framework tries to emulate various platforms such as <b>Linux, MacOS, Windows, FreeBSD and UEFI</b>. All these platforms come with different archnitecture. Its not possible for SandAnalyze with Qiling Framework to be able to emulate all these syscall/API. Community help is needed.
-<br><br>
-2 - Some specific requiremments are needed.
-Firmware might need interface br0 and a users testing enviroment might not have it. In this case, ql.patch will come in handy.
-<br><br>
-3 - Required files are missing.
-<br><br>
-Missing conifig file or library can cause the targeted binary fail to run properly.
-It is adviseble to always turn on debugging or disassambly mode to pintpoint the issue and try to resolve it. Technically, this is not a bug but rather a feature.
-</p>
-<br><br>
-<b>Powered by <a href="https://docs.qiling.io/en/latest">Qiling Framework</a></b>
+**Powered by [Qiling Framework](https://docs.qiling.io/en/latest)**
