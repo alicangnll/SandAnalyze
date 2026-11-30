@@ -261,39 +261,109 @@ def _classify_insn(mnemonic: str, arch: str, op_str: str = "") -> str:
     return "normal"
 
 
+def _extract_pe_known_functions(path: str, base_va: int, end_va: int) -> dict[int, str]:
+    """Extract exact function starts from PE .pdata (Exception table), Exports, and TLS callbacks."""
+    known: dict[int, str] = {}
+    if pefile is None:
+        return known
+    try:
+        pe = pefile.PE(path, fast_load=True)
+        pe.parse_data_directories(
+            directories=[
+                pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_EXPORT"],
+                pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_EXCEPTION"],
+                pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_TLS"],
+            ]
+        )
+        ib = pe.OPTIONAL_HEADER.ImageBase
+
+        # 1. Exports (real function names)
+        if hasattr(pe, "DIRECTORY_ENTRY_EXPORT") and pe.DIRECTORY_ENTRY_EXPORT:
+            for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols:
+                va = ib + exp.address
+                if base_va <= va < end_va:
+                    name = exp.name.decode("utf-8", errors="replace") if exp.name else f"ord_{exp.ordinal}"
+                    known[va] = name
+
+        # 2. 64-bit .pdata Exception Directory (exact function boundaries)
+        if hasattr(pe, "DIRECTORY_ENTRY_EXCEPTION") and pe.DIRECTORY_ENTRY_EXCEPTION:
+            for entry in pe.DIRECTORY_ENTRY_EXCEPTION:
+                va = ib + entry.struct.BeginAddress
+                if base_va <= va < end_va and va not in known:
+                    known[va] = f"sub_{va:x}"
+
+        # 3. TLS Callbacks
+        if hasattr(pe, "DIRECTORY_ENTRY_TLS") and pe.DIRECTORY_ENTRY_TLS:
+            cb_va = getattr(pe.DIRECTORY_ENTRY_TLS.struct, "AddressOfCallBacks", 0)
+            if cb_va:
+                ptr_sz = 8 if pe.OPTIONAL_HEADER.Magic == 0x20B else 4
+                fmt = "<Q" if ptr_sz == 8 else "<I"
+                rva = cb_va - ib
+                for idx in range(32):
+                    raw = pe.get_data(rva + idx * ptr_sz, ptr_sz)
+                    if len(raw) < ptr_sz:
+                        break
+                    fn_va = struct.unpack(fmt, raw)[0]
+                    if fn_va == 0:
+                        break
+                    if base_va <= fn_va < end_va and fn_va not in known:
+                        known[fn_va] = f"tls_callback_{idx}"
+    except Exception:
+        pass
+    return known
+
+
 def _discover_functions(
     md: Any,
     code: bytes,
     base_va: int,
     entry_va: int,
     arch: str,
-    max_functions: int = 150,
+    max_functions: int = 5000,
+    known_functions: dict[int, str] | None = None,
 ) -> list[dict[str, Any]]:
     end_va = base_va + len(code)
     found: dict[int, str] = {}
     if base_va <= entry_va < end_va:
         found[entry_va] = "entry_point"
 
-    # Scan up to 256KB of code section for direct call targets and common prologues
-    scan_bytes = code[:262144]
-    prev_mnem = ""
-    prev_op = ""
-    prev_addr = 0
-    for insn in md.disasm(scan_bytes, base_va):
-        mnem = insn.mnemonic.lower()
-        op = insn.op_str.lower()
-        kind = _classify_insn(mnem, arch, op)
-        if kind == "call":
-            tgt = _parse_imm_target(op)
-            if tgt is not None and base_va <= tgt < end_va and tgt not in found:
-                found[tgt] = f"sub_{tgt:x}"
-                if len(found) >= max_functions:
-                    break
-        # Detect x86/x64 standard frame prologues (push ebp/rbp; mov ebp/rbp, esp/rsp)
-        if prev_mnem == "push" and prev_op in ("ebp", "rbp") and mnem == "mov" and op in ("ebp, esp", "rbp, rsp"):
-            if prev_addr not in found and len(found) < max_functions:
-                found[prev_addr] = f"sub_{prev_addr:x}"
-        prev_mnem, prev_op, prev_addr = mnem, op, insn.address
+    if known_functions:
+        for addr, name in known_functions.items():
+            if base_va <= addr < end_va and addr not in found:
+                found[addr] = name
+
+    # Enable skipdata during linear scan so jump tables / padding never halt discovery early
+    prev_skip = getattr(md, "skipdata", False)
+    try:
+        md.skipdata = True
+        scan_bytes = code[: 2 * 1024 * 1024]
+        prev_mnem = ""
+        prev_op = ""
+        prev_addr = 0
+        for insn in md.disasm(scan_bytes, base_va):
+            mnem = insn.mnemonic.lower()
+            if mnem == ".byte":
+                prev_mnem = ""
+                continue
+            op = insn.op_str.lower()
+            kind = _classify_insn(mnem, arch, op)
+            if kind == "call":
+                tgt = _parse_imm_target(op)
+                if tgt is not None and base_va <= tgt < end_va and tgt not in found:
+                    found[tgt] = f"sub_{tgt:x}"
+                    if len(found) >= max_functions:
+                        break
+            # Detect x86/x64 frame prologues (push ebp/rbp; mov ebp/rbp, esp/rsp)
+            if prev_mnem == "push" and prev_op in ("ebp", "rbp") and mnem == "mov" and op in ("ebp, esp", "rbp, rsp"):
+                if prev_addr not in found and len(found) < max_functions:
+                    found[prev_addr] = f"sub_{prev_addr:x}"
+            # Detect ARM64 frame prologues (stp x29, x30, [sp, ...])
+            elif arch == "arm64" and mnem == "stp" and op.startswith("x29, x30"):
+                if insn.address not in found and len(found) < max_functions:
+                    found[insn.address] = f"sub_{insn.address:x}"
+            prev_mnem, prev_op, prev_addr = mnem, op, insn.address
+    finally:
+        md.skipdata = prev_skip
 
     ordered = sorted(found.items(), key=lambda kv: (0 if kv[0] == entry_va else 1, kv[0]))
     return [{"address": f"0x{addr:x}", "addr_int": addr, "name": name} for addr, name in ordered]
@@ -305,8 +375,8 @@ def _build_function_cfg(
     base_va: int,
     start_va: int,
     arch: str,
-    max_blocks: int = 70,
-    max_insns_per_block: int = 45,
+    max_blocks: int = 120,
+    max_insns_per_block: int = 60,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     end_va = base_va + len(code)
     if not (base_va <= start_va < end_va):
@@ -528,7 +598,8 @@ def analyze_cfg(path: str, target_addr: int | None = None) -> dict[str, Any]:
     if md is None:
         return {"filename": os.path.basename(path), "error": "Unsupported architecture", "functions": [], "blocks": [], "edges": []}
 
-    functions = _discover_functions(md, code, base_va, entry_va, arch)
+    known_fns = _extract_pe_known_functions(path, base_va, base_va + len(code))
+    functions = _discover_functions(md, code, base_va, entry_va, arch, known_functions=known_fns)
     start_va = target_addr if target_addr is not None else (functions[0]["addr_int"] if functions else entry_va)
     blocks, edges = _build_function_cfg(md, code, base_va, start_va, arch)
 
