@@ -1719,7 +1719,34 @@ def decompile_all_functions(
     max_functions: int = 80,
 ) -> dict[str, Any]:
     """Decompile all discovered functions in a binary into a single combined Pseudo-C/Java file."""
-    first = decompile_function(path, target_addr=None, custom_names=custom_names)
+    from sandanalyze.dex_analyzer import _get_apk_manifest_package, _load_multi_dex, decompile_dex_method, load_dex_bytes
+
+    dex_preloaded = None
+    if load_dex_bytes(path) is not None:
+        dex_list = _load_multi_dex(path)
+        if dex_list:
+            app_pkg = _get_apk_manifest_package(path)
+            app_pkg_prefix = f"{app_pkg}." if app_pkg else ""
+            all_pairs = [(dex, m) for _, _, dex in dex_list for m in dex.defined_methods]
+            all_pairs.sort(
+                key=lambda dm: (
+                    0 if (app_pkg_prefix and dm[1]["full_name"].startswith(app_pkg_prefix)) else (
+                        2 if dm[1]["full_name"].startswith(("android.", "androidx.", "kotlin.", "kotlinx.", "java.", "com.google.")) else 1
+                    ),
+                    dm[1]["full_name"],
+                )
+            )
+            fns_all = [
+                {"address": m["address"], "name": m["full_name"], "short_name": m["name"], "full_name": m["full_name"], "dex": m.get("dex_name", "classes.dex")}
+                for _, m in all_pairs[:25000]
+            ]
+            dex_preloaded = (dex_list, all_pairs, fns_all)
+
+    first = (
+        decompile_dex_method(path, target_addr=None, custom_names=custom_names, _preloaded=dex_preloaded)
+        if dex_preloaded is not None
+        else decompile_function(path, target_addr=None, custom_names=custom_names)
+    )
     funcs = first.get("functions", [])
     if not funcs:
         return first
@@ -1742,6 +1769,8 @@ def decompile_all_functions(
         try:
             if f_addr == first_addr:
                 res = first
+            elif dex_preloaded is not None:
+                res = decompile_dex_method(path, target_addr=int(f_addr, 16), custom_names=custom_names, _preloaded=dex_preloaded)
             else:
                 res = decompile_function(path, target_addr=int(f_addr, 16), custom_names=custom_names)
         except Exception as exc:

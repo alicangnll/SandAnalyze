@@ -3445,6 +3445,8 @@ function scrollToDecLabel(labelName) {
   }
 }
 
+let decVisibleLimit = 400;
+
 function renderDecFunctions() {
   const fns = state.decData?.functions || [];
   const labels = state.decData?.labels || [];
@@ -3464,8 +3466,7 @@ function renderDecFunctions() {
   $("#dec-fn-count").textContent = `${filtered.length}${filteredLocs.length ? ` · ${filteredLocs.length} loc` : ""}`;
 
   // Virtualize large function lists (e.g. 12,000+ DEX methods) to keep sidebar instant while searching all
-  const MAX_VISIBLE = 400;
-  const visible = filtered.slice(0, MAX_VISIBLE);
+  const visible = filtered.slice(0, decVisibleLimit);
 
   const rowsHtml = [];
   if (visible.length) {
@@ -3487,9 +3488,9 @@ function renderDecFunctions() {
         }
       }
     }
-    if (filtered.length > MAX_VISIBLE) {
+    if (filtered.length > decVisibleLimit) {
       rowsHtml.push(
-        `<div class="empty-line" style="font-size:11px;opacity:.75;">Showing ${MAX_VISIBLE} / ${filtered.length} — use search to filter all</div>`
+        `<button type="button" class="btn-xs" id="dec-load-more-btn" style="width:100%;margin:6px 0;">Load +400 more (${visible.length} / ${filtered.length})</button>`
       );
     }
     if (isAll && filteredLocs.length) {
@@ -3521,6 +3522,10 @@ function renderDecFunctions() {
   $$(".dec-loc-row").forEach((row) =>
     row.addEventListener("click", () => scrollToDecLabel(row.dataset.loc))
   );
+  $("#dec-load-more-btn")?.addEventListener("click", () => {
+    decVisibleLimit += 400;
+    renderDecFunctions();
+  });
 }
 
 function renderDecompiler(data) {

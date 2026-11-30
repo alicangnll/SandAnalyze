@@ -730,34 +730,41 @@ def _get_apk_manifest_package(path: str) -> str:
         return ""
 
 
-def analyze_dex_cfg(path: str, target_addr: int | None = None) -> dict[str, Any]:
+def analyze_dex_cfg(
+    path: str,
+    target_addr: int | None = None,
+    _preloaded: tuple[list[tuple[int, str, DexFile]], list[tuple[DexFile, dict[str, Any]]], list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
     """Build an IDA-style Dalvik Smali Control Flow Graph across all DEX files in an APK."""
-    dex_list = _load_multi_dex(path)
-    if not dex_list:
-        return {"arch": "Dalvik/Smali", "functions": [], "blocks": [], "edges": [], "block_count": 0, "edge_count": 0}
+    if _preloaded is not None:
+        dex_list, all_pairs, functions = _preloaded
+    else:
+        dex_list = _load_multi_dex(path)
+        if not dex_list:
+            return {"arch": "Dalvik/Smali", "functions": [], "blocks": [], "edges": [], "block_count": 0, "edge_count": 0}
 
-    app_pkg = _get_apk_manifest_package(path)
-    app_pkg_prefix = f"{app_pkg}." if app_pkg else ""
+        app_pkg = _get_apk_manifest_package(path)
+        app_pkg_prefix = f"{app_pkg}." if app_pkg else ""
 
-    all_pairs = [(dex, m) for _, _, dex in dex_list for m in dex.defined_methods]
-    all_pairs.sort(
-        key=lambda dm: (
-            0 if (app_pkg_prefix and dm[1]["full_name"].startswith(app_pkg_prefix)) else (
-                2 if dm[1]["full_name"].startswith(("android.", "androidx.", "kotlin.", "kotlinx.", "java.", "com.google.")) else 1
-            ),
-            dm[1]["full_name"],
+        all_pairs = [(dex, m) for _, _, dex in dex_list for m in dex.defined_methods]
+        all_pairs.sort(
+            key=lambda dm: (
+                0 if (app_pkg_prefix and dm[1]["full_name"].startswith(app_pkg_prefix)) else (
+                    2 if dm[1]["full_name"].startswith(("android.", "androidx.", "kotlin.", "kotlinx.", "java.", "com.google.")) else 1
+                ),
+                dm[1]["full_name"],
+            )
         )
-    )
-    functions = [
-        {
-            "address": m["address"],
-            "name": m["full_name"],
-            "short_name": m["name"],
-            "full_name": m["full_name"],
-            "dex": m.get("dex_name", "classes.dex"),
-        }
-        for _, m in all_pairs[:25000]
-    ]
+        functions = [
+            {
+                "address": m["address"],
+                "name": m["full_name"],
+                "short_name": m["name"],
+                "full_name": m["full_name"],
+                "dex": m.get("dex_name", "classes.dex"),
+            }
+            for _, m in all_pairs[:25000]
+        ]
     if not all_pairs:
         return {"arch": "Dalvik/Smali", "functions": [], "blocks": [], "edges": [], "block_count": 0, "edge_count": 0}
 
@@ -870,9 +877,10 @@ def decompile_dex_method(
     path: str,
     target_addr: int | None = None,
     custom_names: dict[str, str] | None = None,
+    _preloaded: tuple[list[tuple[int, str, DexFile]], list[tuple[DexFile, dict[str, Any]]], list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Lift a DEX/APK method from Dalvik bytecode into Java-like Pseudo-Code."""
-    cfg = analyze_dex_cfg(path, target_addr=target_addr)
+    cfg = analyze_dex_cfg(path, target_addr=target_addr, _preloaded=_preloaded)
     renames = {k.lower(): v for k, v in (custom_names or {}).items()}
     for f in cfg.get("functions", []):
         if f["address"].lower() in renames:
@@ -881,7 +889,7 @@ def decompile_dex_method(
     if active_fn["address"].lower() in renames:
         active_fn["name"] = renames[active_fn["address"].lower()]
 
-    dex_list = _load_multi_dex(path)
+    dex_list = _preloaded[0] if _preloaded is not None else _load_multi_dex(path)
     m_meta = next(
         (m for _, _, d in dex_list for m in d.defined_methods if m["address"].lower() == active_fn["address"].lower()),
         None,
