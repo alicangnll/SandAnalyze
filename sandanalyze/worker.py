@@ -597,6 +597,15 @@ def _run_qiling(config: dict[str, Any]) -> int:
                     except Exception as dex_exc:
                         print(f"[!] DEX analysis note: {dex_exc}", flush=True)
 
+                    if debugger == "qdb":
+                        from sandanalyze.dex_analyzer import run_dalvik_qdb
+
+                        rc_qdb = run_dalvik_qdb(src)
+                        report["summary"]["exit_code"] = rc_qdb
+                        report["summary"]["status"] = "completed"
+                        _write_report(config.get("report_path"), report)
+                        return rc_qdb
+
                     print(
                         "[*] Pure Dalvik/DEX APK (no native ARM/ARM64 .so). Note: Qiling emulates native ELF binaries, "
                         "not Android ART/GUI apps. Use Inspector (Smali), Graph (CFG), and Pseudo-Code to inspect methods.",

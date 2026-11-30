@@ -995,3 +995,226 @@ def decompile_dex_method(
         "pseudo_code": pseudo_code,
         "assembly": asm_lines,
     }
+
+
+# ---------------------------------------------------------------------------
+# Interactive Dalvik / Smali QDB Shell (for pure DEX/APK files in QDB mode)
+# ---------------------------------------------------------------------------
+def run_dalvik_qdb(path: str) -> int:
+    """Run an interactive QDB-compatible Dalvik/Smali stepping debugger on an APK/DEX."""
+    dex_list = _load_multi_dex(path)
+    if not dex_list:
+        print("[!] No DEX bytecode found in file.", flush=True)
+        return 1
+
+    all_pairs = [(dex, m) for _, _, dex in dex_list for m in dex.defined_methods]
+    all_pairs.sort(
+        key=lambda dm: (1 if dm[1]["full_name"].startswith(("android.", "androidx.", "kotlin.", "java.")) else 0, dm[1]["addr_int"])
+    )
+    if not all_pairs:
+        print("[!] No executable methods found in DEX.", flush=True)
+        return 1
+
+    cur_dex, cur_method = all_pairs[0]
+    insns = cur_dex.disassemble_method(cur_method, max_insns=300)
+    pc_idx = 0
+    regs: dict[str, Any] = {}
+    fields: dict[str, Any] = {}
+    breakpoints: set[int] = set()
+    last_result: Any = None
+
+    def load_method(dex_obj: DexFile, meth_obj: dict[str, Any]) -> None:
+        nonlocal cur_dex, cur_method, insns, pc_idx, regs, last_result
+        cur_dex, cur_method = dex_obj, meth_obj
+        insns = cur_dex.disassemble_method(cur_method, max_insns=300)
+        pc_idx = 0
+        regs = {f"v{i}": 0 for i in range(min(cur_method.get("regs_size", 4), 16))}
+        last_result = None
+
+    def show_disasm(count: int = 10) -> None:
+        start = max(0, pc_idx - 2)
+        end = min(len(insns), start + count)
+        print(f"--- {cur_method['smali_sig']} ({cur_method.get('dex_name', 'classes.dex')}) ---", flush=True)
+        for i in range(start, end):
+            ins = insns[i]
+            marker = "=>" if i == pc_idx else ("* " if ins["addr_int"] in breakpoints else "  ")
+            print(f"{marker} {ins['address']}  {ins['bytes']:16}  {ins['mnemonic']:18} {ins['op_str']}", flush=True)
+
+    def show_regs() -> None:
+        pc_str = insns[pc_idx]["address"] if 0 <= pc_idx < len(insns) else "END"
+        print(f"Method : {cur_method['name']} ({cur_method['address']}) | PC={pc_str}", flush=True)
+        items = [f"{k}={repr(v)}" for k, v in sorted(regs.items(), key=lambda kv: int(kv[0][1:]) if kv[0][1:].isdigit() else 99)]
+        for i in range(0, len(items), 4):
+            print("  " + "   ".join(items[i : i + 4]), flush=True)
+        if fields:
+            print("Fields :", ", ".join(f"{k}={repr(v)}" for k, v in list(fields.items())[:8]), flush=True)
+
+    def step_one() -> bool:
+        nonlocal pc_idx, last_result
+        if pc_idx < 0 or pc_idx >= len(insns):
+            print("[*] Reached end of method. Use 'j <method|addr>' to switch methods or 'r' to inspect.", flush=True)
+            return False
+
+        ins = insns[pc_idx]
+        m = ins["mnemonic"]
+        op_s = ins["op_str"]
+        print(f"[step] {ins['address']}  {m} {op_s}", flush=True)
+
+        next_idx = pc_idx + 1
+        if m.startswith("const"):
+            dst, _, val = op_s.partition(",")
+            v = val.strip()
+            if v.startswith('"') and v.endswith('"'):
+                regs[dst.strip()] = v[1:-1]
+            else:
+                try:
+                    regs[dst.strip()] = int(v.rstrip("L"), 0)
+                except ValueError:
+                    regs[dst.strip()] = v
+        elif m.startswith("move-result"):
+            regs[op_s.strip()] = last_result
+        elif m.startswith("move"):
+            dst, _, src = op_s.partition(",")
+            regs[dst.strip()] = regs.get(src.strip(), 0)
+        elif m == "new-instance":
+            dst, _, typ = op_s.partition(",")
+            regs[dst.strip()] = f"<{_pretty_type(typ.strip())}@obj>"
+        elif m == "new-array":
+            parts = [p.strip() for p in op_s.split(",")]
+            if len(parts) == 3:
+                regs[parts[0]] = f"{_pretty_type(parts[2])}[{regs.get(parts[1], parts[1])}]"
+        elif m == "array-length":
+            dst, _, arr = op_s.partition(",")
+            regs[dst.strip()] = 0
+        elif m.startswith("sput"):
+            src, _, fld = op_s.partition(",")
+            fname = fld.strip().split("->")[-1].split(":")[0]
+            fields[fname] = regs.get(src.strip(), 0)
+        elif m.startswith("sget"):
+            dst, _, fld = op_s.partition(",")
+            fname = fld.strip().split("->")[-1].split(":")[0]
+            regs[dst.strip()] = fields.get(fname, f"<{fname}>")
+        elif m.startswith("iput"):
+            parts = [p.strip() for p in op_s.split(",")]
+            if len(parts) == 3:
+                fname = parts[2].split("->")[-1].split(":")[0]
+                fields[fname] = regs.get(parts[0], 0)
+        elif m.startswith("iget"):
+            parts = [p.strip() for p in op_s.split(",")]
+            if len(parts) == 3:
+                fname = parts[2].split("->")[-1].split(":")[0]
+                regs[parts[0]] = fields.get(fname, f"<{fname}>")
+        elif m.startswith("invoke"):
+            last_result = f"ret({op_s.split('->')[-1].split('(')[0]})"
+            print(f"  [invoke] {op_s} -> {last_result}", flush=True)
+        elif m.startswith("goto") and ins.get("target_int") is not None:
+            for idx_t, it in enumerate(insns):
+                if it["addr_int"] == ins["target_int"]:
+                    next_idx = idx_t
+                    break
+        elif m.startswith("return") or m == "throw":
+            ret_v = regs.get(op_s.strip(), None) if op_s else None
+            print(f"[*] Method returned: {repr(ret_v)}", flush=True)
+            pc_idx = len(insns)
+            return False
+
+        pc_idx = next_idx
+        return pc_idx < len(insns)
+
+    load_method(cur_dex, cur_method)
+    print(f"[+] Dalvik/Smali QDB attached | {len(dex_list)} DEX file(s) | {len(all_pairs)} methods", flush=True)
+    print("[+] Commands: r (regs), d (disasm), s/n (step), c (continue), b <addr>, j <addr|method>, methods [q], p (pseudo), m (maps), manifest, q (quit)", flush=True)
+    show_disasm(8)
+
+    while True:
+        try:
+            print("QDB[dalvik]> ", end="", flush=True)
+            line = input()
+        except (EOFError, KeyboardInterrupt):
+            print("\n[*] Dalvik QDB session ended.", flush=True)
+            return 0
+
+        cmd_line = line.strip()
+        if not cmd_line:
+            continue
+        parts = cmd_line.split(None, 1)
+        cmd = parts[0].lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+
+        if cmd in ("q", "quit", "exit"):
+            print("[*] Exiting Dalvik QDB.", flush=True)
+            return 0
+        if cmd in ("help", "?"):
+            print(
+                "  r / context        Show Dalvik registers (v0..vN) and PC\n"
+                "  d / dis            Disassemble Smali around PC\n"
+                "  s / n              Step one Dalvik instruction\n"
+                "  c / continue       Run until breakpoint or return\n"
+                "  b <0xaddr>         Set breakpoint at Dalvik offset\n"
+                "  j <addr|name>      Jump to another Java/Kotlin method\n"
+                "  methods [filter]   List methods in APK/DEX\n"
+                "  p / pseudo         Show Java-like Pseudo-Code for current method\n"
+                "  m / maps           Show loaded DEX files & stats\n"
+                "  manifest           Decode and display AndroidManifest.xml\n"
+                "  q / quit           Exit debugger",
+                flush=True,
+            )
+        elif cmd in ("r", "regs", "context"):
+            show_regs()
+        elif cmd in ("d", "dis", "disassemble"):
+            show_disasm(14)
+        elif cmd in ("s", "step_in", "n", "step_over"):
+            step_one()
+            show_regs()
+        elif cmd in ("c", "continue", "run"):
+            steps = 0
+            while steps < 200 and step_one():
+                steps += 1
+                if pc_idx < len(insns) and insns[pc_idx]["addr_int"] in breakpoints:
+                    print(f"[*] Hit breakpoint at {insns[pc_idx]['address']}", flush=True)
+                    break
+            show_regs()
+        elif cmd in ("b", "breakpoint") and arg:
+            try:
+                bp = int(arg, 0)
+                breakpoints.add(bp)
+                print(f"[+] Breakpoint set at 0x{bp:x}", flush=True)
+            except ValueError:
+                print(f"[!] Invalid breakpoint address: {arg}", flush=True)
+        elif cmd in ("j", "jump") and arg:
+            target = None
+            try:
+                a_int = int(arg, 0)
+                target = next(((d, m) for d, m in all_pairs if m["addr_int"] == a_int), None)
+            except ValueError:
+                low = arg.lower()
+                target = next(((d, m) for d, m in all_pairs if low in m["name"].lower() or low in m["smali_sig"].lower()), None)
+            if target:
+                load_method(target[0], target[1])
+                print(f"[+] Switched to {cur_method['smali_sig']} @ {cur_method['address']}", flush=True)
+                show_disasm(10)
+            else:
+                print(f"[!] Method not found: {arg}", flush=True)
+        elif cmd == "methods":
+            low = arg.lower()
+            matches = [m for _, m in all_pairs if not low or low in m["name"].lower() or low in m["smali_sig"].lower()]
+            for m in matches[:30]:
+                print(f"  {m['address']:10}  {m['smali_sig']}", flush=True)
+            if len(matches) > 30:
+                print(f"  ... ({len(matches)} total; pass a filter like 'methods onClick')", flush=True)
+        elif cmd in ("p", "pseudo"):
+            dec = decompile_dex_method(path, target_addr=cur_method["addr_int"])
+            print(dec["pseudo_code"], flush=True)
+        elif cmd in ("m", "maps"):
+            for idx_d, dname, d_obj in dex_list:
+                print(f"  [{idx_d}] {dname:16}  methods={len(d_obj.defined_methods)}  strings={len(d_obj.strings)}  size={len(d_obj.data)} B", flush=True)
+        elif cmd == "manifest":
+            try:
+                from sandanalyze.apk_decompiler import decompile_apk_project
+
+                print(decompile_apk_project(path, selected_file="AndroidManifest.xml")["source"], flush=True)
+            except Exception as exc:
+                print(f"[!] Manifest decode error: {exc}", flush=True)
+        else:
+            print(f"[!] Unknown command '{cmd}'. Type 'help' for Dalvik QDB commands.", flush=True)
+
