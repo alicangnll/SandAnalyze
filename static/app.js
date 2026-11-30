@@ -30,6 +30,8 @@ const state = {
   lang: "en",
   level: "expert",
   dismissedTips: new Set(),
+  dismissedSubtips: new Set(),
+  activeInspectorSubtab: "disasm",
   i18n: {},
 };
 
@@ -67,21 +69,49 @@ function t(key, fallback = "") {
   return state.i18n[key] ?? fallback ?? key;
 }
 
+function resolveSubtipKey(subtab) {
+  const s = String(subtab || "disasm");
+  if (s === "sections_info") return "sections";
+  if (s === "imports_info") return "imports";
+  if (s === "tls_callbacks") return "tls";
+  if (s.startsWith("elf_")) return "elf";
+  if (s.startsWith("macho_")) return "macho";
+  return s;
+}
+
+function updateInspectorSubtip(subtab) {
+  if (subtab) state.activeInspectorSubtab = subtab;
+  const box = $("#inspector-subtip");
+  const txt = $("#inspector-subtip-text");
+  if (!box || !txt) return;
+  const key = resolveSubtipKey(state.activeInspectorSubtab);
+  const fullKey = `subtip.${key}`;
+  const content = state.i18n[fullKey];
+  const show = state.level === "beginner" && !!content && !state.dismissedSubtips.has(key);
+  if (content) txt.textContent = content;
+  box.dataset.subtipKey = key;
+  box.classList.toggle("hidden", !show);
+}
+
 function applyLevelVisibility() {
   const sel = $("#level-select");
   if (sel && sel.value !== state.level) sel.value = state.level;
   const isBeginner = state.level === "beginner";
-  $$(".beginner-tip").forEach((el) => {
+  $$(".beginner-tip[data-tip-win]").forEach((el) => {
     const winId = el.dataset.tipWin;
     const show = isBeginner && !state.dismissedTips.has(winId);
     el.classList.toggle("hidden", !show);
   });
+  updateInspectorSubtip(state.activeInspectorSubtab);
 }
 
 function setUserLevel(level, persist = true, resetDismissed = false) {
   const normalized = SUPPORTED_LEVELS.includes(level) ? level : "expert";
   state.level = normalized;
-  if (resetDismissed) state.dismissedTips.clear();
+  if (resetDismissed) {
+    state.dismissedTips.clear();
+    state.dismissedSubtips.clear();
+  }
   if (persist) {
     setSecureCookie(LEVEL_COOKIE, normalized);
   }
@@ -109,6 +139,7 @@ function applyTranslations() {
   $$(".beginner-tip-close").forEach((btn) => {
     btn.title = t("tip.dismiss", "Dismiss");
   });
+  updateInspectorSubtip(state.activeInspectorSubtab);
 }
 
 async function loadLanguage(lang, persist = true) {
@@ -670,6 +701,7 @@ function initWindowManager() {
 function switchInspectorView(subtab) {
   $$("#inspector-tree .die-node").forEach((n) => n.classList.toggle("active", n.dataset.subtab === subtab));
   $$("#win-inspector .subview").forEach((v) => v.classList.toggle("active", v.id === `subtab-${subtab}`));
+  updateInspectorSubtip(subtab);
   if (subtab === "xrefs" && state.selectedSample && state.xrefsData?.forSample !== state.selectedSample) {
     loadXrefs(state.selectedSample);
   }
@@ -4089,7 +4121,7 @@ $("#level-select")?.addEventListener("change", (e) => {
   setUserLevel(e.target.value, true, e.target.value === "beginner");
 });
 
-$$(".beginner-tip-close").forEach((btn) => {
+$$(".beginner-tip-close[data-dismiss-tip]").forEach((btn) => {
   btn.addEventListener("click", () => {
     const winId = btn.dataset.dismissTip;
     if (winId) {
@@ -4097,6 +4129,14 @@ $$(".beginner-tip-close").forEach((btn) => {
       applyLevelVisibility();
     }
   });
+});
+
+$("#inspector-subtip-close")?.addEventListener("click", () => {
+  const key = $("#inspector-subtip")?.dataset.subtipKey;
+  if (key) {
+    state.dismissedSubtips.add(key);
+    updateInspectorSubtip(state.activeInspectorSubtab);
+  }
 });
 
 (async function init() {
