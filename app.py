@@ -12,7 +12,7 @@ from sandanalyze import __version__
 from sandanalyze.ai_agent import get_providers_status, list_provider_models, load_dotenv, run_ai_chat
 from sandanalyze.apk_decompiler import decompile_apk_project, export_apk_java_zip
 from sandanalyze.cfg import analyze_cfg
-from sandanalyze.decompiler import decompile_all_functions, decompile_function
+from sandanalyze.decompiler import decompile_all_functions, decompile_function, search_decompiler_strings
 from sandanalyze.engine import SandboxManager
 from sandanalyze.inspector import (
     disassemble_bytes,
@@ -183,6 +183,20 @@ def api_cfg_sample(filename: str):
         return jsonify({"error": f"Invalid address: {exc}"}), 400
     except Exception as exc:
         return jsonify({"error": f"CFG analysis failed: {exc}"}), 500
+
+
+@app.route("/api/decompile/<path:filename>/search", methods=["GET"])
+def api_decompile_search(filename: str):
+    try:
+        path = manager.resolve_sample_path(filename)
+        q = request.args.get("q", "").strip()
+        if not q:
+            return jsonify({"query": "", "count": 0, "matches": []})
+        return jsonify(search_decompiler_strings(path, q))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"String search failed: {exc}"}), 500
 
 
 @app.route("/api/decompile/<path:filename>", methods=["GET"])

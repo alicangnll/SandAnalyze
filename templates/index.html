@@ -890,6 +890,15 @@
                   <button class="btn-xs" id="dec-copy-btn" data-i18n="btn.copy_c">Copy C</button>
                 </div>
               </div>
+              <div class="dec-search-bar">
+                <input type="text" id="dec-code-search" placeholder="Find string / code in function or across all functions..." />
+                <span class="mono muted" id="dec-search-count"></span>
+                <button type="button" class="btn-xs" id="dec-search-prev" title="Previous match">&uarr;</button>
+                <button type="button" class="btn-xs" id="dec-search-next" title="Next match">&darr;</button>
+                <button type="button" class="btn-xs" id="dec-search-all-btn" title="Search this string across all functions in the binary/APK">All Funcs</button>
+                <button type="button" class="btn-xs hidden" id="dec-search-clear" title="Clear search">x</button>
+              </div>
+              <div class="dec-search-results hidden" id="dec-search-results"></div>
               <div class="dec-code-split" id="dec-code-split">
                 <div class="dec-code-scroll">
                   <pre class="code-view mono" id="dec-code-output"></pre>

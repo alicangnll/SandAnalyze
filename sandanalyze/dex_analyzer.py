@@ -712,6 +712,73 @@ def disassemble_dex_preview(path: str, max_instructions: int = 80) -> list[dict[
     return rows[:max_instructions]
 
 
+def search_dex_strings_in_methods(path: str, query: str, max_results: int = 80) -> list[dict[str, Any]]:
+    """Fast scan across all DEX files to find which methods reference a string via const-string(/jumbo)."""
+    q = (query or "").strip().lower()
+    if not q:
+        return []
+    dex_list = _load_multi_dex(path)
+    if not dex_list:
+        return []
+
+    results: list[dict[str, Any]] = []
+    for _didx, dname, dex in dex_list:
+        # 1. Find all string_ids matching query
+        matched_sids: dict[int, str] = {}
+        for sid, s in enumerate(dex.strings):
+            if q in s.lower():
+                matched_sids[sid] = s
+        if not matched_sids:
+            continue
+
+        # 2. Fast linear scan of each method's 16-bit code units for const-string (0x1a) / const-string/jumbo (0x1b)
+        data = dex.data
+        for m in dex.defined_methods:
+            off = m["insns_off"]
+            end = off + m["insns_size"] * 2
+            pos = off
+            found_str = None
+            while pos + 2 <= end:
+                unit = struct.unpack_from("<H", data, pos)[0]
+                op = unit & 0xFF
+                if op == 0x1A and pos + 4 <= end:  # const-string vAA, string@BBBB
+                    sid = struct.unpack_from("<H", data, pos + 2)[0]
+                    if sid in matched_sids:
+                        found_str = matched_sids[sid]
+                        break
+                    pos += 4
+                elif op == 0x1B and pos + 6 <= end:  # const-string/jumbo vAA, string@BBBBBBBB
+                    sid = struct.unpack_from("<I", data, pos + 2)[0]
+                    if sid in matched_sids:
+                        found_str = matched_sids[sid]
+                        break
+                    pos += 6
+                else:
+                    # Step by opcode instruction width (fallback 2 bytes)
+                    spec = DALVIK_OPCODES.get(op)
+                    fmt = spec[1] if spec else "10x"
+                    step = 2
+                    if fmt.startswith("2"):
+                        step = 4
+                    elif fmt.startswith("3"):
+                        step = 6
+                    elif fmt.startswith("5"):
+                        step = 10
+                    pos += step
+            if found_str is not None:
+                results.append(
+                    {
+                        "address": m["address"],
+                        "name": m["full_name"],
+                        "dex": dname,
+                        "match": found_str[:140],
+                    }
+                )
+                if len(results) >= max_results:
+                    return results
+    return results
+
+
 def _get_apk_manifest_package(path: str) -> str:
     """Fast helper to read the AndroidManifest.xml package name for prioritizing app methods."""
     try:

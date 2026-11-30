@@ -3615,7 +3615,108 @@ function renderDecompiler(data) {
         `<span class="code-line"><span class="code-ln">${idx + 1}</span><span class="asm-addr">${escapeHtml(ins.address)}</span>  ${highlightAsmMnemonic(ins.mnemonic.padEnd(8))} ${highlightAsmOperands(ins.op_str)}</span>`
     )
     .join("");
+
+  // Re-apply active in-code string search highlight after loading a new function
+  if (($("#dec-code-search")?.value || "").trim()) {
+    applyDecCodeSearch(false);
+  }
 }
+
+let decSearchHits = [];
+let decSearchIdx = -1;
+
+function applyDecCodeSearch(scrollFirst = true) {
+  const q = ($("#dec-code-search")?.value || "").trim().toLowerCase();
+  const clearBtn = $("#dec-search-clear");
+  if (clearBtn) clearBtn.classList.toggle("hidden", !q);
+  const lines = $$("#dec-code-output .code-line");
+  lines.forEach((ln) => ln.classList.remove("search-hit", "search-active"));
+  decSearchHits = [];
+  decSearchIdx = -1;
+
+  if (!q) {
+    $("#dec-search-count").textContent = "";
+    return;
+  }
+  for (const ln of lines) {
+    if (ln.textContent.toLowerCase().includes(q)) {
+      ln.classList.add("search-hit");
+      decSearchHits.push(ln);
+    }
+  }
+  if (decSearchHits.length) {
+    decSearchIdx = 0;
+    decSearchHits[0].classList.add("search-active");
+    $("#dec-search-count").textContent = `1 / ${decSearchHits.length}`;
+    if (scrollFirst) decSearchHits[0].scrollIntoView({ behavior: "smooth", block: "center" });
+  } else {
+    $("#dec-search-count").textContent = "0 / 0";
+  }
+}
+
+function stepDecCodeSearch(delta) {
+  if (!decSearchHits.length) return;
+  decSearchHits[decSearchIdx]?.classList.remove("search-active");
+  decSearchIdx = (decSearchIdx + delta + decSearchHits.length) % decSearchHits.length;
+  const el = decSearchHits[decSearchIdx];
+  el.classList.add("search-active");
+  $("#dec-search-count").textContent = `${decSearchIdx + 1} / ${decSearchHits.length}`;
+  el.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+async function runDecGlobalStringSearch() {
+  const q = ($("#dec-code-search")?.value || "").trim();
+  const box = $("#dec-search-results");
+  if (!q || !state.selectedSample || !box) return;
+  box.classList.remove("hidden");
+  box.innerHTML = `<div class="empty-line" style="padding:6px 10px;">Searching "${escapeHtml(q)}" across all functions...</div>`;
+  try {
+    const res = await api(`/api/decompile/${encodeURIComponent(state.selectedSample)}/search?q=${encodeURIComponent(q)}`);
+    const matches = res.matches || [];
+    if (!matches.length) {
+      box.innerHTML = `<div class="empty-line" style="padding:6px 10px;">No functions referencing "${escapeHtml(q)}".</div>`;
+      return;
+    }
+    box.innerHTML = matches
+      .map(
+        (m) => `
+        <div class="dec-search-row" data-addr="${escapeHtml(m.address)}" title="${escapeHtml(m.name)} — ${escapeHtml(m.match)}">
+          <span class="ds-fn">${escapeHtml(m.name)}</span>
+          <span class="ds-match">${escapeHtml(m.match)}</span>
+          <span class="ds-addr">${escapeHtml(m.address)}</span>
+        </div>`
+      )
+      .join("");
+    $$(".dec-search-row").forEach((row) =>
+      row.addEventListener("click", async () => {
+        await loadDecompiler(state.selectedSample, row.dataset.addr, false);
+        applyDecCodeSearch(true);
+      })
+    );
+  } catch (err) {
+    box.innerHTML = `<div class="empty-line" style="padding:6px 10px;">Search failed: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+$("#dec-code-search")?.addEventListener("input", () => applyDecCodeSearch(true));
+$("#dec-code-search")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    if (e.ctrlKey || e.metaKey || !decSearchHits.length) {
+      runDecGlobalStringSearch();
+    } else {
+      stepDecCodeSearch(e.shiftKey ? -1 : 1);
+    }
+  }
+});
+$("#dec-search-prev")?.addEventListener("click", () => stepDecCodeSearch(-1));
+$("#dec-search-next")?.addEventListener("click", () => stepDecCodeSearch(1));
+$("#dec-search-all-btn")?.addEventListener("click", runDecGlobalStringSearch);
+$("#dec-search-clear")?.addEventListener("click", () => {
+  if ($("#dec-code-search")) $("#dec-code-search").value = "";
+  $("#dec-search-results")?.classList.add("hidden");
+  applyDecCodeSearch(false);
+});
 
 $("#dec-fn-search").addEventListener("input", renderDecFunctions);
 

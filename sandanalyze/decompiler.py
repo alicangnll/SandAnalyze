@@ -1804,3 +1804,61 @@ def decompile_all_functions(
         "assembly": all_asm,
         "is_all": True,
     }
+
+
+def search_decompiler_strings(path: str, query: str, max_results: int = 80) -> dict[str, Any]:
+    """Search for a string/symbol across all functions in an APK/DEX or native binary."""
+    q = (query or "").strip()
+    if not q:
+        return {"query": "", "count": 0, "matches": []}
+
+    from sandanalyze.dex_analyzer import load_dex_bytes, search_dex_strings_in_methods
+
+    if load_dex_bytes(path) is not None:
+        matches = search_dex_strings_in_methods(path, q, max_results=max_results)
+        return {"query": q, "count": len(matches), "matches": matches}
+
+    # Native binary: use Xrefs (string -> referencing function) + fallback quick decompile scan
+    matches: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    q_low = q.lower()
+    try:
+        from sandanalyze.re_tools import analyze_xrefs
+
+        xr = analyze_xrefs(path)
+        for x in xr.get("xrefs", []):
+            tgt = str(x.get("target_label") or x.get("target") or "")
+            insn = str(x.get("insn") or "")
+            if q_low in tgt.lower() or q_low in insn.lower():
+                addr = str(x.get("from_fn_addr") or x.get("from_addr") or "")
+                fn_name = str(x.get("from_fn") or addr)
+                key = (addr, tgt[:80])
+                if addr and key not in seen:
+                    seen.add(key)
+                    matches.append({"address": addr, "name": fn_name, "match": tgt[:140] or insn[:140]})
+                    if len(matches) >= max_results:
+                        return {"query": q, "count": len(matches), "matches": matches}
+    except Exception:
+        pass
+
+    # Fallback: if Xrefs found nothing, scan first 25 functions' pseudo-code for API/symbol/literal matches
+    if not matches:
+        try:
+            cfg = analyze_cfg(path)
+            for fn in cfg.get("functions", [])[:25]:
+                if len(matches) >= max_results:
+                    break
+                addr = fn["address"]
+                dec = decompile_function(path, target_addr=int(addr, 16))
+                for ln in dec.get("pseudo_code", "").splitlines():
+                    if q_low in ln.lower():
+                        snippet = ln.strip()[:140]
+                        key = (addr, snippet[:60])
+                        if key not in seen:
+                            seen.add(key)
+                            matches.append({"address": addr, "name": fn.get("name", addr), "match": snippet})
+                        break
+        except Exception:
+            pass
+
+    return {"query": q, "count": len(matches), "matches": matches}
