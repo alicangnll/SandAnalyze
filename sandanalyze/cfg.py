@@ -267,23 +267,33 @@ def _discover_functions(
     base_va: int,
     entry_va: int,
     arch: str,
-    max_functions: int = 80,
+    max_functions: int = 150,
 ) -> list[dict[str, Any]]:
     end_va = base_va + len(code)
     found: dict[int, str] = {}
     if base_va <= entry_va < end_va:
         found[entry_va] = "entry_point"
 
-    # Scan up to first 64KB of code section for direct call targets
-    scan_bytes = code[:65536]
+    # Scan up to 256KB of code section for direct call targets and common prologues
+    scan_bytes = code[:262144]
+    prev_mnem = ""
+    prev_op = ""
+    prev_addr = 0
     for insn in md.disasm(scan_bytes, base_va):
-        kind = _classify_insn(insn.mnemonic, arch, insn.op_str)
+        mnem = insn.mnemonic.lower()
+        op = insn.op_str.lower()
+        kind = _classify_insn(mnem, arch, op)
         if kind == "call":
-            tgt = _parse_imm_target(insn.op_str)
+            tgt = _parse_imm_target(op)
             if tgt is not None and base_va <= tgt < end_va and tgt not in found:
                 found[tgt] = f"sub_{tgt:x}"
                 if len(found) >= max_functions:
                     break
+        # Detect x86/x64 standard frame prologues (push ebp/rbp; mov ebp/rbp, esp/rsp)
+        if prev_mnem == "push" and prev_op in ("ebp", "rbp") and mnem == "mov" and op in ("ebp, esp", "rbp, rsp"):
+            if prev_addr not in found and len(found) < max_functions:
+                found[prev_addr] = f"sub_{prev_addr:x}"
+        prev_mnem, prev_op, prev_addr = mnem, op, insn.address
 
     ordered = sorted(found.items(), key=lambda kv: (0 if kv[0] == entry_va else 1, kv[0]))
     return [{"address": f"0x{addr:x}", "addr_int": addr, "name": name} for addr, name in ordered]

@@ -3281,11 +3281,11 @@ $("#apk-java-copy-btn").addEventListener("click", async () => {
 });
 
 /* IDA-Style Pseudo-Code Decompiler */
-async function loadDecompiler(filename, addr = null) {
+async function loadDecompiler(filename, addr = null, all = false) {
   if (!filename) return;
   setLoading("#win-decompiler .win-body", true, t("loading.decompile", "Decompiling to Pseudo-Code..."));
   try {
-    const qs = addr ? `?addr=${encodeURIComponent(addr)}` : "";
+    const qs = all ? "?all=1" : addr ? `?addr=${encodeURIComponent(addr)}` : "";
     const data = await api(`/api/decompile/${encodeURIComponent(filename)}${qs}`);
     state.decData = data;
     state.decLoadedFor = filename;
@@ -3300,27 +3300,79 @@ async function loadDecompiler(filename, addr = null) {
   }
 }
 
+function scrollToDecLabel(labelName) {
+  const clean = String(labelName || "").replace(/:$/, "");
+  if (!clean) return;
+  const targetText = `${clean}:`;
+  const lines = $$("#dec-code-output .code-line");
+  for (const ln of lines) {
+    const lblEl = ln.querySelector(".c-lbl");
+    if (lblEl && lblEl.textContent.trim() === targetText) {
+      ln.scrollIntoView({ behavior: "smooth", block: "center" });
+      ln.classList.add("loc-flash");
+      setTimeout(() => ln.classList.remove("loc-flash"), 1400);
+      return;
+    }
+  }
+}
+
 function renderDecFunctions() {
   const fns = state.decData?.functions || [];
+  const labels = state.decData?.labels || [];
   const activeAddr = state.decData?.active_function?.address;
+  const isAll = !!state.decData?.is_all;
   const q = ($("#dec-fn-search").value || "").toLowerCase();
   const filtered = q ? fns.filter((f) => f.name.toLowerCase().includes(q) || f.address.toLowerCase().includes(q)) : fns;
-  $("#dec-fn-count").textContent = String(filtered.length);
+  const filteredLocs = q ? labels.filter((l) => l.name.toLowerCase().includes(q) || l.address.toLowerCase().includes(q)) : labels;
+  $("#dec-fn-count").textContent = `${filtered.length}${filteredLocs.length ? ` · ${filteredLocs.length} loc` : ""}`;
 
-  $("#dec-fn-list").innerHTML = filtered.length
-    ? filtered
-        .map(
-          (f) => `
-          <div class="fn-row dec-fn-row ${f.address === activeAddr ? "active" : ""}" data-addr="${escapeHtml(f.address)}">
-            <span>${escapeHtml(f.name)}</span>
-            <span class="fn-addr">${escapeHtml(f.address)}</span>
-          </div>`
-        )
-        .join("")
+  const rowsHtml = [];
+  if (filtered.length) {
+    for (const f of filtered) {
+      const isActive = !isAll && f.address === activeAddr;
+      rowsHtml.push(`
+        <div class="fn-row dec-fn-row ${isActive ? "active" : ""}" data-addr="${escapeHtml(f.address)}">
+          <span>${escapeHtml(f.name)}</span>
+          <span class="fn-addr">${escapeHtml(f.address)}</span>
+        </div>`);
+      if (isActive && filteredLocs.length) {
+        for (const l of filteredLocs) {
+          rowsHtml.push(`
+            <div class="fn-row dec-loc-row" data-loc="${escapeHtml(l.name)}">
+              <span>↳ ${escapeHtml(l.name)}${l.is_loop ? " (loop)" : ""}</span>
+              <span class="fn-addr">${escapeHtml(l.address)}</span>
+            </div>`);
+        }
+      }
+    }
+    if (isAll && filteredLocs.length) {
+      for (const l of filteredLocs.slice(0, 120)) {
+        rowsHtml.push(`
+          <div class="fn-row dec-loc-row" data-loc="${escapeHtml(l.name)}">
+            <span>↳ ${escapeHtml(l.name)}${l.is_loop ? " (loop)" : ""}</span>
+            <span class="fn-addr">${escapeHtml(l.address)}</span>
+          </div>`);
+      }
+    }
+  } else if (filteredLocs.length) {
+    for (const l of filteredLocs) {
+      rowsHtml.push(`
+        <div class="fn-row dec-loc-row" data-loc="${escapeHtml(l.name)}">
+          <span>↳ ${escapeHtml(l.name)}${l.is_loop ? " (loop)" : ""}</span>
+          <span class="fn-addr">${escapeHtml(l.address)}</span>
+        </div>`);
+    }
+  }
+
+  $("#dec-fn-list").innerHTML = rowsHtml.length
+    ? rowsHtml.join("")
     : `<div class="empty-line">${escapeHtml(t("dyn.no_functions", "No functions found."))}</div>`;
 
   $$(".dec-fn-row").forEach((row) =>
-    row.addEventListener("click", () => loadDecompiler(state.selectedSample, row.dataset.addr))
+    row.addEventListener("click", () => loadDecompiler(state.selectedSample, row.dataset.addr, false))
+  );
+  $$(".dec-loc-row").forEach((row) =>
+    row.addEventListener("click", () => scrollToDecLabel(row.dataset.loc))
   );
 }
 
@@ -3329,6 +3381,11 @@ function renderDecompiler(data) {
   $("#dec-active-fn").textContent = `${fn.name || "—"} (${fn.address || "—"})`;
   $("#dec-stats").textContent = `${data.arch || ""} · ${data.block_count || 0} blocks · ${data.instruction_count || 0} insns`;
   $("#dec-code-output").innerHTML = highlightPseudoC(data.pseudo_code || "");
+
+  $$("#dec-code-output .c-lbl").forEach((el) => {
+    el.style.cursor = "pointer";
+    el.addEventListener("click", () => scrollToDecLabel(el.textContent));
+  });
 
   const asm = data.assembly || [];
   $("#dec-asm-output").innerHTML = asm
@@ -3340,6 +3397,10 @@ function renderDecompiler(data) {
 }
 
 $("#dec-fn-search").addEventListener("input", renderDecFunctions);
+
+$("#dec-all-btn")?.addEventListener("click", () => {
+  if (state.selectedSample) loadDecompiler(state.selectedSample, null, true);
+});
 
 $("#dec-rename-btn").addEventListener("click", () => {
   const fn = state.decData?.active_function;

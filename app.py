@@ -12,7 +12,7 @@ from sandanalyze import __version__
 from sandanalyze.ai_agent import get_providers_status, list_provider_models, load_dotenv, run_ai_chat
 from sandanalyze.apk_decompiler import decompile_apk_project, export_apk_java_zip
 from sandanalyze.cfg import analyze_cfg
-from sandanalyze.decompiler import decompile_function
+from sandanalyze.decompiler import decompile_all_functions, decompile_function
 from sandanalyze.engine import SandboxManager
 from sandanalyze.inspector import (
     disassemble_bytes,
@@ -190,8 +190,10 @@ def api_decompile_sample(filename: str):
     try:
         path = manager.resolve_sample_path(filename)
         addr_param = request.args.get("addr")
-        target_addr = int(addr_param, 0) if addr_param else None
         renames = annotations_store.get(filename).get("renames", {})
+        if request.args.get("all") in ("1", "true", "yes"):
+            return jsonify(decompile_all_functions(path, custom_names=renames))
+        target_addr = int(addr_param, 0) if addr_param else None
         return jsonify(decompile_function(path, target_addr=target_addr, custom_names=renames))
     except FileNotFoundError:
         return jsonify({"error": "Sample not found"}), 404

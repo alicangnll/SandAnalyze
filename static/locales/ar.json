@@ -575,5 +575,6 @@
   "subtip.apk_java": "APK -> Java: يفكك بايت كود Android Multi-DEX إلى ملفات Java ويفك تشفير AndroidManifest.xml الثنائي مع إمكانية التصدير كـ ZIP.",
   "err.unpack_failed": "فشل فك الحزم / الاستخراج",
   "err.not_upx": "هذا الملف غير محزوم بـ UPX (لا توجد ترويسة UPX! أو أقسام UPX0/UPX1). استخدم 'استخراج PE/ZIP المضمنة' أو شغّله في Sandbox.",
-  "err.upx_nonstandard": "تم اكتشاف توقيع UPX لكن الملف يستخدم بنية UPX معدّلة. شغّله في ReverseEasy Sandbox لتحليل سلوكه."
+  "err.upx_nonstandard": "تم اكتشاف توقيع UPX لكن الملف يستخدم بنية UPX معدّلة. شغّله في ReverseEasy Sandbox لتحليل سلوكه.",
+  "btn.decompile_all": "تفكيك الكل"
 }

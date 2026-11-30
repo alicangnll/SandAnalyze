@@ -459,34 +459,50 @@ def decompile_function(
     fn_name = active_fn.get("name", "sub_0")
     blocks = sorted(cfg.get("blocks", []), key=lambda b: int(b["address"], 16))
 
+    # Map CFG block IDs ("bb_401000") -> normalized hex addresses ("0x401000")
+    blk_id_to_addr = {b["id"].lower(): b["address"].lower() for b in blocks}
+
     # Identify jump targets and loop headers (back-edges: dst <= src)
     jumped_targets: set[str] = set()
     loop_headers: set[str] = set()
     back_edges: set[tuple[str, str]] = set()
     for e in cfg.get("edges", []):
-        src_a = e["from"].lower()
-        dst_a = e["to"].lower()
-        jumped_targets.add(dst_a)
+        src_a = blk_id_to_addr.get(e["from"].lower(), e["from"].lower())
+        dst_a = blk_id_to_addr.get(e["to"].lower(), e["to"].lower())
+        if e.get("kind") != "fallthrough":
+            jumped_targets.add(dst_a)
         try:
             if int(dst_a, 16) <= int(src_a, 16):
                 loop_headers.add(dst_a)
+                jumped_targets.add(dst_a)
                 back_edges.add((src_a, dst_a))
         except ValueError:
             pass
+
+    # Also scan explicit branch targets inside instructions so every `goto loc_X` has a matching label
+    for blk in blocks:
+        for ins in blk.get("instructions", []):
+            tgt = (ins.get("target") or "").lower()
+            if tgt.startswith("0x"):
+                jumped_targets.add(tgt)
 
     locals_set: set[str] = set()
     args_set: set[str] = set()
     body_lines: list[str] = []
     asm_lines: list[dict[str, str]] = []
+    emitted_labels: list[dict[str, Any]] = []
 
     for blk in blocks:
         blk_addr = blk["address"].lower()
+        lbl_name = f"loc_{blk_addr.replace('0x', '')}"
         if blk_addr in loop_headers:
             body_lines.append("")
-            body_lines.append(f"loc_{blk_addr.replace('0x', '')}: // loop header")
+            body_lines.append(f"{lbl_name}: // loop header")
+            emitted_labels.append({"name": lbl_name, "address": blk_addr, "is_loop": True})
         elif not blk.get("is_entry") and blk_addr in jumped_targets:
             body_lines.append("")
-            body_lines.append(f"loc_{blk_addr.replace('0x', '')}:")
+            body_lines.append(f"{lbl_name}:")
+            emitted_labels.append({"name": lbl_name, "address": blk_addr, "is_loop": False})
 
         last_cmp: tuple[str, str, str] | None = None
         pushed_args: list[str] = []
@@ -892,8 +908,67 @@ def decompile_function(
         "calling_convention": profile["cc"],
         "active_function": active_fn,
         "functions": cfg.get("functions", []),
+        "labels": emitted_labels,
         "block_count": len(blocks),
         "instruction_count": len(asm_lines),
         "pseudo_code": pseudo_c,
         "assembly": asm_lines,
+    }
+
+
+def decompile_all_functions(
+    path: str,
+    custom_names: dict[str, str] | None = None,
+    max_functions: int = 80,
+) -> dict[str, Any]:
+    """Decompile all discovered functions in a binary into a single combined Pseudo-C/Java file."""
+    first = decompile_function(path, target_addr=None, custom_names=custom_names)
+    funcs = first.get("functions", [])
+    if not funcs:
+        return first
+
+    all_chunks: list[str] = [
+        f"// =============================================================",
+        f"// SandAnalyze Full Binary Decompilation ({len(funcs[:max_functions])}/{len(funcs)} functions)",
+        f"// Arch: {first.get('arch', 'unknown')} ({first.get('bits', 0)}-bit)",
+        f"// =============================================================",
+        "",
+    ]
+    all_asm: list[dict[str, str]] = []
+    all_labels: list[dict[str, Any]] = []
+    total_blocks = 0
+    total_insns = 0
+
+    first_addr = (first.get("active_function") or {}).get("address", "").lower()
+    for fn in funcs[:max_functions]:
+        f_addr = fn["address"].lower()
+        try:
+            if f_addr == first_addr:
+                res = first
+            else:
+                res = decompile_function(path, target_addr=int(f_addr, 16), custom_names=custom_names)
+        except Exception as exc:
+            all_chunks.append(f"// Failed to decompile {fn.get('name')} @ {f_addr}: {exc}\n")
+            continue
+        all_chunks.append(res.get("pseudo_code", ""))
+        all_chunks.append("")
+        total_blocks += res.get("block_count", 0)
+        total_insns += res.get("instruction_count", 0)
+        if len(all_asm) < 4000:
+            all_asm.extend(res.get("assembly", [])[: 4000 - len(all_asm)])
+        for lbl in res.get("labels", []):
+            all_labels.append(lbl)
+
+    return {
+        "arch": first.get("arch"),
+        "bits": first.get("bits"),
+        "calling_convention": first.get("calling_convention"),
+        "active_function": {"name": f"ALL ({len(funcs[:max_functions])} functions)", "address": "all"},
+        "functions": funcs,
+        "labels": all_labels,
+        "block_count": total_blocks,
+        "instruction_count": total_insns,
+        "pseudo_code": "\n".join(all_chunks),
+        "assembly": all_asm,
+        "is_all": True,
     }

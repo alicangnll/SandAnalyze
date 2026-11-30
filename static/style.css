@@ -455,6 +455,18 @@ body.win-resizing {
   user-select: none !important;
 }
 
+.dec-loc-row {
+  padding-left: 22px !important;
+  font-size: 11px !important;
+  color: #f5c27a !important;
+}
+.dec-loc-row .fn-addr {
+  color: var(--dim);
+}
+.code-line.loc-flash {
+  background: rgba(245, 194, 122, 0.16);
+}
+
 /* AI Assistant (MCP) */
 .ai-body {
   display: flex;

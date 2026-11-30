@@ -575,5 +575,6 @@
   "subtip.apk_java": "APK -> Java: Descompila Multi-DEX a clases Java y decodifica AndroidManifest.xml binario con exportación a ZIP.",
   "err.unpack_failed": "Error al desempaquetar / extraer",
   "err.not_upx": "Este binario no está empaquetado con UPX (sin cabecera UPX! ni secciones UPX0/UPX1). Usa 'Extraer PEs / ZIPs incrustados' o ejecútalo en Sandbox.",
-  "err.upx_nonstandard": "Se detectó firma UPX, pero el archivo usa un stub UPX modificado. Ejecútalo en ReverseEasy Sandbox."
+  "err.upx_nonstandard": "Se detectó firma UPX, pero el archivo usa un stub UPX modificado. Ejecútalo en ReverseEasy Sandbox.",
+  "btn.decompile_all": "Descompilar todo"
 }
