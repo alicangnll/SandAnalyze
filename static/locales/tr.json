@@ -590,5 +590,6 @@
   "ref.add-int": "İki tamsayı registerını toplar ve sonucu kaydeder.",
   "ref.sub-int/lit8": "Bir registerdan 8-bit sabit tamsayı çıkarır.",
   "ref.instance-of": "Bir nesnenin belirtilen sınıfın örneği olup olmadığını kontrol eder (1 = evet, 0 = hayır).",
-  "ref.new-array": "Belirtilen tip ve uzunlukta yeni bir dizi (array) oluşturur."
+  "ref.new-array": "Belirtilen tip ve uzunlukta yeni bir dizi (array) oluşturur.",
+  "btn.export_c": ".c İndir"
 }

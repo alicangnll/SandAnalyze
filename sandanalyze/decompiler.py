@@ -429,6 +429,180 @@ def _format_operand(
     return s
 
 
+_COND_INV = {
+    "==": "!=",
+    "!=": "==",
+    "<": ">=",
+    ">=": "<",
+    "<=": ">",
+    ">": "<=",
+}
+
+_RE_LABEL_DEF = re.compile(r"^\s*(loc_[0-9a-fA-F]+):\s*(?://.*)?$")
+_RE_IF_GOTO = re.compile(r"^(\s*)if \((.+)\) goto (loc_[0-9a-fA-F]+);(?:\s*(//.*))?$")
+_RE_UNCOND_GOTO = re.compile(r"^(\s*)goto (loc_[0-9a-fA-F]+);(?:\s*(//.*))?$")
+_RE_ANY_GOTO_REF = re.compile(r"\bgoto (loc_[0-9a-fA-F]+);")
+
+
+def _invert_condition(cond: str) -> str:
+    """Invert a simple C relational expression (r2dec-js style condition inversion)."""
+    c = cond.strip()
+    m = re.match(r"^(.+?)\s*(==|!=|<=|>=|<|>)\s*(.+)$", c)
+    if m and "&&" not in c and "||" not in c:
+        lhs, op, rhs = m.group(1).strip(), m.group(2), m.group(3).strip()
+        return f"{lhs} {_COND_INV[op]} {rhs}"
+    if c.startswith("!(") and c.endswith(")"):
+        return c[2:-1]
+    return f"!({c})"
+
+
+def _count_goto_refs(lines: list[str]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for ln in lines:
+        for m in _RE_ANY_GOTO_REF.finditer(ln):
+            lbl = m.group(1)
+            counts[lbl] = counts.get(lbl, 0) + 1
+    return counts
+
+
+def _structure_pseudo_c(body_lines: list[str]) -> tuple[list[str], list[dict[str, Any]]]:
+    """r2dec-js style control-flow structuring pass:
+    1. Collapse back-edge loops into `do { ... } while (cond);` or `while (1) { ... }`
+    2. Collapse fork-join patterns into `if (!cond) { ... }` and `if (!cond) { ... } else { ... }`
+    3. Prune unused `loc_*:` labels and return the surviving label list.
+    """
+    lines = list(body_lines)
+
+    # Pre-pass: Remove unreferenced `loc_*:` labels before structuring so fallthrough labels don't block if/else
+    pre_refs = _count_goto_refs(lines)
+    lines = [
+        ln for ln in lines
+        if not (_RE_LABEL_DEF.match(ln) and pre_refs.get(_RE_LABEL_DEF.match(ln).group(1), 0) == 0)
+    ]
+
+    def _braces_balanced(chunk: list[str]) -> bool:
+        depth = 0
+        for x in chunk:
+            depth += x.count("{") - x.count("}")
+            if depth < 0:
+                return False
+        return depth == 0
+
+    # Pass 1: Structure natural loops (`loc_H: // loop header` ... `if (c) goto loc_H; // loop back-edge`)
+    changed = True
+    passes = 0
+    while changed and passes < 6:
+        changed = False
+        passes += 1
+        refs = _count_goto_refs(lines)
+        i = 0
+        while i < len(lines):
+            ml = _RE_LABEL_DEF.match(lines[i])
+            if ml and "loop header" in lines[i]:
+                lbl = ml.group(1)
+                end_idx = None
+                back_cond = None
+                for j in range(i + 1, min(len(lines), i + 80)):
+                    mig = _RE_IF_GOTO.match(lines[j])
+                    if mig and mig.group(3) == lbl:
+                        end_idx = j
+                        back_cond = mig.group(2)
+                        break
+                    mug = _RE_UNCOND_GOTO.match(lines[j])
+                    if mug and mug.group(2) == lbl:
+                        end_idx = j
+                        back_cond = None
+                        break
+                if end_idx is not None and refs.get(lbl, 0) == 1:
+                    inner = ["  " + ln if ln.strip() else "" for ln in lines[i + 1 : end_idx]]
+                    if back_cond is not None:
+                        block = ["  do {"] + inner + [f"  }} while ({back_cond});"]
+                    else:
+                        block = ["  while (1) {"] + inner + ["  }"]
+                    lines[i : end_idx + 1] = block
+                    changed = True
+                    break
+            i += 1
+
+    # Pass 2: Structure `if (!cond) { ... } else { ... }` and `if (!cond) { ... }`
+    changed = True
+    passes = 0
+    while changed and passes < 12:
+        changed = False
+        passes += 1
+        refs = _count_goto_refs(lines)
+        label_pos: dict[str, int] = {}
+        for idx, ln in enumerate(lines):
+            ml = _RE_LABEL_DEF.match(ln)
+            if ml:
+                label_pos[ml.group(1)] = idx
+
+        i = 0
+        while i < len(lines):
+            mig = _RE_IF_GOTO.match(lines[i])
+            if mig:
+                indent, cond, tgt = mig.group(1), mig.group(2), mig.group(3)
+                tgt_idx = label_pos.get(tgt)
+                if tgt_idx is not None and i + 1 < tgt_idx <= i + 32:
+                    mid = lines[i + 1 : tgt_idx]
+                    has_inner_lbl = any(_RE_LABEL_DEF.match(x) for x in mid)
+                    if not has_inner_lbl and _braces_balanced(mid) and refs.get(tgt, 0) == 1:
+                        non_empty = [k for k, x in enumerate(mid) if x.strip()]
+                        if non_empty:
+                            last_k = non_empty[-1]
+                            mug = _RE_UNCOND_GOTO.match(mid[last_k])
+                            if mug:
+                                end_lbl = mug.group(2)
+                                end_idx = label_pos.get(end_lbl)
+                                if end_idx is not None and tgt_idx + 1 < end_idx <= tgt_idx + 32:
+                                    else_mid = lines[tgt_idx + 1 : end_idx]
+                                    if not any(_RE_LABEL_DEF.match(x) for x in else_mid) and _braces_balanced(else_mid):
+                                        inv = _invert_condition(cond)
+                                        then_body = ["  " + x if x.strip() else "" for x in mid[:last_k]]
+                                        else_body = ["  " + x if x.strip() else "" for x in else_mid]
+                                        repl = (
+                                            [f"{indent}if ({inv}) {{"]
+                                            + then_body
+                                            + [f"{indent}}} else {{"]
+                                            + else_body
+                                            + [f"{indent}}}"]
+                                        )
+                                        if refs.get(end_lbl, 0) <= 1:
+                                            lines[i : end_idx + 1] = repl
+                                        else:
+                                            lines[i:end_idx] = repl
+                                        changed = True
+                                        break
+                        inv = _invert_condition(cond)
+                        then_body = ["  " + x if x.strip() else "" for x in mid]
+                        repl = [f"{indent}if ({inv}) {{"] + then_body + [f"{indent}}}"]
+                        lines[i : tgt_idx + 1] = repl
+                        changed = True
+                        break
+            i += 1
+
+    # Pass 3: Remove unreferenced `loc_*:` labels and collect surviving labels
+    final_refs = _count_goto_refs(lines)
+    cleaned: list[str] = []
+    surviving_labels: list[dict[str, Any]] = []
+    for ln in lines:
+        ml = _RE_LABEL_DEF.match(ln)
+        if ml:
+            lbl = ml.group(1)
+            if final_refs.get(lbl, 0) == 0:
+                continue
+            surviving_labels.append(
+                {
+                    "name": lbl,
+                    "address": "0x" + lbl.replace("loc_", ""),
+                    "is_loop": "loop header" in ln,
+                }
+            )
+        cleaned.append(ln)
+
+    return cleaned, surviving_labels
+
+
 def decompile_function(
     path: str,
     target_addr: int | None = None,
@@ -899,6 +1073,8 @@ def decompile_function(
 
     if not body_lines:
         body_lines.append("  // No decodable instructions in this function.")
+    else:
+        body_lines, emitted_labels = _structure_pseudo_c(body_lines)
 
     pseudo_c = "\n".join(header + body_lines + ["}"])
 

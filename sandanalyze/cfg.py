@@ -261,6 +261,59 @@ def _classify_insn(mnemonic: str, arch: str, op_str: str = "") -> str:
     return "normal"
 
 
+def _extract_elf_known_functions(path: str, base_va: int, end_va: int) -> dict[int, str]:
+    """Extract function names & addresses from ELF .symtab / .dynsym without external deps."""
+    known: dict[int, str] = {}
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        if len(data) < 64 or data[:4] != b"\x7fELF":
+            return known
+        is64 = data[4] == 2
+        endian = ">" if data[5] == 2 else "<"
+        if is64:
+            e_shoff = struct.unpack_from(f"{endian}Q", data, 40)[0]
+            e_shentsize, e_shnum = struct.unpack_from(f"{endian}HH", data, 58)
+        else:
+            e_shoff = struct.unpack_from(f"{endian}I", data, 32)[0]
+            e_shentsize, e_shnum = struct.unpack_from(f"{endian}HH", data, 46)
+        if not e_shoff or e_shnum == 0 or e_shoff + e_shentsize * e_shnum > len(data):
+            return known
+
+        shdrs = []
+        for i in range(min(e_shnum, 256)):
+            so = e_shoff + i * e_shentsize
+            if is64:
+                sh_name, sh_type, _, _, sh_off, sh_size, sh_link, _, _, sh_entsize = struct.unpack_from(f"{endian}IIQQQQIIQQ", data, so)
+            else:
+                sh_name, sh_type, _, _, sh_off, sh_size, sh_link, _, _, sh_entsize = struct.unpack_from(f"{endian}IIIIIIIIII", data, so)
+            shdrs.append((sh_type, sh_off, sh_size, sh_link, sh_entsize))
+
+        for sh_type, sh_off, sh_size, sh_link, sh_entsize in shdrs:
+            if sh_type not in (2, 11) or sh_entsize == 0 or sh_link >= len(shdrs):
+                continue  # SHT_SYMTAB=2, SHT_DYNSYM=11
+            _, str_off, str_size, _, _ = shdrs[sh_link]
+            strtab = data[str_off : str_off + str_size]
+            count = min(sh_size // sh_entsize, 8000)
+            for j in range(count):
+                eo = sh_off + j * sh_entsize
+                if eo + sh_entsize > len(data):
+                    break
+                if is64:
+                    st_name, st_info, _, _, st_value, _ = struct.unpack_from(f"{endian}IBBHQQ", data, eo)
+                else:
+                    st_name, st_value, _, st_info, _, _ = struct.unpack_from(f"{endian}IIIBBH", data, eo)
+                st_type = st_info & 0xF
+                if st_type == 2 and base_va <= st_value < end_va and st_name < len(strtab):  # STT_FUNC=2
+                    end_nul = strtab.find(b"\x00", st_name)
+                    nm = strtab[st_name : end_nul if end_nul != -1 else st_name + 64].decode("utf-8", errors="replace")
+                    if nm and st_value not in known:
+                        known[st_value] = nm
+    except Exception:
+        pass
+    return known
+
+
 def _extract_pe_known_functions(path: str, base_va: int, end_va: int) -> dict[int, str]:
     """Extract exact function starts from PE .pdata (Exception table), Exports, and TLS callbacks."""
     known: dict[int, str] = {}
@@ -599,6 +652,8 @@ def analyze_cfg(path: str, target_addr: int | None = None) -> dict[str, Any]:
         return {"filename": os.path.basename(path), "error": "Unsupported architecture", "functions": [], "blocks": [], "edges": []}
 
     known_fns = _extract_pe_known_functions(path, base_va, base_va + len(code))
+    if not known_fns:
+        known_fns = _extract_elf_known_functions(path, base_va, base_va + len(code))
     functions = _discover_functions(md, code, base_va, entry_va, arch, known_functions=known_fns)
     start_va = target_addr if target_addr is not None else (functions[0]["addr_int"] if functions else entry_va)
     blocks, edges = _build_function_cfg(md, code, base_va, start_va, arch)

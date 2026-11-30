@@ -590,5 +590,6 @@
   "ref.add-int": "Soma dois registradores inteiros.",
   "ref.sub-int/lit8": "Subtrai uma constante inteira de 8 bits de um registrador.",
   "ref.instance-of": "Verifica se um objeto é instância de uma classe (1 = sim, 0 = não).",
-  "ref.new-array": "Aloca um novo array do tipo e tamanho especificados."
+  "ref.new-array": "Aloca um novo array do tipo e tamanho especificados.",
+  "btn.export_c": "Exportar .c"
 }

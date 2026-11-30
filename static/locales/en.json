@@ -590,5 +590,6 @@
   "ref.add-int": "Adds two integer registers and stores the sum.",
   "ref.sub-int/lit8": "Subtracts an 8-bit constant integer from a register.",
   "ref.instance-of": "Checks if an object is an instance of a given class (1 = true, 0 = false).",
-  "ref.new-array": "Allocates a new array of the specified element type and length."
+  "ref.new-array": "Allocates a new array of the specified element type and length.",
+  "btn.export_c": "Export .c"
 }
