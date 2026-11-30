@@ -65,14 +65,14 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "run_sandbox",
-        "description": "Run a binary in Qiling or Speakeasy sandbox and wait briefly for results.",
+        "description": "Run a binary in ReverseEasy (behavioral Qiling+ mode) or standard Qiling sandbox and return results.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "filename": {"type": "string", "description": "Uploaded binary filename"},
                 "mode": {
                     "type": "string",
-                    "description": "Profile id: speakeasy_pe, windows_sandbox, windows_disk, linux_x86_64, linux_x86, linux_arm, android_arm64, android_arm, ios_arm64, macos_x86_64, freebsd_x86_64",
+                    "description": "Profile id: reverseeasy_pe, windows_sandbox, windows_disk, linux_x86_64, linux_x86, linux_arm, android_arm64, android_arm, ios_arm64, macos_x86_64, freebsd_x86_64",
                 },
                 "timeout": {"type": "integer", "description": "Timeout in ms (default 5000)"},
             },

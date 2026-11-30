@@ -367,7 +367,6 @@ async function loadEnvironment() {
 
     $("#env-status-bar").innerHTML = `
       <span class="status-item"><span class="dot ${deps.qiling ? "dot-ok" : "dot-warn"}"></span>qiling</span>
-      <span class="status-item"><span class="dot ${deps.speakeasy ? "dot-ok" : "dot-warn"}"></span>speakeasy</span>
       <span class="status-item"><span class="dot ${deps.capstone ? "dot-ok" : "dot-warn"}"></span>capstone</span>
       <span class="status-item"><span class="dot ${deps.pefile ? "dot-ok" : "dot-warn"}"></span>pefile</span>
       <span class="status-item">${escapeHtml(env.os)}</span>
@@ -375,7 +374,7 @@ async function loadEnvironment() {
 
     const modeSelect = $("#sb-mode");
     modeSelect.innerHTML = env.profiles
-      .filter((p) => p.id !== "shellcode" && p.id !== "speakeasy_shellcode")
+      .filter((p) => p.id !== "shellcode" && p.id !== "reverseeasy_shellcode")
       .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
       .join("");
     updateProfileOptions();
@@ -389,8 +388,7 @@ async function loadEnvironment() {
     $("#env-detail-cards").innerHTML = `
       <div class="kv"><span class="k">Python</span><span class="v mono">${escapeHtml(env.python_version)}</span></div>
       <div class="kv"><span class="k">Host</span><span class="v mono">${escapeHtml(env.os)} / ${escapeHtml(env.arch)}</span></div>
-      <div class="kv"><span class="k">Qiling</span><span class="v">${deps.qiling ? "Installed" : "Not installed"}</span></div>
-      <div class="kv"><span class="k">Speakeasy</span><span class="v">${deps.speakeasy ? "Installed" : "Not installed"}</span></div>
+      <div class="kv"><span class="k">Qiling / ReverseEasy</span><span class="v">${deps.qiling ? "Ready" : "Not installed"}</span></div>
       <div class="kv"><span class="k">Capstone</span><span class="v">${deps.capstone ? "Installed" : "Not installed"}</span></div>
       <div class="kv"><span class="k">Windows DLLs</span><span class="v">${env.windows_rootfs_ready ? "Present" : "Missing"}</span></div>
     `;
@@ -406,13 +404,13 @@ async function loadEnvironment() {
 function updateProfileOptions() {
   const mode = $("#sb-mode").value;
   const profile = state.env?.profiles?.find((p) => p.id === mode);
-  const isSpeakeasy = mode.startsWith("speakeasy_");
+  const isReverseEasy = mode.startsWith("reverseeasy_");
   $("#sb-mode-desc").textContent = profile ? profile.description : "";
 
-  $("#opt-speakeasy").classList.toggle("hidden", !isSpeakeasy);
-  $("#opt-qiling-common").classList.toggle("hidden", isSpeakeasy);
-  $("#opt-qiling-arch-dbg").classList.toggle("hidden", isSpeakeasy);
-  $("#opt-qiling-verbose").classList.toggle("hidden", isSpeakeasy);
+  $("#opt-reverseeasy").classList.toggle("hidden", !isReverseEasy);
+  $("#opt-qiling-common").classList.toggle("hidden", isReverseEasy);
+  $("#opt-qiling-arch-dbg").classList.toggle("hidden", isReverseEasy);
+  $("#opt-qiling-verbose").classList.toggle("hidden", isReverseEasy);
   $("#opt-windows-sandbox").classList.toggle("hidden", mode !== "windows_sandbox");
   $("#opt-windows-disk").classList.toggle("hidden", mode !== "windows_disk");
   $("#opt-linux").classList.toggle("hidden", !mode.startsWith("linux_") && !mode.startsWith("freebsd_"));
@@ -459,10 +457,7 @@ function updateSelectedTargetUI() {
     else if (hint === "freebsd") qilingMode = "freebsd_x86_64";
     else if (hint === "linux") qilingMode = arch === "arm" ? "linux_arm" : arch === "x86" ? "linux_x86" : "linux_x86_64";
 
-    const sbMode =
-      hint === "windows" && state.env?.dependencies?.speakeasy && !state.env?.dependencies?.qiling
-        ? "speakeasy_pe"
-        : qilingMode;
+    const sbMode = hint === "windows" ? "reverseeasy_pe" : qilingMode;
 
     if ($("#sb-mode").querySelector(`option[value="${sbMode}"]`)) {
       $("#sb-mode").value = sbMode;
@@ -686,9 +681,9 @@ $("#sandbox-form").addEventListener("submit", (e) => {
     debugger: $("#sb-debugger").value,
     verbose: $("#sb-verbose").value,
     timeout: Number($("#sb-timeout").value) || 0,
-    all_entrypoints: $("#sb-se-alleps").checked,
-    api_hammering: $("#sb-se-hammering").checked,
-    max_api_count: Number($("#sb-se-maxapi").value) || 0,
+    anti_analysis_bypass: $("#sb-re-antibypass").checked,
+    api_hammering: $("#sb-re-hammering").checked,
+    max_api_count: Number($("#sb-re-maxapi").value) || 0,
     capture_telemetry: $("#sb-telemetry").checked,
     argv: $("#sb-argv").value.trim(),
     hook_getprocaddress: $("#sb-hook-gpa").checked,
@@ -741,13 +736,17 @@ async function loadJobReport(jobId) {
           .join("")
       : `<tr><td colspan="4" class="muted">No API calls captured.</td></tr>`;
 
+    const iocObj = rep.iocs || {};
+    const nonEmptyIocs = Object.fromEntries(Object.entries(iocObj).filter(([, v]) => Array.isArray(v) && v.length > 0));
     const sections = [
+      { title: `Behavioral Alerts (${(rep.alerts || []).length})`, data: rep.alerts || [] },
+      { title: `Extracted IOCs`, data: Object.keys(nonEmptyIocs).length ? nonEmptyIocs : [] },
       { title: `File Access (${(rep.file_access || []).length})`, data: rep.file_access || [] },
       { title: `Registry Access (${(rep.registry_access || []).length})`, data: rep.registry_access || [] },
       { title: `Network Events (${(rep.network_events || []).length})`, data: rep.network_events || [] },
       { title: `Dynamic Strings (${(rep.dynamic_strings || []).length})`, data: rep.dynamic_strings || [] },
       { title: `Errors (${(rep.errors || []).length})`, data: rep.errors || [] },
-    ].filter((s) => s.data.length > 0);
+    ].filter((s) => (Array.isArray(s.data) ? s.data.length > 0 : Object.keys(s.data).length > 0));
 
     $("#job-activity-body").innerHTML = sections.length
       ? sections
@@ -890,9 +889,9 @@ $("#sc-run-btn").addEventListener("click", () => {
   }
   const engine = $("#sc-engine").value;
   startJob({
-    mode: engine === "speakeasy" ? "speakeasy_shellcode" : "shellcode",
+    mode: engine === "reverseeasy" ? "reverseeasy_shellcode" : "shellcode",
     engine,
-    target_os: engine === "speakeasy" ? "windows" : $("#sc-os").value,
+    target_os: $("#sc-os").value,
     arch: $("#sc-arch").value,
     shellcode_hex: hex,
     debugger: "nodebug",

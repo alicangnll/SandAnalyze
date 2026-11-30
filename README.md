@@ -15,10 +15,10 @@
 - **Multi-Window Workbench / Çoklu Pencere Arayüzü**: Every module (`Inspector`, `Graph`, `Sandbox`, `QDB`, `Shellcode`, `AI Assistant`, `Env`) runs as a movable, resizable, snappable window (`TL`, `TR`, `BL`, `BR`, `L`, `R`, `Max`) with `Split`, `2x2`, and `Cascade` layout presets saved in `localStorage`. Selecting a binary once in the left sidebar automatically syncs it across all windows.
 - **Static Binary Inspector / Statik İnceleyici**: PE, ELF, Mach-O, and raw `.bin` analysis with MD5/SHA1/SHA256 hashes, Shannon entropy, section tables, PE imports, Capstone disassembly, searchable strings, and hex dump.
 - **Control Flow Graph (`Graph`)**: IDA-style interactive CFG with automatic function discovery (`entry_point`, `sub_*`), pan & zoom, color-coded edges (`True` green, `False` red, `Jump` blue, loop back-edges), and clickable `call` navigation.
-- **Dual-Engine Emulation / Çift Motorlu Sandbox**:
-  - **Mandiant Speakeasy**: Emulates Windows `.exe`, `.dll` (all exports, `DllMain`, TLS), `.sys` drivers, and Windows shellcode without requiring Windows DLLs.
-  - **Qiling Framework**: Emulates Windows PE (`x86`/`x86_64`), Windows Disk (`\\.\PHYSICALDRIVE` + `FakeDrive`), Android (`ARM`/`ARM64`), iOS (`ARM64`), macOS (`x86_64`), Linux (`x86`/`x86_64`/`ARM` with `ql.patch` & `ql.save()`/`restore()`), FreeBSD (`x86_64`), and multi-OS shellcode.
-  - **Structured JSON Reports**: Every run produces a normalized report (`reports/<job_id>.json`) with API calls, file/registry/network activity, dynamic strings, and memory maps, viewable in the UI and exportable as JSON.
+- **Sandbox Emulation & ReverseEasy Mode**:
+  - **ReverseEasy (`reverseeasy_pe` / `reverseeasy_shellcode`)**: Native Qiling-powered behavioral mode combining Qiling emulation with anti-analysis bypasses (`IsDebuggerPresent` / `Sleep` skip), API hammering protection, RWX/process-injection alerts, live heap/memory string scanning, and automatic IOC extraction (URLs, IPs, domains, registry keys, file paths) — without requiring any external Speakeasy package.
+  - **Qiling Framework (Multi-OS)**: Windows PE (`x86`/`x86_64`), Windows Disk (`\\.\PHYSICALDRIVE` + `FakeDrive`), Android (`ARM`/`ARM64`), iOS (`ARM64`), macOS (`x86_64`), Linux (`x86`/`x86_64`/`ARM` with `ql.patch` & `ql.save()`/`restore()`), FreeBSD (`x86_64`), and multi-OS shellcode.
+  - **Structured JSON Reports**: Every run produces a normalized report (`reports/<job_id>.json`) with API calls, behavioral alerts, IOCs, file/registry/network activity, dynamic strings, and memory maps.
 - **Interactive QDB & Dual Session Recording / İnteraktif QDB & Oturum Kaydı**:
   - PTY-backed live QDB terminal with quick command buttons (`r`, `s`, `n`, `c`, `m`, `d`, `q`, `Ctrl+C`) and command history.
   - Every session is automatically saved under `sessions/<id>/` in both **asciinema v2 (`.cast`)** (with a built-in WebUI player + download) and plain-text **`.log`** format.

@@ -94,8 +94,8 @@ class QdbManager:
         sample_path = self._resolve_sample(sample_name)
 
         mode = config.get("mode", "windows_sandbox")
-        if mode.startswith("speakeasy_"):
-            raise ValueError("QDB interactive debugger is only supported with Qiling profiles")
+        if mode.startswith("reverseeasy_"):
+            raise ValueError("QDB interactive debugger is only supported with standard Qiling profiles")
 
         arch = config.get("arch", "auto")
         sid = f"qdb_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"

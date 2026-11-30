@@ -1,7 +1,7 @@
-"""Isolated emulation worker supporting both Qiling Framework and Mandiant Speakeasy.
+"""Isolated emulation worker supporting Qiling Framework and native ReverseEasy mode.
 
-Produces a unified behavioral JSON report (API calls, file/registry/network activity,
-memory maps, dynamic strings, and execution statistics) alongside live console output.
+Produces a unified behavioral JSON report (API calls, alerts, IOCs, file/registry/network
+activity, memory maps, dynamic strings, and execution statistics) alongside live console output.
 """
 
 from __future__ import annotations
@@ -157,232 +157,6 @@ def _patch_qiling_compat() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Mandiant Speakeasy Backend (Windows PE / DLL / SYS / Shellcode)
-# ---------------------------------------------------------------------------
-def _run_speakeasy(config: dict[str, Any]) -> int:
-    mode = config["mode"]
-    target = os.path.basename(config.get("file_path", "shellcode"))
-    report = _new_report("speakeasy", mode, target)
-
-    try:
-        import inspect
-        import speakeasy  # type: ignore
-    except ImportError as exc:
-        msg = (
-            f"Speakeasy is not installed in this Python environment ({sys.executable}). "
-            f"Install with: pip install speakeasy-emulator ({exc})"
-        )
-        print(f"[!] {msg}", flush=True)
-        report["errors"].append(msg)
-        _write_report(config.get("report_path"), report)
-        return 2
-
-    timeout_ms = int(config.get("timeout", 0) or 0)
-    max_api_count = int(config.get("max_api_count", 0) or 0)
-    se_config: Any = None
-    try:
-        from speakeasy.config import SpeakeasyConfig  # type: ignore
-
-        cfg_obj = SpeakeasyConfig()
-        if timeout_ms > 0:
-            cfg_obj.limits.per_run_time = max(1, timeout_ms // 1000)
-        if max_api_count > 0:
-            cfg_obj.limits.api_calls = max_api_count
-        if config.get("api_hammering"):
-            cfg_obj.limits.api_loop_calls = 500
-        se_config = cfg_obj
-    except Exception:
-        se_config = None
-
-    print(f"[*] Initializing Speakeasy emulator | mode={mode} | target={target}", flush=True)
-    se = speakeasy.Speakeasy(config=se_config)
-
-    try:
-        if mode == "speakeasy_pe":
-            src = config["file_path"]
-            all_eps = bool(config.get("all_entrypoints", True))
-            print(f"[*] Loading PE module: {src}", flush=True)
-            module = se.load_module(path=src)
-            sig = inspect.signature(se.run_module)
-            if "all_entrypoints" in sig.parameters:
-                se.run_module(module, all_entrypoints=all_eps)
-            else:
-                se.run_module(module)
-        elif mode == "speakeasy_shellcode":
-            hex_str = (config.get("shellcode_hex") or "").replace(" ", "").replace("\\x", "").replace("0x", "").strip()
-            if not hex_str:
-                raise ValueError("Shellcode hex payload is empty.")
-            raw = bytes.fromhex(hex_str)
-            arch_str = (config.get("arch") or "x86").lower()
-            se_arch: Any = "amd64" if arch_str in ("x86_64", "amd64", "64") else "x86"
-            try:
-                from speakeasy.winenv import arch as e_arch  # type: ignore
-
-                se_arch = e_arch.ARCH_AMD64 if se_arch == "amd64" else e_arch.ARCH_X86
-            except Exception:
-                pass
-            print(f"[*] Loading {len(raw)} bytes of Windows shellcode ({arch_str})", flush=True)
-            sc_addr = se.load_shellcode(None, se_arch, data=raw)
-            se.run_shellcode(sc_addr)
-        else:
-            raise ValueError(f"Unsupported Speakeasy mode: {mode}")
-
-        raw_obj = se.get_report()
-        raw_report = raw_obj.model_dump(mode="json") if hasattr(raw_obj, "model_dump") else (raw_obj or {})
-        _normalize_speakeasy_report(raw_report, report)
-        print(
-            f"[+] Speakeasy finished | APIs={report['summary']['api_count']} "
-            f"| Files={report['summary']['file_events']} "
-            f"| Registry={report['summary']['registry_events']} "
-            f"| Network={report['summary']['network_events']}",
-            flush=True,
-        )
-        return 0
-    except Exception as exc:
-        err = f"{type(exc).__name__}: {exc}"
-        print(f"[!] Speakeasy error: {err}", flush=True)
-        report["errors"].append(err)
-        try:
-            raw_obj = se.get_report()
-            raw_report = raw_obj.model_dump(mode="json") if hasattr(raw_obj, "model_dump") else (raw_obj or {})
-            _normalize_speakeasy_report(raw_report, report)
-        except Exception:
-            pass
-        return 1
-    finally:
-        try:
-            se.shutdown()
-        except Exception:
-            pass
-        _write_report(config.get("report_path"), report)
-
-
-def _normalize_speakeasy_report(raw: dict[str, Any], out: dict[str, Any]) -> None:
-    # Speakeasy 2.x schema (`runs` + `events` + `strings.in_memory`)
-    runs = raw.get("runs")
-    if isinstance(runs, list):
-        out["entry_points"] = [
-            {
-                "type": str(r.get("type", "run")),
-                "name": r.get("name"),
-                "start_addr": r.get("start_address"),
-                "ret_val": r.get("return_value"),
-                "error": r.get("error"),
-            }
-            for r in runs
-        ]
-        for r in runs:
-            ctx = str(r.get("type", "run"))
-            for ev in r.get("events") or []:
-                ev_type = str(ev.get("event", "")).lower()
-                if ev_type == "api" or "api_name" in ev:
-                    raw_args = ev.get("args") or []
-                    fmt_args = {
-                        str(a.get("name", f"arg{i}")): a.get("display", a.get("value"))
-                        for i, a in enumerate(raw_args)
-                        if isinstance(a, dict)
-                    } if isinstance(raw_args, list) else raw_args
-                    pc = (ev.get("pos") or {}).get("pc")
-                    out["apis"].append(
-                        {
-                            "api": str(ev.get("api_name", "")),
-                            "args": fmt_args,
-                            "ret_val": ev.get("return_value"),
-                            "pc": pc,
-                            "context": ctx,
-                        }
-                    )
-                elif "file" in ev_type:
-                    out["file_access"].append(ev)
-                elif "reg" in ev_type:
-                    out["registry_access"].append(ev)
-                elif any(k in ev_type for k in ("net", "dns", "http", "socket")):
-                    out["network_events"].append(ev)
-
-            accesses = r.get("accesses") or {}
-            if isinstance(accesses, dict):
-                out["file_access"].extend(accesses.get("files") or [])
-                out["registry_access"].extend(accesses.get("registry") or [])
-                out["network_events"].extend(accesses.get("network") or [])
-
-        strings = raw.get("strings") or {}
-        if isinstance(strings, dict):
-            in_mem = strings.get("in_memory") or strings
-            dyn: list[str] = []
-            if isinstance(in_mem, dict):
-                for grp in ("ansi", "unicode"):
-                    for item in (in_mem.get(grp) or [])[:150]:
-                        dyn.append(item.get("string", str(item)) if isinstance(item, dict) else str(item))
-            out["dynamic_strings"] = dyn
-
-        out["summary"].update(
-            {
-                "api_count": len(out["apis"]),
-                "file_events": len(out["file_access"]),
-                "registry_events": len(out["registry_access"]),
-                "network_events": len(out["network_events"]),
-                "entry_points": len(out["entry_points"]),
-            }
-        )
-        return
-
-    # Speakeasy 1.x legacy schema (`entry_points`)
-    eps = raw.get("entry_points", [])
-    out["entry_points"] = [
-        {
-            "type": ep.get("ep_type", "unknown"),
-            "start_addr": ep.get("start_addr"),
-            "ret_val": ep.get("ret_val"),
-            "error": ep.get("error"),
-        }
-        for ep in eps
-    ]
-
-    for ep in eps:
-        ep_label = ep.get("ep_type", "ep")
-        for api in ep.get("apis", []):
-            out["apis"].append(
-                {
-                    "api": api.get("api_name", ""),
-                    "args": api.get("args", []),
-                    "ret_val": api.get("ret_val"),
-                    "pc": api.get("pc"),
-                    "context": ep_label,
-                }
-            )
-        for fa in ep.get("file_access", []):
-            out["file_access"].append(fa)
-        for ra in ep.get("registry_access", []):
-            out["registry_access"].append(ra)
-        net = ep.get("network_events", {})
-        if isinstance(net, dict):
-            for kind, events in net.items():
-                if isinstance(events, list):
-                    for ev in events:
-                        out["network_events"].append({"type": kind, **ev} if isinstance(ev, dict) else {"type": kind, "value": ev})
-        elif isinstance(net, list):
-            out["network_events"].extend(net)
-
-    strings = raw.get("strings", {})
-    if isinstance(strings, dict):
-        dyn = []
-        for grp in ("ansi", "unicode"):
-            for item in strings.get(grp, [])[:200]:
-                dyn.append(item.get("string", str(item)) if isinstance(item, dict) else str(item))
-        out["dynamic_strings"] = dyn
-
-    out["summary"].update(
-        {
-            "api_count": len(out["apis"]),
-            "file_events": len(out["file_access"]),
-            "registry_events": len(out["registry_access"]),
-            "network_events": len(out["network_events"]),
-            "entry_points": len(out["entry_points"]),
-        }
-    )
-
-
-# ---------------------------------------------------------------------------
 # Qiling Framework Backend (Multi-OS & Architecture)
 # ---------------------------------------------------------------------------
 def _run_qiling(config: dict[str, Any]) -> int:
@@ -444,6 +218,7 @@ def _run_qiling(config: dict[str, Any]) -> int:
     def _classify_and_record_api(name: str, args: Any, ret_val: Any, pc: Any, context: str = "qiling") -> None:
         if len(report["apis"]) >= 2000:
             return
+        name = str(name).removeprefix("hook_")
         norm_args = {str(k): str(v) for k, v in args.items()} if isinstance(args, dict) else args
         pc_str = hex(pc) if isinstance(pc, int) else (str(pc) if pc is not None else None)
         ret_str = hex(ret_val) if isinstance(ret_val, int) else (str(ret_val) if ret_val is not None else None)
@@ -771,8 +546,10 @@ def _run_qiling(config: dict[str, Any]) -> int:
 
 def run_job(config: dict[str, Any]) -> int:
     mode = config.get("mode", "")
-    if mode.startswith("speakeasy_") or config.get("engine") == "speakeasy":
-        return _run_speakeasy(config)
+    if mode.startswith("reverseeasy_") or config.get("engine") == "reverseeasy":
+        from sandanalyze.reverseeasy import run_reverseeasy
+
+        return run_reverseeasy(config, _patch_qiling_compat, _write_report)
     return _run_qiling(config)
 
 

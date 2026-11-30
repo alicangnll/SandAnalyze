@@ -20,12 +20,12 @@ ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 
 ANALYSIS_PROFILES = [
     {
-        "id": "speakeasy_pe",
-        "engine": "speakeasy",
-        "name": "Windows PE / DLL / Driver (Speakeasy)",
+        "id": "reverseeasy_pe",
+        "engine": "reverseeasy",
+        "name": "ReverseEasy Behavioral PE (Qiling+)",
         "os": "Windows",
-        "archs": ["auto"],
-        "description": "Emulate Windows EXE, DLL (all exports + DllMain), or SYS drivers using Mandiant Speakeasy without needing Windows DLLs.",
+        "archs": ["auto", "x86_64", "x86"],
+        "description": "Deep behavioral Windows PE analysis combining Qiling emulation with anti-analysis bypasses (Sleep/IsDebuggerPresent), API hammering protection, RWX/injection alerts, and live in-memory IOC extraction.",
     },
     {
         "id": "windows_sandbox",
@@ -116,12 +116,12 @@ ANALYSIS_PROFILES = [
         "description": "Emulate raw shellcode for Linux or Windows using Qiling.",
     },
     {
-        "id": "speakeasy_shellcode",
-        "engine": "speakeasy",
-        "name": "Windows Shellcode (Speakeasy)",
-        "os": "Windows",
-        "archs": ["x86", "x86_64"],
-        "description": "Emulate Windows x86/x64 shellcode using Mandiant Speakeasy with full API & string telemetry.",
+        "id": "reverseeasy_shellcode",
+        "engine": "reverseeasy",
+        "name": "ReverseEasy Shellcode (Qiling+)",
+        "os": "Multi-OS",
+        "archs": ["x86", "x86_64", "arm", "arm64"],
+        "description": "Emulate shellcode with ReverseEasy behavioral alerts, API telemetry, and live memory IOC extraction.",
     },
 ]
 
@@ -175,7 +175,6 @@ class SandboxManager:
     def get_environment_status(self) -> dict[str, Any]:
         deps = {
             "qiling": importlib.util.find_spec("qiling") is not None,
-            "speakeasy": importlib.util.find_spec("speakeasy") is not None,
             "capstone": importlib.util.find_spec("capstone") is not None,
             "pefile": importlib.util.find_spec("pefile") is not None,
             "flask": importlib.util.find_spec("flask") is not None,
@@ -226,9 +225,9 @@ class SandboxManager:
 
     def start_job(self, config: dict[str, Any]) -> SandboxJob:
         job_id = uuid.uuid4().hex[:10]
-        mode = config.get("mode", "windows_sandbox")
-        engine = "speakeasy" if mode.startswith("speakeasy_") else "qiling"
-        debugger = "none" if engine == "speakeasy" else config.get("debugger", "nodebug")
+        mode = config.get("mode", "reverseeasy_pe")
+        engine = "reverseeasy" if mode.startswith("reverseeasy_") else "qiling"
+        debugger = "none" if engine == "reverseeasy" else config.get("debugger", "nodebug")
         report_path = os.path.join(self.reports_dir, f"{job_id}.json")
 
         worker_cfg = dict(config)
@@ -236,13 +235,13 @@ class SandboxManager:
         worker_cfg["rootfs_base"] = self.rootfs_dir
         worker_cfg["report_path"] = report_path
 
-        if mode not in ("shellcode", "speakeasy_shellcode"):
+        if mode not in ("shellcode", "reverseeasy_shellcode"):
             sample_name = config.get("filename", "")
             sample_path = self.resolve_sample_path(sample_name)
             worker_cfg["file_path"] = sample_path
             target_label = os.path.basename(sample_path)
         else:
-            target_label = f"shellcode ({config.get('target_os', 'windows' if engine == 'speakeasy' else 'linux')}/{config.get('arch', 'x86')})"
+            target_label = f"shellcode ({config.get('target_os', 'windows' if engine == 'reverseeasy' else 'linux')}/{config.get('arch', 'x86')})"
 
         job = SandboxJob(
             id=job_id,

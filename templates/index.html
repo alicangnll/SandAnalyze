@@ -300,18 +300,18 @@
                 </div>
               </div>
 
-              <div id="opt-speakeasy" class="opt-box hidden">
+              <div id="opt-reverseeasy" class="opt-box hidden">
                 <label class="check">
-                  <input type="checkbox" id="sb-se-alleps" checked />
-                  <span>Emulate all entrypoints (DLL exports, TLS, DriverEntry)</span>
+                  <input type="checkbox" id="sb-re-antibypass" checked />
+                  <span>Anti-analysis bypass (IsDebuggerPresent / Sleep skip)</span>
                 </label>
                 <label class="check">
-                  <input type="checkbox" id="sb-se-hammering" checked />
-                  <span>Enable API hammering detection</span>
+                  <input type="checkbox" id="sb-re-hammering" checked />
+                  <span>API hammering protection &amp; IOC extraction</span>
                 </label>
                 <div class="field">
-                  <label for="sb-se-maxapi">Max API Calls (0 = default)</label>
-                  <input type="number" id="sb-se-maxapi" value="0" min="0" step="100" />
+                  <label for="sb-re-maxapi">Max API Calls (0 = unlimited)</label>
+                  <input type="number" id="sb-re-maxapi" value="0" min="0" step="100" />
                 </div>
               </div>
 
@@ -599,10 +599,10 @@
             <div class="pane-head">Shellcode Input</div>
             <div class="form">
               <div class="field">
-                <label for="sc-engine">Emulation Engine</label>
+                <label for="sc-engine">Emulation Mode</label>
                 <select id="sc-engine">
-                  <option value="speakeasy">Speakeasy (Windows x86/x64)</option>
-                  <option value="qiling">Qiling (Linux / Windows)</option>
+                  <option value="reverseeasy">ReverseEasy (Behavioral + IOCs)</option>
+                  <option value="qiling">Qiling (Standard)</option>
                 </select>
               </div>
               <div class="row-2">
