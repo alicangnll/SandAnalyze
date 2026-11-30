@@ -548,6 +548,8 @@ function renderInspection(r) {
         .join("")
     : `<tr><td colspan="4" class="muted">No disassembly available.</td></tr>`;
 
+  renderPeMetadata(r);
+
   const sections = r.sections || [];
   $("#insp-sections-body").innerHTML = sections.length
     ? sections
@@ -581,6 +583,66 @@ function renderInspection(r) {
 
   const hex = (r.hexdump || []).map((row) => `${row.offset}  ${row.hex}  |${row.ascii}|`).join("\n");
   $("#insp-hexdump-box").textContent = hex || "";
+}
+
+function renderPeMetadata(r) {
+  const box = $("#insp-peinfo-body");
+  if (!r || !(r.format || "").startsWith("PE")) {
+    box.innerHTML = `<div class="empty-line">PE metadata &amp; Authenticode signatures are only available for Windows PE binaries.</div>`;
+    return;
+  }
+
+  const blocks = [];
+
+  // 1. Authenticode Digital Signature
+  const sig = r.signature || { signed: false, certificates: [] };
+  const sigSummary = sig.signed
+    ? `SIGNED (${sig.cert_type || "Authenticode"}, offset=${sig.offset}, size=${formatBytes(sig.size)})`
+    : "UNSIGNED (no Authenticode certificate directory present)";
+  let sigBody = sigSummary;
+  if (sig.certificates && sig.certificates.length) {
+    sigBody += "\n\n" + JSON.stringify(sig.certificates, null, 2);
+  }
+  blocks.push(`<div class="activity-block"><div class="pane-head">Digital Signature (Authenticode)</div><pre>${escapeHtml(sigBody)}</pre></div>`);
+
+  // 2. General PE Header & Mitigations
+  const metaLines = [
+    `Compile Time : ${r.compile_time || "—"}`,
+    `Subsystem    : ${r.subsystem || "—"}`,
+    `Image Base   : ${r.image_base || "—"}`,
+    `Imphash      : ${r.imphash || "—"}`,
+  ];
+  if (r.mitigations) {
+    const flags = Object.entries(r.mitigations)
+      .map(([k, v]) => `${k}=${v ? "ON" : "off"}`)
+      .join("  |  ");
+    metaLines.push(`Mitigations  : ${flags}`);
+  }
+  blocks.push(`<div class="activity-block"><div class="pane-head">PE Headers &amp; Security Mitigations</div><pre>${escapeHtml(metaLines.join("\n"))}</pre></div>`);
+
+  // 3. Version Info
+  if (r.version_info && Object.keys(r.version_info).length) {
+    blocks.push(`<div class="activity-block"><div class="pane-head">Version Info (VS_VERSIONINFO)</div><pre>${escapeHtml(JSON.stringify(r.version_info, null, 2))}</pre></div>`);
+  }
+
+  // 4. Embedded Resources
+  if (r.resources && r.resources.length) {
+    const rows = r.resources
+      .map((res) => `${res.type.padEnd(16)} name=${String(res.name).padEnd(10)} rva=${res.rva.padEnd(10)} size=${formatBytes(res.size).padEnd(10)} entropy=${res.entropy}`)
+      .join("\n");
+    blocks.push(`<div class="activity-block"><div class="pane-head">Embedded Resources (${r.resources.length})</div><pre>${escapeHtml(rows)}</pre></div>`);
+  }
+
+  // 5. Exports & TLS Callbacks
+  if (r.exports && r.exports.length) {
+    const rows = r.exports.map((e) => `[${e.ordinal}] ${e.address}  ${e.name}`).join("\n");
+    blocks.push(`<div class="activity-block"><div class="pane-head">Exports (${r.exports.length})</div><pre>${escapeHtml(rows)}</pre></div>`);
+  }
+  if (r.tls_callbacks && r.tls_callbacks.length) {
+    blocks.push(`<div class="activity-block"><div class="pane-head">TLS Callbacks (${r.tls_callbacks.length})</div><pre>${escapeHtml(r.tls_callbacks.join("\n"))}</pre></div>`);
+  }
+
+  box.innerHTML = blocks.join("");
 }
 
 function renderStrings() {
@@ -709,7 +771,10 @@ $("#stop-job-btn").addEventListener("click", async () => {
 function clearReportViews() {
   $("#export-report-btn").classList.add("hidden");
   $("#job-apis-body").innerHTML = `<tr><td colspan="4" class="muted">No API calls captured.</td></tr>`;
-  $("#job-activity-body").innerHTML = `<div class="empty-line">No behavioral activity recorded.</div>`;
+  $("#job-registry-body").innerHTML = `<tr><td colspan="4" class="muted">No registry activity recorded.</td></tr>`;
+  $("#job-filesnet-body").innerHTML = `<div class="empty-line">No file, resource, or network events recorded.</div>`;
+  $("#job-procs-body").innerHTML = `<tr><td colspan="4" class="muted">No process, service, or dynamic API events recorded.</td></tr>`;
+  $("#job-activity-body").innerHTML = `<div class="empty-line">No alerts, IOCs, or dynamic strings recorded.</div>`;
   $("#job-maps-body").innerHTML = `<tr><td colspan="5" class="muted">No memory map snapshot captured.</td></tr>`;
   $("#job-json-view").textContent = "";
 }
@@ -736,14 +801,55 @@ async function loadJobReport(jobId) {
           .join("")
       : `<tr><td colspan="4" class="muted">No API calls captured.</td></tr>`;
 
+    // Registry Table
+    const regs = rep.registry_access || [];
+    $("#job-registry-body").innerHTML = regs.length
+      ? regs
+          .map(
+            (r) => `
+            <tr>
+              <td class="asm-mnem">${escapeHtml(r.op || r.api || "Registry")}</td>
+              <td>${escapeHtml(r.key || JSON.stringify(r.params || {}))}</td>
+              <td class="muted">${escapeHtml(r.value ?? "—")}</td>
+              <td class="asm-addr">${escapeHtml(r.ret_val ?? "—")}</td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="4" class="muted">No registry activity recorded.</td></tr>`;
+
+    // Files & Network
+    const fnSections = [
+      { title: `Network Events (${(rep.network_events || []).length})`, data: rep.network_events || [] },
+      { title: `File & Resource Access (${(rep.file_access || []).length})`, data: rep.file_access || [] },
+    ].filter((s) => s.data.length > 0);
+    $("#job-filesnet-body").innerHTML = fnSections.length
+      ? fnSections
+          .map((s) => `<div class="activity-block"><div class="pane-head">${escapeHtml(s.title)}</div><pre>${escapeHtml(JSON.stringify(s.data, null, 2))}</pre></div>`)
+          .join("")
+      : `<div class="empty-line">No file, resource, or network events recorded.</div>`;
+
+    // Process, Services & Dynamic APIs
+    const procs = rep.process_events || [];
+    $("#job-procs-body").innerHTML = procs.length
+      ? procs
+          .map(
+            (p) => `
+            <tr>
+              <td class="asm-mnem">${escapeHtml(p.api)}</td>
+              <td>${escapeHtml(typeof p.params === "object" ? JSON.stringify(p.params) : String(p.params ?? ""))}</td>
+              <td class="muted">${escapeHtml(p.ret_val ?? "—")}</td>
+              <td class="asm-addr">${escapeHtml(p.pc ?? "—")}</td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="4" class="muted">No process, service, or dynamic API events recorded.</td></tr>`;
+
+    // Alerts, IOCs & Dynamic Strings
     const iocObj = rep.iocs || {};
     const nonEmptyIocs = Object.fromEntries(Object.entries(iocObj).filter(([, v]) => Array.isArray(v) && v.length > 0));
     const sections = [
       { title: `Behavioral Alerts (${(rep.alerts || []).length})`, data: rep.alerts || [] },
       { title: `Extracted IOCs`, data: Object.keys(nonEmptyIocs).length ? nonEmptyIocs : [] },
-      { title: `File Access (${(rep.file_access || []).length})`, data: rep.file_access || [] },
-      { title: `Registry Access (${(rep.registry_access || []).length})`, data: rep.registry_access || [] },
-      { title: `Network Events (${(rep.network_events || []).length})`, data: rep.network_events || [] },
       { title: `Dynamic Strings (${(rep.dynamic_strings || []).length})`, data: rep.dynamic_strings || [] },
       { title: `Errors (${(rep.errors || []).length})`, data: rep.errors || [] },
     ].filter((s) => (Array.isArray(s.data) ? s.data.length > 0 : Object.keys(s.data).length > 0));
@@ -758,7 +864,7 @@ async function loadJobReport(jobId) {
             </div>`
           )
           .join("")
-      : `<div class="empty-line">No behavioral activity recorded.</div>`;
+      : `<div class="empty-line">No alerts, IOCs, or dynamic strings recorded.</div>`;
 
     const maps = rep.memory_maps || [];
     $("#job-maps-body").innerHTML = maps.length

@@ -98,6 +98,7 @@ def run_reverseeasy(config: dict[str, Any], patch_qiling_compat: Any, write_repo
         "file_access": [],
         "registry_access": [],
         "network_events": [],
+        "process_events": [],
         "dynamic_strings": [],
         "memory_maps": [],
         "errors": [],
@@ -153,12 +154,14 @@ def run_reverseeasy(config: dict[str, Any], patch_qiling_compat: Any, write_repo
             )
 
         low = name.lower()
-        if any(k in low for k in ("file", "directory", "path", "open", "readfile", "writefile", "deletefile")):
-            report["file_access"].append({"api": name, "params": norm_args, "ret_val": ret_str})
-        if low.startswith("reg") or ("key" in low and any(p in low for p in ("ntopen", "ntquery", "ntset"))):
-            report["registry_access"].append({"api": name, "params": norm_args, "ret_val": ret_str})
-        if any(k in low for k in ("internet", "http", "url", "wsa", "socket", "connect", "dns", "recv", "send")):
-            report["network_events"].append({"type": name, "params": norm_args, "ret_val": ret_str})
+        if any(k in low for k in ("file", "directory", "path", "open", "readfile", "writefile", "deletefile", "resource")):
+            report["file_access"].append({"api": name, "params": norm_args, "ret_val": ret_str, "pc": pc_str})
+        if low.startswith("reg") or "shgetvalue" in low or ("key" in low and any(p in low for p in ("ntopen", "ntquery", "ntset", "ntcreate", "ntdelete"))):
+            report["registry_access"].append({"op": name, "key": str(norm_args), "ret_val": ret_str, "pc": pc_str})
+        if any(k in low for k in ("internet", "http", "url", "wsa", "socket", "connect", "dns", "recv", "send", "gethost")):
+            report["network_events"].append({"type": name, "params": norm_args, "ret_val": ret_str, "pc": pc_str})
+        if any(k in low for k in ("service", "scmanager", "process", "winexec", "shellexecute", "getprocaddress", "loadlibrary", "thread", "mutex")):
+            report["process_events"].append({"api": name, "params": norm_args, "ret_val": ret_str, "pc": pc_str})
 
         # Behavioral alerts (Speakeasy-inspired)
         if any(k in low for k in ("virtualalloc", "virtualprotect")):
@@ -262,6 +265,38 @@ def run_reverseeasy(config: dict[str, Any], patch_qiling_compat: Any, write_repo
                 return orig_log(address, name, params, retval, retaddr, *a, **kw)
 
             stats.log_api_call = _wrapped_log
+
+        # Hook Qiling RegistryManager (captures all registry reads/writes/creates directly)
+        reg_mgr = getattr(ql.os, "registry_manager", None)
+        if reg_mgr is not None:
+            for op_name in ("read", "write", "create", "delete", "exists"):
+                if hasattr(reg_mgr, op_name):
+                    orig_fn = getattr(reg_mgr, op_name)
+
+                    def _make_reg_wrap(op: str, fn: Any):
+                        def _wrapped(*a: Any, **kw: Any):
+                            res = fn(*a, **kw)
+                            try:
+                                key_str = str(a[0]) if len(a) > 0 else str(kw.get("key", ""))
+                                sub_str = str(a[1]) if len(a) > 1 else str(kw.get("subkey", ""))
+                                report["registry_access"].append(
+                                    {
+                                        "op": f"Registry.{op}",
+                                        "key": key_str,
+                                        "value": sub_str,
+                                        "ret_val": str(res)[:120] if res is not None else None,
+                                    }
+                                )
+                            except Exception:
+                                pass
+                            return res
+
+                        return _wrapped
+
+                    try:
+                        setattr(reg_mgr, op_name, _make_reg_wrap(op_name, orig_fn))
+                    except Exception:
+                        pass
 
         # Anti-analysis bypass hooks (Speakeasy-inspired)
         if anti_analysis_bypass and getattr(ql.os, "type", None) == QL_OS.WINDOWS:

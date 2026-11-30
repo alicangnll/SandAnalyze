@@ -6,6 +6,7 @@ and/or ``capstone`` are installed.
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import math
 import os
@@ -23,6 +24,13 @@ try:
     import pefile  # type: ignore
 except ImportError:
     pefile = None
+
+try:
+    from cryptography.hazmat.primitives import hashes as crypto_hashes  # type: ignore
+    from cryptography.hazmat.primitives.serialization import pkcs7  # type: ignore
+except ImportError:
+    pkcs7 = None
+    crypto_hashes = None
 
 
 ELF_MACHINES = {
@@ -200,47 +208,207 @@ def _parse_pe_fallback(data: bytes) -> dict[str, Any]:
     return info
 
 
+PE_SUBSYSTEMS = {
+    1: "NATIVE (Driver)",
+    2: "WINDOWS_GUI",
+    3: "WINDOWS_CUI (Console)",
+    9: "WINDOWS_CE_GUI",
+    10: "EFI_APPLICATION",
+    14: "XBOX",
+}
+
+
+def _decode_mitigations(dll_chars: int) -> dict[str, bool]:
+    return {
+        "ASLR": bool(dll_chars & 0x0040),
+        "HighEntropyVA": bool(dll_chars & 0x0020),
+        "DEP_NX": bool(dll_chars & 0x0100),
+        "CFG": bool(dll_chars & 0x4000),
+        "NoSEH": bool(dll_chars & 0x0400),
+        "ForceIntegrity": bool(dll_chars & 0x0080),
+        "AppContainer": bool(dll_chars & 0x1000),
+    }
+
+
+def _parse_authenticode(data: bytes, sec_offset: int, sec_size: int) -> dict[str, Any]:
+    sig_info: dict[str, Any] = {
+        "signed": False,
+        "offset": f"0x{sec_offset:x}" if sec_offset else None,
+        "size": sec_size,
+        "certificates": [],
+    }
+    if not sec_offset or sec_size <= 8 or sec_offset + sec_size > len(data):
+        return sig_info
+
+    sig_info["signed"] = True
+    # WIN_CERTIFICATE header: dwLength (4), wRevision (2), wCertificateType (2), bCertificate[...]
+    win_cert_len, revision, cert_type = struct.unpack_from("<IHH", data, sec_offset)
+    sig_info["revision"] = f"0x{revision:04x}"
+    sig_info["cert_type"] = "PKCS#7 (Authenticode)" if cert_type == 2 else f"0x{cert_type:04x}"
+
+    pkcs7_blob = data[sec_offset + 8 : min(len(data), sec_offset + win_cert_len)]
+    if pkcs7 is not None and pkcs7_blob:
+        try:
+            certs = pkcs7.load_der_pkcs7_certificates(pkcs7_blob)
+            for cert in certs:
+                sig_info["certificates"].append(
+                    {
+                        "subject": cert.subject.rfc4514_string(),
+                        "issuer": cert.issuer.rfc4514_string(),
+                        "serial": hex(cert.serial_number),
+                        "not_before": str(getattr(cert, "not_valid_before_utc", cert.not_valid_before)),
+                        "not_after": str(getattr(cert, "not_valid_after_utc", cert.not_valid_after)),
+                        "sha256": cert.fingerprint(crypto_hashes.SHA256()).hex() if crypto_hashes else "",
+                    }
+                )
+        except Exception as exc:
+            sig_info["parse_note"] = f"Certificate parse note: {exc}"
+    return sig_info
+
+
 def _parse_pe_with_pefile(path: str, data: bytes) -> dict[str, Any]:
     pe = pefile.PE(path)
     machine = pe.FILE_HEADER.Machine
     arch_name, bits = PE_MACHINES.get(machine, (f"0x{machine:04x}", 32))
     entry_rva = pe.OPTIONAL_HEADER.AddressOfEntryPoint
     image_base = pe.OPTIONAL_HEADER.ImageBase
+    ts = pe.FILE_HEADER.TimeDateStamp
+    try:
+        compile_time = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    except Exception:
+        compile_time = str(ts)
+
+    try:
+        imphash = pe.get_imphash()
+    except Exception:
+        imphash = ""
+
+    subsystem_id = getattr(pe.OPTIONAL_HEADER, "Subsystem", 0)
+    dll_chars = getattr(pe.OPTIONAL_HEADER, "DllCharacteristics", 0)
+    file_chars = pe.FILE_HEADER.Characteristics
+    pe_kind = "DLL" if (file_chars & 0x2000) else ("SYS (Driver)" if subsystem_id == 1 else "EXE")
+
+    # Digital signature (Security Data Directory index 4)
+    sec_dir = pe.OPTIONAL_HEADER.DATA_DIRECTORY[4] if len(pe.OPTIONAL_HEADER.DATA_DIRECTORY) > 4 else None
+    signature = _parse_authenticode(
+        data,
+        sec_dir.VirtualAddress if sec_dir else 0,
+        sec_dir.Size if sec_dir else 0,
+    )
 
     sections = []
     for s in pe.sections:
         sec_data = s.get_data()
+        perms = (
+            ("r" if s.Characteristics & 0x40000000 else "-")
+            + ("w" if s.Characteristics & 0x80000000 else "-")
+            + ("x" if s.Characteristics & 0x20000000 else "-")
+        )
         sections.append(
             {
                 "name": s.Name.rstrip(b"\x00").decode("ascii", errors="replace"),
                 "virtual_address": f"0x{s.VirtualAddress:08x}",
                 "virtual_size": s.Misc_VirtualSize,
                 "raw_size": s.SizeOfRawData,
+                "perms": perms,
                 "entropy": calculate_entropy(sec_data),
             }
         )
 
     imports = []
     if hasattr(pe, "DIRECTORY_ENTRY_IMPORT"):
-        for entry in pe.DIRECTORY_ENTRY_IMPORT[:30]:
+        for entry in pe.DIRECTORY_ENTRY_IMPORT[:40]:
             dll_name = entry.dll.decode("ascii", errors="replace")
             funcs = [
                 (imp.name.decode("ascii", errors="replace") if imp.name else f"ord_{imp.ordinal}")
-                for imp in entry.imports[:25]
+                for imp in entry.imports[:40]
             ]
             imports.append({"dll": dll_name, "functions": funcs})
+
+    exports = []
+    if hasattr(pe, "DIRECTORY_ENTRY_EXPORT"):
+        for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols[:80]:
+            exports.append(
+                {
+                    "ordinal": exp.ordinal,
+                    "name": exp.name.decode("ascii", errors="replace") if exp.name else f"ord_{exp.ordinal}",
+                    "address": f"0x{image_base + exp.address:x}",
+                }
+            )
+
+    # Resources
+    resources = []
+    if hasattr(pe, "DIRECTORY_ENTRY_RESOURCE"):
+        for res_type in pe.DIRECTORY_ENTRY_RESOURCE.entries:
+            type_name = str(res_type.name) if res_type.name else pefile.RESOURCE_TYPE.get(res_type.struct.Id, str(res_type.struct.Id))
+            if not hasattr(res_type, "directory"):
+                continue
+            for res_id in res_type.directory.entries:
+                id_name = str(res_id.name) if res_id.name else str(res_id.struct.Id)
+                if not hasattr(res_id, "directory"):
+                    continue
+                for res_lang in res_id.directory.entries:
+                    ds = res_lang.data.struct
+                    rva = ds.OffsetToData
+                    rsize = ds.Size
+                    rbytes = pe.get_data(rva, min(rsize, 256 * 1024)) if rsize > 0 else b""
+                    resources.append(
+                        {
+                            "type": type_name,
+                            "name": id_name,
+                            "rva": f"0x{rva:x}",
+                            "size": rsize,
+                            "entropy": calculate_entropy(rbytes),
+                        }
+                    )
+
+    # Version info
+    version_info: dict[str, str] = {}
+    if hasattr(pe, "FileInfo"):
+        for fi_list in pe.FileInfo:
+            for fi in fi_list:
+                if hasattr(fi, "StringTable"):
+                    for st in fi.StringTable:
+                        for k, v in st.entries.items():
+                            version_info[k.decode("utf-8", errors="replace")] = v.decode("utf-8", errors="replace")
+
+    # TLS Callbacks
+    tls_callbacks: list[str] = []
+    if hasattr(pe, "DIRECTORY_ENTRY_TLS") and pe.DIRECTORY_ENTRY_TLS:
+        cb_va = pe.DIRECTORY_ENTRY_TLS.struct.AddressOfCallBacks
+        if cb_va and cb_va > image_base:
+            cb_rva = cb_va - image_base
+            ptr_size = 8 if bits == 64 else 4
+            fmt = "<Q" if bits == 64 else "<I"
+            for idx in range(16):
+                raw_ptr = pe.get_data(cb_rva + idx * ptr_size, ptr_size)
+                if len(raw_ptr) < ptr_size:
+                    break
+                val = struct.unpack(fmt, raw_ptr)[0]
+                if val == 0:
+                    break
+                tls_callbacks.append(f"0x{val:x}")
 
     mapped = pe.get_memory_mapped_image()
     code_slice = mapped[entry_rva : entry_rva + 1024] if entry_rva < len(mapped) else b""
 
     return {
-        "format": "PE",
+        "format": f"PE ({pe_kind})",
         "platform_hint": "windows",
         "arch": arch_name,
         "bits": bits,
         "num_sections": pe.FILE_HEADER.NumberOfSections,
         "entry_point": f"0x{entry_rva:08x}",
         "image_base": f"0x{image_base:x}",
+        "imphash": imphash,
+        "compile_time": compile_time,
+        "subsystem": PE_SUBSYSTEMS.get(subsystem_id, f"0x{subsystem_id:x}"),
+        "mitigations": _decode_mitigations(dll_chars),
+        "signature": signature,
+        "version_info": version_info,
+        "resources": resources[:60],
+        "exports": exports,
+        "tls_callbacks": tls_callbacks,
         "sections": sections,
         "imports": imports,
         "disassembly": disassemble_bytes(code_slice, arch=arch_name, base_addr=image_base + entry_rva),

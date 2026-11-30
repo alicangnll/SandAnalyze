@@ -107,6 +107,7 @@
           <div class="subbar">
             <div class="subtabs">
               <button class="subtab active" data-subtab="disasm">Disassembly</button>
+              <button class="subtab" data-subtab="peinfo">PE &amp; Signatures</button>
               <button class="subtab" data-subtab="sections">Sections &amp; Imports</button>
               <button class="subtab" data-subtab="strings">Strings</button>
               <button class="subtab" data-subtab="hexdump">Hex</button>
@@ -126,6 +127,12 @@
                 </thead>
                 <tbody id="insp-disasm-body"></tbody>
               </table>
+            </div>
+          </div>
+
+          <div class="subview" id="subtab-peinfo">
+            <div class="activity-scroll" id="insp-peinfo-body">
+              <div class="empty-line">No PE metadata available for this binary.</div>
             </div>
           </div>
 
@@ -383,7 +390,10 @@
               <div class="subtabs">
                 <button class="jtab active" data-jtab="console">Console</button>
                 <button class="jtab" data-jtab="apis">API Calls</button>
-                <button class="jtab" data-jtab="activity">Activity</button>
+                <button class="jtab" data-jtab="registry">Registry</button>
+                <button class="jtab" data-jtab="filesnet">Files &amp; Net</button>
+                <button class="jtab" data-jtab="procs">Proc &amp; Services</button>
+                <button class="jtab" data-jtab="activity">Alerts &amp; IOCs</button>
                 <button class="jtab" data-jtab="memmaps">Memory Maps</button>
                 <button class="jtab" data-jtab="json">Report JSON</button>
               </div>
@@ -411,9 +421,51 @@
               </div>
             </div>
 
+            <div class="jview" id="jtab-registry">
+              <div class="table-scroll">
+                <table class="grid-table mono">
+                  <thead>
+                    <tr>
+                      <th style="width: 150px">Operation</th>
+                      <th>Key / Parameters</th>
+                      <th style="width: 160px">Value</th>
+                      <th style="width: 110px">Return</th>
+                    </tr>
+                  </thead>
+                  <tbody id="job-registry-body">
+                    <tr><td colspan="4" class="muted">No registry activity recorded.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="jview" id="jtab-filesnet">
+              <div class="activity-scroll" id="job-filesnet-body">
+                <div class="empty-line">No file, resource, or network events recorded.</div>
+              </div>
+            </div>
+
+            <div class="jview" id="jtab-procs">
+              <div class="table-scroll">
+                <table class="grid-table mono">
+                  <thead>
+                    <tr>
+                      <th style="width: 170px">API</th>
+                      <th>Parameters</th>
+                      <th style="width: 110px">Return</th>
+                      <th style="width: 100px">PC</th>
+                    </tr>
+                  </thead>
+                  <tbody id="job-procs-body">
+                    <tr><td colspan="4" class="muted">No process, service, or dynamic API events recorded.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
             <div class="jview" id="jtab-activity">
               <div class="activity-scroll" id="job-activity-body">
-                <div class="empty-line">No behavioral activity recorded.</div>
+                <div class="empty-line">No alerts, IOCs, or dynamic strings recorded.</div>
               </div>
             </div>
 

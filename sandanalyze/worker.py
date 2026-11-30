@@ -77,6 +77,7 @@ def _new_report(engine: str, mode: str, target: str) -> dict[str, Any]:
         "file_access": [],
         "registry_access": [],
         "network_events": [],
+        "process_events": [],
         "dynamic_strings": [],
         "memory_maps": [],
         "entry_points": [],
@@ -232,12 +233,14 @@ def _run_qiling(config: dict[str, Any]) -> int:
         report["apis"].append(entry)
 
         low = str(name).lower()
-        if any(k in low for k in ("file", "directory", "path", "open", "readfile", "writefile")):
-            report["file_access"].append({"api": str(name), "params": norm_args, "ret_val": ret_str})
-        if low.startswith("reg") or "key" in low and ("ntopen" in low or "ntquery" in low or "ntset" in low):
-            report["registry_access"].append({"api": str(name), "params": norm_args, "ret_val": ret_str})
-        if any(k in low for k in ("internet", "http", "url", "wsa", "socket", "connect", "dns", "recv", "send")):
-            report["network_events"].append({"type": str(name), "params": norm_args, "ret_val": ret_str})
+        if any(k in low for k in ("file", "directory", "path", "open", "readfile", "writefile", "deletefile", "resource")):
+            report["file_access"].append({"api": str(name), "params": norm_args, "ret_val": ret_str, "pc": pc_str})
+        if low.startswith("reg") or "shgetvalue" in low or ("key" in low and any(p in low for p in ("ntopen", "ntquery", "ntset", "ntcreate", "ntdelete"))):
+            report["registry_access"].append({"op": str(name), "key": str(norm_args), "ret_val": ret_str, "pc": pc_str})
+        if any(k in low for k in ("internet", "http", "url", "wsa", "socket", "connect", "dns", "recv", "send", "gethost")):
+            report["network_events"].append({"type": str(name), "params": norm_args, "ret_val": ret_str, "pc": pc_str})
+        if any(k in low for k in ("service", "scmanager", "process", "winexec", "shellexecute", "getprocaddress", "loadlibrary", "thread", "mutex")):
+            report["process_events"].append({"api": str(name), "params": norm_args, "ret_val": ret_str, "pc": pc_str})
 
     def attach_telemetry(ql_inst: Qiling, is_windows: bool = False) -> None:
         if not capture_telemetry:
@@ -264,6 +267,38 @@ def _run_qiling(config: dict[str, Any]) -> int:
                 return orig_log_api(address, name, params, retval, retaddr, *a, **kw)
 
             stats.log_api_call = _wrapped_log_api
+
+        # Hook Qiling RegistryManager directly to record all registry reads/writes/creates
+        reg_mgr = getattr(ql_inst.os, "registry_manager", None)
+        if reg_mgr is not None:
+            for op_name in ("read", "write", "create", "delete", "exists"):
+                if hasattr(reg_mgr, op_name):
+                    orig_fn = getattr(reg_mgr, op_name)
+
+                    def _make_reg_wrap(op: str, fn: Any):
+                        def _wrapped(*a: Any, **kw: Any):
+                            res = fn(*a, **kw)
+                            try:
+                                key_str = str(a[0]) if len(a) > 0 else str(kw.get("key", ""))
+                                sub_str = str(a[1]) if len(a) > 1 else str(kw.get("subkey", ""))
+                                report["registry_access"].append(
+                                    {
+                                        "op": f"Registry.{op}",
+                                        "key": key_str,
+                                        "value": sub_str,
+                                        "ret_val": str(res)[:120] if res is not None else None,
+                                    }
+                                )
+                            except Exception:
+                                pass
+                            return res
+
+                        return _wrapped
+
+                    try:
+                        setattr(reg_mgr, op_name, _make_reg_wrap(op_name, orig_fn))
+                    except Exception:
+                        pass
             return
 
         # Fallback: hook monitored Windows APIs via QL_INTERCEPT if stats.log_api_call is absent
