@@ -246,11 +246,11 @@ def _try_read_string_at(va: int, mapped: bytes, image_base: int) -> str | None:
         return None
     chunk = mapped[rva : rva + 96]
 
-    # Try ASCII C-string
+    # Try ASCII C-string (including 2-char mode/format strings like "rb", "wb", "%s")
     end = chunk.find(b"\x00")
-    if end >= 3:
+    if end >= 2:
         cand = chunk[:end]
-        if all(32 <= b <= 126 or b in (9, 10, 13) for b in cand):
+        if all(32 <= b <= 126 or b in (9, 10, 13) for b in cand) and (end >= 3 or all(32 <= b <= 126 for b in cand)):
             escaped = cand.decode("ascii").replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
             return f'"{escaped}"'
 
@@ -442,6 +442,8 @@ _KNOWN_CALL_ARITY: dict[str, int] = {
     "bind": 3, "mprotect": 3, "lseek": 3,
     "fread": 4, "fwrite": 4, "send": 4, "recv": 4, "ptrace": 4,
     "mmap": 6, "libc_start_main": 7, "__libc_start_main": 7,
+    "__set_app_type": 1, "__p__fmode": 0, "__p__commode": 0, "__setusermatherr": 1,
+    "_controlfp": 2, "__getmainargs": 5, "_initterm": 2, "_cexit": 0,
     # Windows APIs
     "GetLastError": 0, "GetCurrentProcess": 0, "GetCurrentProcessId": 0,
     "GetTickCount": 0, "IsDebuggerPresent": 0, "GetCommandLineA": 0, "GetCommandLineW": 0,
@@ -615,6 +617,8 @@ def _structure_pseudo_c(body_lines: list[str]) -> tuple[list[str], list[dict[str
                         if len(stripped_mid) == 1 and _RE_UNCOND_GOTO.match(stripped_mid[0]):
                             mug_only = _RE_UNCOND_GOTO.match(stripped_mid[0])
                             repl = [f"{indent}if ({inv}) goto {mug_only.group(2)};"]
+                        elif not stripped_mid:
+                            repl = []
                         else:
                             then_body = ["  " + x for x in stripped_mid]
                             repl = [f"{indent}if ({inv}) {{"] + then_body + [f"{indent}}}"]
@@ -707,6 +711,9 @@ def decompile_function(
     body_lines: list[str] = []
     asm_lines: list[dict[str, str]] = []
     emitted_labels: list[dict[str, Any]] = []
+    pushed_args: list[str] = []
+    reg_args_written: dict[str, str] = {}
+    last_cmp: tuple[str, str, str] | None = None
 
     for blk in blocks:
         blk_addr = blk["address"].lower()
@@ -720,9 +727,6 @@ def decompile_function(
             body_lines.append(f"{lbl_name}:")
             emitted_labels.append({"name": lbl_name, "address": blk_addr, "is_loop": False})
 
-        last_cmp: tuple[str, str, str] | None = None
-        pushed_args: list[str] = []
-        reg_args_written: dict[str, str] = {}
         insns = blk.get("instructions", [])
 
         for idx, ins in enumerate(insns):
@@ -782,6 +786,7 @@ def decompile_function(
             if m in ("sub", "add", "addi", "addiu", "c.addi", "c.addi16sp") and len(ops) >= 2 and ops[0].lower() in profile["sp"]:
                 imm = ops[-1]
                 if m.startswith("sub") or imm.startswith("-"):
+                    pushed_args.clear()  # Prologue pushes before frame alloc are saved regs / SEH, not call args
                     body_lines.append(f"  // stack frame: {imm.lstrip('-')} bytes")
                 else:
                     pushed_args.clear()
@@ -792,7 +797,11 @@ def decompile_function(
                 op0_l = ops[0].lower()
                 if blk.get("is_entry") and idx <= 8 and op0_l in ("ebx", "esi", "edi", "rbx", "r12", "r13", "r14", "r15"):
                     continue
-                pushed_args.append(fmt(ops[0]))
+                val = fmt(ops[0])
+                pushed_args.append(val)
+                # If this block ends with a jump (no call in this block), emit visible arg assignment so if/else branch isn't empty
+                if not any(x["mnemonic"].lower().startswith("call") for x in insns[idx + 1 :]):
+                    body_lines.append(f"  /* push arg */ stack_arg = {val};")
                 continue
             if m == "pop":
                 continue
@@ -938,32 +947,40 @@ def decompile_function(
                 continue
 
             # 12. Conditional Move / Set (x86 cmov*/set*, ARM64 csel/cset/csinc/cneg)
+            def _cond_str(cc_op: str) -> str:
+                if last_cmp:
+                    ctype, lhs, rhs = last_cmp
+                    if ctype == "test" and lhs == rhs:
+                        return f"{lhs} {cc_op} 0" if cc_op not in ("< 0", ">= 0") else f"{lhs} {cc_op}"
+                    if ctype == "test":
+                        return f"({lhs} & {rhs}) {cc_op} 0" if cc_op not in ("< 0", ">= 0") else f"({lhs} & {rhs}) {cc_op}"
+                    if cc_op in ("< 0", ">= 0"):
+                        return f"{lhs} {cc_op}"
+                    return f"{lhs} {cc_op} {rhs}"
+                return f"{ret_reg} {cc_op}" if cc_op in ("< 0", ">= 0") else f"{ret_reg} {cc_op} 0"
+
             if m.startswith("cmov") and len(ops) >= 2:
-                cc = _CC_SUFFIX.get(m[4:], "!= 0")
-                cond = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp and cc not in ("< 0", ">= 0") else f"{ret_reg} {cc} 0"
+                cc = _CC_SUFFIX.get(m[4:], "!=")
                 dst, src = fmt(ops[0]), fmt(ops[1])
-                body_lines.append(f"  {dst} = ({cond}) ? {src} : {dst};")
+                body_lines.append(f"  {dst} = ({_cond_str(cc)}) ? {src} : {dst};")
                 track_arg(dst, src)
                 continue
             if m.startswith("set") and len(ops) == 1 and m[3:] in _CC_SUFFIX:
                 cc = _CC_SUFFIX[m[3:]]
-                cond = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp and cc not in ("< 0", ">= 0") else f"{ret_reg} {cc} 0"
                 dst = fmt(ops[0])
-                body_lines.append(f"  {dst} = ({cond}) ? 1 : 0;")
+                body_lines.append(f"  {dst} = ({_cond_str(cc)}) ? 1 : 0;")
                 continue
             if m in ("csel", "csinc", "cneg") and len(ops) >= 3:
                 cc = _CC_SUFFIX.get(ops[-1].lower(), "==")
-                cond = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp and cc not in ("< 0", ">= 0") else f"{ret_reg} {cc} 0"
                 if m == "cneg":
-                    body_lines.append(f"  {fmt(ops[0])} = ({cond}) ? -{fmt(ops[1])} : {fmt(ops[1])};")
+                    body_lines.append(f"  {fmt(ops[0])} = ({_cond_str(cc)}) ? -{fmt(ops[1])} : {fmt(ops[1])};")
                 else:
                     alt = f"({fmt(ops[2])} + 1)" if m == "csinc" else fmt(ops[2])
-                    body_lines.append(f"  {fmt(ops[0])} = ({cond}) ? {fmt(ops[1])} : {alt};")
+                    body_lines.append(f"  {fmt(ops[0])} = ({_cond_str(cc)}) ? {fmt(ops[1])} : {alt};")
                 continue
             if m == "cset" and len(ops) >= 2:
                 cc = _CC_SUFFIX.get(ops[1].lower(), "==")
-                cond = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp and cc not in ("< 0", ">= 0") else f"{ret_reg} {cc} 0"
-                body_lines.append(f"  {fmt(ops[0])} = ({cond}) ? 1 : 0;")
+                body_lines.append(f"  {fmt(ops[0])} = ({_cond_str(cc)}) ? 1 : 0;")
                 continue
 
             # 13. MIPS / RISC-V Set-Less-Than (slt, slti, sltu, sltiu)
@@ -986,7 +1003,16 @@ def decompile_function(
                 continue
 
             # 15. Data Moves, Sign/Zero Extensions & Address Formation
-            if m in ("mov", "movabs", "mv", "c.mv", "li", "c.li", "la", "move", "mr", "movz", "movn", "fmov", "movss", "movsd", "movaps", "movups", "movdqa", "movdqu") and len(ops) >= 2:
+            if m in ("movn", "movz") and len(ops) >= 3 and family == "mips":
+                op_c = "!=" if m == "movn" else "=="
+                body_lines.append(f"  if ({fmt(ops[2])} {op_c} 0) {fmt(ops[0])} = {fmt(ops[1])};")
+                continue
+            if m == "movn" and len(ops) == 2 and family == "arm64":
+                dst, src = fmt(ops[0]), fmt(ops[1])
+                body_lines.append(f"  {dst} = ~{src};")
+                track_arg(dst, f"~{src}")
+                continue
+            if m in ("mov", "movabs", "mv", "c.mv", "li", "c.li", "la", "move", "mr", "movz", "fmov", "movss", "movsd", "movaps", "movups", "movdqa", "movdqu") and len(ops) >= 2:
                 dst, src = fmt(ops[0]), fmt(ops[1])
                 body_lines.append(f"  {dst} = {src};")
                 track_arg(dst, src)
@@ -1001,7 +1027,7 @@ def decompile_function(
                 body_lines.append(f"  {dst} = (int64_t){src};" if profile["bits"] == 64 else f"  {dst} = (int32_t){src};")
                 track_arg(dst, src)
                 continue
-            if m in ("lui", "lis", "adrp", "adr", "auipc") and len(ops) >= 2:
+            if m in ("lui", "lis", "adrp", "adr") and len(ops) >= 2:
                 dst, imm = fmt(ops[0]), fmt(ops[1])
                 expr = f"({imm} << 16)" if m in ("lui", "lis") else f"(void *){imm}"
                 body_lines.append(f"  {dst} = {expr};")
@@ -1009,15 +1035,30 @@ def decompile_function(
                 continue
             if m == "lea" and len(ops) >= 2:
                 dst = fmt(ops[0])
-                raw_src = ops[1].strip()
+                raw_src = re.sub(r"^(?:byte|word|dword|qword|xmmword|ymmword)\s+ptr\s+", "", ops[1].strip(), flags=re.I)
                 if raw_src.startswith("[") and raw_src.endswith("]"):
                     inner = raw_src[1:-1].strip()
-                    m_rip = re.match(r"^rip\s*([+-])\s*0x([0-9a-fA-F]+)$", inner, re.I)
+                    m_rip = re.match(r"^rip\s*([+-])\s*(0x[0-9a-fA-F]+|\d+)$", inner, re.I)
+                    m_fp_neg = re.match(r"^(?:rbp|ebp)\s*-\s*(0x[0-9a-fA-F]+|\d+)$", inner, re.I)
+                    m_fp_pos = re.match(r"^(?:rbp|ebp)\s*\+\s*(0x[0-9a-fA-F]+|\d+)$", inner, re.I)
+                    m_sp_pos = re.match(r"^(?:rsp|esp)\s*\+\s*(0x[0-9a-fA-F]+|\d+)$", inner, re.I)
                     if m_rip:
                         sign = 1 if m_rip.group(1) == "+" else -1
-                        target = next_addr + sign * int(m_rip.group(2), 16)
+                        target = next_addr + sign * int(m_rip.group(2), 0)
                         lit = _try_read_string_at(target, mapped, image_base)
                         expr = lit if lit else f"(void *)0x{target:x}"
+                    elif m_fp_neg:
+                        vname = f"var_{int(m_fp_neg.group(1), 0):x}"
+                        locals_set.add(vname)
+                        expr = f"&{vname}"
+                    elif m_fp_pos:
+                        aname = f"arg_{int(m_fp_pos.group(1), 0):x}"
+                        args_set.add(aname)
+                        expr = f"&{aname}"
+                    elif m_sp_pos:
+                        sname = f"stack_{int(m_sp_pos.group(1), 0):x}"
+                        locals_set.add(sname)
+                        expr = f"&{sname}"
                     else:
                         expr = f"&({inner})"
                 else:
