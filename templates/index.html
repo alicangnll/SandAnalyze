@@ -8,16 +8,18 @@
 </head>
 <body>
   <header class="menubar">
-    <div class="menubar-left">
+      <div class="menubar-left">
       <span class="wordmark">SandAnalyze</span>
       <span class="version">v{{ version }}</span>
       <nav class="nav-tabs" role="tablist">
         <button class="nav-tab active" data-tab="inspector">Inspector</button>
+        <button class="nav-tab" data-tab="graph">Graph</button>
         <button class="nav-tab" data-tab="sandbox">Sandbox</button>
         <button class="nav-tab" data-tab="qdb">QDB</button>
         <button class="nav-tab" data-tab="shellcode">Shellcode</button>
         <button class="nav-tab" data-tab="environment">Environment</button>
       </nav>
+      <span class="active-target-pill hidden" id="global-target-indicator"></span>
     </div>
     <div class="menubar-right" id="env-status-bar"></div>
   </header>
@@ -141,17 +143,61 @@
         </div>
       </section>
 
+      <!-- GRAPH (IDA-STYLE CFG) -->
+      <section class="view" id="tab-graph">
+        <div id="graph-empty" class="empty-pane">
+          <p class="empty-title">No binary selected</p>
+          <p class="empty-sub">Select a binary from the left sidebar to build and explore its Control Flow Graph.</p>
+        </div>
+
+        <div id="graph-workspace" class="graph-split hidden">
+          <div class="graph-funcs-pane">
+            <div class="pane-head">
+              <span>Functions</span>
+              <span class="mono muted" id="graph-fn-count">0</span>
+            </div>
+            <div class="graph-fn-filter">
+              <input type="text" id="graph-fn-search" placeholder="Filter functions..." />
+            </div>
+            <div class="graph-fn-list" id="graph-fn-list"></div>
+          </div>
+
+          <div class="graph-canvas-pane">
+            <div class="pane-head graph-toolbar">
+              <div class="graph-toolbar-left">
+                <strong class="mono" id="graph-active-fn">—</strong>
+                <span class="mono muted" id="graph-stats"></span>
+              </div>
+              <div class="graph-toolbar-right">
+                <span class="cfg-legend"><i class="leg-dot leg-true"></i>True</span>
+                <span class="cfg-legend"><i class="leg-dot leg-false"></i>False</span>
+                <span class="cfg-legend"><i class="leg-dot leg-uncond"></i>Jump</span>
+                <button class="btn-xs" id="cfg-zoom-out">-</button>
+                <span class="mono muted" id="cfg-zoom-label">100%</span>
+                <button class="btn-xs" id="cfg-zoom-in">+</button>
+                <button class="btn-xs" id="cfg-fit-btn">Fit</button>
+              </div>
+            </div>
+            <div class="cfg-viewport" id="cfg-viewport">
+              <div class="cfg-stage" id="cfg-stage">
+                <svg class="cfg-edges" id="cfg-edges"></svg>
+                <div class="cfg-nodes" id="cfg-nodes"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- SANDBOX -->
       <section class="view" id="tab-sandbox">
         <div class="sandbox-split">
           <div class="config-pane">
             <div class="pane-head">Run Configuration</div>
+            <div class="target-banner" id="sb-target-banner">
+              <span class="k">Selected Binary</span>
+              <strong class="mono" id="sb-target-name">None (select from sidebar)</strong>
+            </div>
             <form id="sandbox-form" class="form">
-              <div class="field">
-                <label for="sb-sample">Target Binary</label>
-                <select id="sb-sample" required></select>
-              </div>
-
               <div class="field">
                 <label for="sb-mode">Profile</label>
                 <select id="sb-mode" required></select>
@@ -344,11 +390,11 @@
         <div class="sandbox-split">
           <div class="config-pane">
             <div class="pane-head">New QDB Session</div>
+            <div class="target-banner" id="qdb-target-banner">
+              <span class="k">Selected Binary</span>
+              <strong class="mono" id="qdb-target-name">None (select from sidebar)</strong>
+            </div>
             <form id="qdb-form" class="form">
-              <div class="field">
-                <label for="qdb-sample">Target Binary</label>
-                <select id="qdb-sample" required></select>
-              </div>
               <div class="field">
                 <label for="qdb-mode">Qiling Profile</label>
                 <select id="qdb-mode" required></select>

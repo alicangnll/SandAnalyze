@@ -8,6 +8,7 @@ from flask import Flask, jsonify, render_template, request, send_file
 from werkzeug.utils import secure_filename
 
 from sandanalyze import __version__
+from sandanalyze.cfg import analyze_cfg
 from sandanalyze.engine import SandboxManager
 from sandanalyze.inspector import disassemble_bytes, inspect_binary
 from sandanalyze.qdb_manager import QdbManager
@@ -77,6 +78,21 @@ def api_inspect_sample(filename: str):
         return jsonify({"error": "Sample not found"}), 404
     except Exception as exc:
         return jsonify({"error": f"Inspection failed: {exc}"}), 500
+
+
+@app.route("/api/cfg/<path:filename>", methods=["GET"])
+def api_cfg_sample(filename: str):
+    try:
+        path = manager.resolve_sample_path(filename)
+        addr_param = request.args.get("addr")
+        target_addr = int(addr_param, 0) if addr_param else None
+        return jsonify(analyze_cfg(path, target_addr=target_addr))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": f"Invalid address: {exc}"}), 400
+    except Exception as exc:
+        return jsonify({"error": f"CFG analysis failed: {exc}"}), 500
 
 
 @app.route("/api/disasm/shellcode", methods=["POST"])

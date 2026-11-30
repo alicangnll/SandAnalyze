@@ -14,6 +14,11 @@ const state = {
   castPlaying: false,
   castIndex: 0,
   castTimer: null,
+  cfgData: null,
+  cfgLoadedFor: null,
+  cfgPanX: 20,
+  cfgPanY: 20,
+  cfgZoom: 1,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -53,6 +58,9 @@ async function api(url, options = {}) {
 function switchTab(tabName) {
   $$(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
   $$(".view").forEach((v) => v.classList.toggle("active", v.id === `tab-${tabName}`));
+  if (tabName === "graph" && state.selectedSample && state.cfgLoadedFor !== state.selectedSample) {
+    loadCfg(state.selectedSample);
+  }
 }
 
 $$(".nav-tab").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
@@ -142,6 +150,60 @@ function updateProfileOptions() {
 
 $("#sb-mode").addEventListener("change", updateProfileOptions);
 
+function updateSelectedTargetUI() {
+  const name = state.selectedSample;
+  const r = state.inspection;
+  const pill = $("#global-target-indicator");
+
+  if (!name) {
+    pill.classList.add("hidden");
+    pill.textContent = "";
+    $("#sb-target-name").textContent = "None (select from sidebar)";
+    $("#qdb-target-name").textContent = "None (select from sidebar)";
+    $("#sb-target-banner").classList.add("empty");
+    $("#qdb-target-banner").classList.add("empty");
+    $("#graph-workspace").classList.add("hidden");
+    $("#graph-empty").classList.remove("hidden");
+    state.cfgData = null;
+    state.cfgLoadedFor = null;
+    return;
+  }
+
+  const metaSuffix = r ? ` · ${r.format} ${r.arch}${r.bits ? ` (${r.bits}-bit)` : ""}` : "";
+  pill.textContent = `${name}${metaSuffix}`;
+  pill.classList.remove("hidden");
+
+  $("#sb-target-name").textContent = `${name}${metaSuffix}`;
+  $("#qdb-target-name").textContent = `${name}${metaSuffix}`;
+  $("#sb-target-banner").classList.remove("empty");
+  $("#qdb-target-banner").classList.remove("empty");
+
+  if (r) {
+    const hint = r.platform_hint;
+    const arch = (r.arch || "").toLowerCase();
+    let qilingMode = "windows_sandbox";
+    if (hint === "windows_disk") qilingMode = "windows_disk";
+    else if (hint === "android") qilingMode = arch === "arm64" ? "android_arm64" : "android_arm";
+    else if (hint === "ios") qilingMode = "ios_arm64";
+    else if (hint === "macos") qilingMode = "macos_x86_64";
+    else if (hint === "freebsd") qilingMode = "freebsd_x86_64";
+    else if (hint === "linux") qilingMode = arch === "arm" ? "linux_arm" : arch === "x86" ? "linux_x86" : "linux_x86_64";
+
+    const sbMode =
+      hint === "windows" && state.env?.dependencies?.speakeasy && !state.env?.dependencies?.qiling
+        ? "speakeasy_pe"
+        : qilingMode;
+
+    if ($("#sb-mode").querySelector(`option[value="${sbMode}"]`)) {
+      $("#sb-mode").value = sbMode;
+      updateProfileOptions();
+    }
+    if ($("#qdb-mode").querySelector(`option[value="${qilingMode}"]`)) {
+      $("#qdb-mode").value = qilingMode;
+    }
+  }
+}
+
 /* Samples */
 async function loadSamples() {
   const data = await api("/api/samples");
@@ -163,32 +225,27 @@ async function loadSamples() {
     $$(".file-row").forEach((el) => el.addEventListener("click", () => selectSample(el.dataset.name)));
   }
 
-  for (const sel of [$("#sb-sample"), $("#qdb-sample")]) {
-    const prev = sel.value;
-    if (!state.samples.length) {
-      sel.innerHTML = `<option value="">No uploaded binaries</option>`;
-    } else {
-      sel.innerHTML = state.samples
-        .map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}</option>`)
-        .join("");
-      if (prev && state.samples.some((s) => s.name === prev)) {
-        sel.value = prev;
-      } else if (state.selectedSample) {
-        sel.value = state.selectedSample;
-      }
-    }
+  if (state.selectedSample && !state.samples.some((s) => s.name === state.selectedSample)) {
+    state.selectedSample = null;
+    state.inspection = null;
   }
+  updateSelectedTargetUI();
 }
 
 async function selectSample(filename) {
   state.selectedSample = filename;
   $$(".file-row").forEach((el) => el.classList.toggle("active", el.dataset.name === filename));
-  $("#sb-sample").value = filename;
+  updateSelectedTargetUI();
 
   try {
     const report = await api(`/api/inspect/${encodeURIComponent(filename)}`);
     state.inspection = report;
     renderInspection(report);
+    updateSelectedTargetUI();
+    state.cfgLoadedFor = null;
+    if ($("#tab-graph").classList.contains("active")) {
+      loadCfg(filename);
+    }
   } catch (err) {
     showToast(`Inspection failed: ${err.message}`);
   }
@@ -272,21 +329,8 @@ function renderStrings() {
 $("#strings-filter").addEventListener("input", renderStrings);
 
 $("#send-to-sandbox-btn").addEventListener("click", () => {
-  if (!state.inspection) return;
-  $("#sb-sample").value = state.inspection.filename;
-
-  const hint = state.inspection.platform_hint;
-  const arch = (state.inspection.arch || "").toLowerCase();
-  let mode = state.env?.dependencies?.speakeasy ? "speakeasy_pe" : "windows_sandbox";
-  if (hint === "windows_disk") mode = "windows_disk";
-  else if (hint === "android") mode = arch === "arm64" ? "android_arm64" : "android_arm";
-  else if (hint === "ios") mode = "ios_arm64";
-  else if (hint === "macos") mode = "macos_x86_64";
-  else if (hint === "freebsd") mode = "freebsd_x86_64";
-  else if (hint === "linux") mode = arch === "arm" ? "linux_arm" : arch === "x86" ? "linux_x86" : "linux_x86_64";
-
-  $("#sb-mode").value = mode;
-  updateProfileOptions();
+  if (!state.selectedSample) return;
+  updateSelectedTargetUI();
   switchTab("sandbox");
 });
 
@@ -360,9 +404,9 @@ async function startJob(payload) {
 
 $("#sandbox-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  const sample = $("#sb-sample").value;
+  const sample = state.selectedSample;
   if (!sample) {
-    showToast("Upload and select a target binary first.");
+    showToast("Select a binary from the left sidebar first.");
     return;
   }
   startJob({
@@ -713,9 +757,9 @@ function startPollingQdb(sid) {
 
 $("#qdb-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const sample = $("#qdb-sample").value;
+  const sample = state.selectedSample;
   if (!sample) {
-    showToast("Upload and select a target binary first.");
+    showToast("Select a binary from the left sidebar first.");
     return;
   }
   try {
@@ -880,6 +924,214 @@ async function loadQdbLog(sid) {
     $("#qdb-log-output").textContent = "";
   }
 }
+
+/* IDA-Style Control Flow Graph (CFG) */
+async function loadCfg(filename, addr = null) {
+  if (!filename) return;
+  try {
+    const qs = addr ? `?addr=${encodeURIComponent(addr)}` : "";
+    const data = await api(`/api/cfg/${encodeURIComponent(filename)}${qs}`);
+    state.cfgData = data;
+    state.cfgLoadedFor = filename;
+    $("#graph-empty").classList.add("hidden");
+    $("#graph-workspace").classList.remove("hidden");
+    renderCfgFunctions();
+    renderCfgGraph(data);
+  } catch (err) {
+    showToast(`CFG error: ${err.message}`);
+  }
+}
+
+function renderCfgFunctions() {
+  const fns = state.cfgData?.functions || [];
+  const activeAddr = state.cfgData?.active_function?.address;
+  const q = ($("#graph-fn-search").value || "").toLowerCase();
+  const filtered = q ? fns.filter((f) => f.name.toLowerCase().includes(q) || f.address.toLowerCase().includes(q)) : fns;
+  $("#graph-fn-count").textContent = String(filtered.length);
+
+  $("#graph-fn-list").innerHTML = filtered.length
+    ? filtered
+        .map(
+          (f) => `
+          <div class="fn-row ${f.address === activeAddr ? "active" : ""}" data-addr="${escapeHtml(f.address)}">
+            <span>${escapeHtml(f.name)}</span>
+            <span class="fn-addr">${escapeHtml(f.address)}</span>
+          </div>`
+        )
+        .join("")
+    : `<div class="empty-line">No functions found.</div>`;
+
+  $$(".fn-row").forEach((row) =>
+    row.addEventListener("click", () => loadCfg(state.selectedSample, row.dataset.addr))
+  );
+}
+
+$("#graph-fn-search").addEventListener("input", renderCfgFunctions);
+
+function applyCfgTransform() {
+  $("#cfg-stage").style.transform = `translate(${state.cfgPanX}px, ${state.cfgPanY}px) scale(${state.cfgZoom})`;
+  $("#cfg-zoom-label").textContent = `${Math.round(state.cfgZoom * 100)}%`;
+}
+
+function fitCfgToViewport() {
+  const blocks = state.cfgData?.blocks || [];
+  const vp = $("#cfg-viewport");
+  if (!blocks.length || !vp) return;
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const b of blocks) {
+    minX = Math.min(minX, b.x);
+    minY = Math.min(minY, b.y);
+    maxX = Math.max(maxX, b.x + b.width);
+    maxY = Math.max(maxY, b.y + b.height);
+  }
+  const graphW = Math.max(1, maxX - minX + 60);
+  const graphH = Math.max(1, maxY - minY + 60);
+  const vpW = vp.clientWidth || 900;
+  const vpH = vp.clientHeight || 600;
+
+  const scale = Math.min(1.0, Math.max(0.3, Math.min(vpW / graphW, vpH / graphH)));
+  state.cfgZoom = scale;
+  state.cfgPanX = Math.round((vpW - (maxX - minX) * scale) / 2 - minX * scale);
+  state.cfgPanY = Math.round(24 - minY * scale);
+  applyCfgTransform();
+}
+
+function renderCfgGraph(data) {
+  const fn = data.active_function || {};
+  $("#graph-active-fn").textContent = `${fn.name || "—"} (${fn.address || "—"})`;
+  $("#graph-stats").textContent = `${data.arch || ""} · ${data.block_count || 0} blocks · ${data.edge_count || 0} edges`;
+
+  const blocks = data.blocks || [];
+  const edges = data.edges || [];
+  const knownFnAddrs = new Set((data.functions || []).map((f) => f.address.toLowerCase()));
+  const blockMap = new Map(blocks.map((b) => [b.id, b]));
+
+  // Render basic block nodes
+  const nodesEl = $("#cfg-nodes");
+  nodesEl.innerHTML = blocks
+    .map((b) => {
+      const insnRows = b.instructions
+        .map((ins) => {
+          const isClickableCall = ins.kind === "call" && ins.target && knownFnAddrs.has(ins.target.toLowerCase());
+          const opHtml = isClickableCall
+            ? `<span class="cfg-call-link" data-jump="${escapeHtml(ins.target)}">${escapeHtml(ins.op_str)}</span>`
+            : escapeHtml(ins.op_str);
+          return `<div class="cfg-insn">
+            <span class="cfg-insn-addr">${escapeHtml(ins.address)}</span>
+            <span class="cfg-insn-mnem k-${escapeHtml(ins.kind)}">${escapeHtml(ins.mnemonic)}</span>
+            <span class="cfg-insn-op">${opHtml}</span>
+          </div>`;
+        })
+        .join("");
+      return `<div class="cfg-block ${b.is_entry ? "entry" : ""}" style="left:${b.x}px;top:${b.y}px;width:${b.width}px;">
+        <div class="cfg-block-head">
+          <span>loc_${escapeHtml(b.address.replace(/^0x/, ""))}:</span>
+          <span>${b.is_entry ? "ENTRY" : `${b.instructions.length} insns`}</span>
+        </div>
+        <div class="cfg-block-body">${insnRows}</div>
+      </div>`;
+    })
+    .join("");
+
+  $$(".cfg-call-link").forEach((el) =>
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      loadCfg(state.selectedSample, el.dataset.jump);
+    })
+  );
+
+  // Render SVG edges with arrowheads (green=true, red=false, blue=unconditional)
+  const svg = $("#cfg-edges");
+  const colorOf = { true: "#34d399", false: "#f87171", unconditional: "#60a5fa" };
+  let defs = `<defs>
+    <marker id="arrow-true" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#34d399"/></marker>
+    <marker id="arrow-false" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f87171"/></marker>
+    <marker id="arrow-unconditional" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#60a5fa"/></marker>
+  </defs>`;
+
+  const paths = [];
+  for (const e of edges) {
+    const src = blockMap.get(e.from);
+    const dst = blockMap.get(e.to);
+    if (!src || !dst) continue;
+
+    const xOffset = e.type === "true" ? 0.35 : e.type === "false" ? 0.65 : 0.5;
+    const x1 = src.x + src.width * xOffset;
+    const y1 = src.y + src.height;
+    const x2 = dst.x + dst.width * 0.5;
+    const y2 = dst.y;
+    const color = colorOf[e.type] || "#60a5fa";
+    const marker = `url(#arrow-${e.type in colorOf ? e.type : "unconditional"})`;
+
+    let d;
+    if (y2 >= y1) {
+      const dy = Math.max(24, (y2 - y1) * 0.5);
+      d = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2 - 2}`;
+    } else {
+      // Loop back-edge curving around the right side
+      const bendX = Math.max(src.x + src.width, dst.x + dst.width) + 38;
+      d = `M ${x1} ${y1} C ${x1} ${y1 + 28}, ${bendX} ${y1 + 28}, ${bendX} ${(y1 + y2) / 2} S ${x2} ${y2 - 28}, ${x2} ${y2 - 2}`;
+    }
+    paths.push(`<path d="${d}" fill="none" stroke="${color}" stroke-width="1.6" marker-end="${marker}" opacity="0.9"/>`);
+  }
+  svg.innerHTML = defs + paths.join("");
+
+  requestAnimationFrame(fitCfgToViewport);
+}
+
+// Pan & Zoom interactions on CFG viewport
+(function initCfgViewport() {
+  const vp = $("#cfg-viewport");
+  let dragging = false;
+  let sx = 0, sy = 0, ox = 0, oy = 0;
+
+  vp.addEventListener("mousedown", (e) => {
+    if (e.target.closest(".cfg-block")) return;
+    dragging = true;
+    sx = e.clientX;
+    sy = e.clientY;
+    ox = state.cfgPanX;
+    oy = state.cfgPanY;
+    vp.classList.add("panning");
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    if (!dragging) return;
+    state.cfgPanX = ox + (e.clientX - sx);
+    state.cfgPanY = oy + (e.clientY - sy);
+    applyCfgTransform();
+  });
+
+  window.addEventListener("mouseup", () => {
+    if (!dragging) return;
+    dragging = false;
+    vp.classList.remove("panning");
+  });
+
+  vp.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.1 : 0.9;
+    const nextZoom = Math.min(2.2, Math.max(0.25, state.cfgZoom * factor));
+    const rect = vp.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    state.cfgPanX = mx - ((mx - state.cfgPanX) * nextZoom) / state.cfgZoom;
+    state.cfgPanY = my - ((my - state.cfgPanY) * nextZoom) / state.cfgZoom;
+    state.cfgZoom = nextZoom;
+    applyCfgTransform();
+  }, { passive: false });
+
+  $("#cfg-zoom-in").addEventListener("click", () => {
+    state.cfgZoom = Math.min(2.2, state.cfgZoom * 1.15);
+    applyCfgTransform();
+  });
+  $("#cfg-zoom-out").addEventListener("click", () => {
+    state.cfgZoom = Math.max(0.25, state.cfgZoom / 1.15);
+    applyCfgTransform();
+  });
+  $("#cfg-fit-btn").addEventListener("click", fitCfgToViewport);
+})();
 
 /* Init */
 (async function init() {

@@ -1,0 +1,429 @@
+"""Control Flow Graph (CFG) and function discovery engine powered by Capstone."""
+
+from __future__ import annotations
+
+import os
+import struct
+from collections import deque
+from typing import Any
+
+try:
+    import capstone  # type: ignore
+except ImportError:
+    capstone = None
+
+try:
+    import pefile  # type: ignore
+except ImportError:
+    pefile = None
+
+from sandanalyze.inspector import ELF_MACHINES, MACHO_CPUS, PE_MACHINES
+
+
+X86_UNCOND_JMPS = {"jmp", "ljmp"}
+X86_CALLS = {"call", "lcall"}
+X86_RETS = {"ret", "retn", "retf", "iret", "iretd", "iretq", "hlt", "ud2"}
+X86_COND_JMPS = {
+    "ja", "jae", "jb", "jbe", "jc", "jcxz", "jecxz", "jrcxz", "je", "jg", "jge",
+    "jl", "jle", "jna", "jnae", "jnb", "jnbe", "jnc", "jne", "jng", "jnge",
+    "jnl", "jnle", "jno", "jnp", "jns", "jnz", "jo", "jp", "jpe", "jpo",
+    "js", "jz", "loop", "loope", "loopne",
+}
+
+ARM_UNCOND_JMPS = {"b", "br"}
+ARM_CALLS = {"bl", "blx", "blr"}
+ARM_RETS = {"ret", "bx"}
+
+
+def _get_capstone(arch: str):
+    if capstone is None:
+        return None
+    a = arch.lower()
+    if a in ("x86", "i386", "32"):
+        return capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
+    if a in ("x86_64", "amd64", "64"):
+        return capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+    if a in ("arm64", "aarch64"):
+        return capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
+    if a == "arm":
+        return capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM)
+    return capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+
+
+def _extract_code_image(path: str) -> tuple[bytes, int, int, str]:
+    """Return (code_bytes, base_va, entry_va, arch_name)."""
+    with open(path, "rb") as f:
+        data = f.read()
+
+    # PE
+    if data[:2] == b"MZ" and len(data) >= 0x40:
+        if pefile is not None:
+            try:
+                pe = pefile.PE(path)
+                arch_name, _ = PE_MACHINES.get(pe.FILE_HEADER.Machine, ("x86_64", 64))
+                image_base = pe.OPTIONAL_HEADER.ImageBase
+                entry_rva = pe.OPTIONAL_HEADER.AddressOfEntryPoint
+                for sec in pe.sections:
+                    va = sec.VirtualAddress
+                    vsize = max(sec.Misc_VirtualSize, sec.SizeOfRawData)
+                    if va <= entry_rva < va + vsize:
+                        return sec.get_data(), image_base + va, image_base + entry_rva, arch_name
+                mapped = pe.get_memory_mapped_image()
+                return mapped, image_base, image_base + entry_rva, arch_name
+            except Exception:
+                pass
+
+        # Pure-Python PE fallback
+        e_lfanew = struct.unpack_from("<I", data, 0x3C)[0]
+        if e_lfanew + 24 <= len(data) and data[e_lfanew : e_lfanew + 4] == b"PE\x00\x00":
+            machine, num_sec, _, _, _, opt_size, _ = struct.unpack_from("<HHIIIHH", data, e_lfanew + 4)
+            arch_name, _ = PE_MACHINES.get(machine, ("x86_64", 64))
+            opt_off = e_lfanew + 24
+            opt_magic = struct.unpack_from("<H", data, opt_off)[0]
+            entry_rva = struct.unpack_from("<I", data, opt_off + 16)[0]
+            image_base = (
+                struct.unpack_from("<Q", data, opt_off + 24)[0]
+                if opt_magic == 0x20B
+                else struct.unpack_from("<I", data, opt_off + 28)[0]
+            )
+            sec_off = opt_off + opt_size
+            for i in range(min(num_sec, 64)):
+                off = sec_off + i * 40
+                if off + 40 > len(data):
+                    break
+                _, vsize, vaddr, raw_size, raw_ptr = struct.unpack_from("<8sIIII", data, off)
+                if vaddr <= entry_rva < vaddr + max(vsize, raw_size):
+                    sec_data = data[raw_ptr : raw_ptr + raw_size]
+                    return sec_data, image_base + vaddr, image_base + entry_rva, arch_name
+
+    # ELF
+    if data[:4] == b"\x7fELF" and len(data) >= 52:
+        bits = 64 if data[4] == 2 else 32
+        endian = "<" if data[5] == 1 else ">"
+        if bits == 64 and len(data) >= 64:
+            _, e_machine, _, e_entry, _, _ = struct.unpack_from(f"{endian}HHIQQQ", data, 16)
+        else:
+            _, e_machine, _, e_entry, _, _ = struct.unpack_from(f"{endian}HHIIII", data, 16)
+        arch_name, _ = ELF_MACHINES.get(e_machine, ("x86_64", "64-bit"))
+        # If e_entry maps directly into file bytes (PIE), base=0
+        if 0 <= e_entry < len(data):
+            return data, 0, e_entry, arch_name
+        # Typical non-PIE ELF base
+        base = e_entry & ~0xFFF
+        off = e_entry - base
+        if off < len(data):
+            return data, base, e_entry, arch_name
+        return data, 0, 0, arch_name
+
+    # Mach-O
+    if data[:4] in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce"):
+        magic = struct.unpack_from("<I", data, 0)[0]
+        endian = "<" if magic in (0xFEEDFACE, 0xFEEDFACF) else ">"
+        cputype = struct.unpack_from(f"{endian}I", data, 4)[0]
+        arch_name, _ = MACHO_CPUS.get(cputype, ("ARM64", 64))
+        start = 0x1000 if len(data) > 0x1000 else 0
+        return data[start:], start, start, arch_name
+
+    return data, 0, 0, "x86"
+
+
+def _parse_imm_target(op_str: str) -> int | None:
+    s = op_str.strip()
+    if s.startswith("#"):
+        s = s[1:].strip()
+    if "," in s:
+        s = s.split(",")[-1].strip()
+        if s.startswith("#"):
+            s = s[1:].strip()
+    if s.startswith("0x") or s.startswith("-0x"):
+        try:
+            return int(s, 16)
+        except ValueError:
+            return None
+    return None
+
+
+def _classify_insn(mnemonic: str, arch: str) -> str:
+    m = mnemonic.lower()
+    is_arm = arch.lower().startswith("arm")
+    if is_arm:
+        if m in ARM_RETS:
+            return "ret"
+        if m in ARM_CALLS:
+            return "call"
+        if m in ARM_UNCOND_JMPS:
+            return "uncond_jmp"
+        if m.startswith("b.") or m in ("cbz", "cbnz", "tbz", "tbnz", "beq", "bne", "blt", "bgt", "ble", "bge", "blo", "bhi", "bls", "bhs"):
+            return "cond_jmp"
+        return "normal"
+
+    if m in X86_RETS:
+        return "ret"
+    if m in X86_CALLS:
+        return "call"
+    if m in X86_UNCOND_JMPS:
+        return "uncond_jmp"
+    if m in X86_COND_JMPS:
+        return "cond_jmp"
+    return "normal"
+
+
+def _discover_functions(
+    md: Any,
+    code: bytes,
+    base_va: int,
+    entry_va: int,
+    arch: str,
+    max_functions: int = 80,
+) -> list[dict[str, Any]]:
+    end_va = base_va + len(code)
+    found: dict[int, str] = {}
+    if base_va <= entry_va < end_va:
+        found[entry_va] = "entry_point"
+
+    # Scan up to first 64KB of code section for direct call targets
+    scan_bytes = code[:65536]
+    for insn in md.disasm(scan_bytes, base_va):
+        kind = _classify_insn(insn.mnemonic, arch)
+        if kind == "call":
+            tgt = _parse_imm_target(insn.op_str)
+            if tgt is not None and base_va <= tgt < end_va and tgt not in found:
+                found[tgt] = f"sub_{tgt:x}"
+                if len(found) >= max_functions:
+                    break
+
+    ordered = sorted(found.items(), key=lambda kv: (0 if kv[0] == entry_va else 1, kv[0]))
+    return [{"address": f"0x{addr:x}", "addr_int": addr, "name": name} for addr, name in ordered]
+
+
+def _build_function_cfg(
+    md: Any,
+    code: bytes,
+    base_va: int,
+    start_va: int,
+    arch: str,
+    max_blocks: int = 70,
+    max_insns_per_block: int = 45,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    end_va = base_va + len(code)
+    if not (base_va <= start_va < end_va):
+        return [], []
+
+    # Step 1: Recursive descent disassembly to collect instructions and branch targets
+    insns_by_addr: dict[int, dict[str, Any]] = {}
+    leaders: set[int] = {start_va}
+    worklist: deque[int] = deque([start_va])
+    visited_starts: set[int] = set()
+    total_insns = 0
+    max_total_insns = 700
+
+    while worklist and len(visited_starts) < max_blocks * 2 and total_insns < max_total_insns:
+        cur = worklist.popleft()
+        if cur in visited_starts or not (base_va <= cur < end_va):
+            continue
+        visited_starts.add(cur)
+
+        offset = cur - base_va
+        chunk = code[offset : min(len(code), offset + 512)]
+        step_count = 0
+        for insn in md.disasm(chunk, cur):
+            if step_count >= max_insns_per_block or total_insns >= max_total_insns:
+                break
+            if insn.address in insns_by_addr:
+                break
+
+            kind = _classify_insn(insn.mnemonic, arch)
+            target = _parse_imm_target(insn.op_str) if kind in ("cond_jmp", "uncond_jmp", "call") else None
+            next_addr = insn.address + insn.size
+
+            insns_by_addr[insn.address] = {
+                "address": insn.address,
+                "addr_hex": f"0x{insn.address:x}",
+                "size": insn.size,
+                "next_addr": next_addr,
+                "bytes": insn.bytes.hex(" "),
+                "mnemonic": insn.mnemonic,
+                "op_str": insn.op_str,
+                "kind": kind,
+                "target": target,
+            }
+            step_count += 1
+            total_insns += 1
+
+            if kind == "ret":
+                break
+            if kind == "uncond_jmp":
+                if target is not None and base_va <= target < end_va:
+                    leaders.add(target)
+                    worklist.append(target)
+                break
+            if kind == "cond_jmp":
+                if target is not None and base_va <= target < end_va:
+                    leaders.add(target)
+                    worklist.append(target)
+                if base_va <= next_addr < end_va:
+                    leaders.add(next_addr)
+                    worklist.append(next_addr)
+                break
+
+    if not insns_by_addr:
+        return [], []
+
+    # Step 2: Group instructions into basic blocks
+    valid_leaders = sorted(a for a in leaders if a in insns_by_addr)
+    if start_va in insns_by_addr and start_va not in valid_leaders:
+        valid_leaders.insert(0, start_va)
+
+    blocks_map: dict[int, dict[str, Any]] = {}
+    edges: list[dict[str, Any]] = []
+    seen_edges: set[tuple[int, int, str]] = set()
+
+    for leader in valid_leaders[:max_blocks]:
+        block_insns: list[dict[str, Any]] = []
+        cur = leader
+        while cur in insns_by_addr and len(block_insns) < max_insns_per_block:
+            if cur != leader and cur in leaders:
+                break
+            ins = insns_by_addr[cur]
+            block_insns.append(ins)
+            if ins["kind"] in ("ret", "uncond_jmp", "cond_jmp"):
+                break
+            cur = ins["next_addr"]
+
+        if not block_insns:
+            continue
+
+        blocks_map[leader] = {
+            "id": f"blk_{leader:x}",
+            "address": f"0x{leader:x}",
+            "addr_int": leader,
+            "is_entry": leader == start_va,
+            "instructions": [
+                {
+                    "address": i["addr_hex"],
+                    "mnemonic": i["mnemonic"],
+                    "op_str": i["op_str"],
+                    "kind": i["kind"],
+                    "target": f"0x{i['target']:x}" if i["target"] is not None else None,
+                }
+                for i in block_insns
+            ],
+        }
+
+    # Step 3: Build edges between existing basic blocks
+    for leader, blk in blocks_map.items():
+        last_addr = int(blk["instructions"][-1]["address"], 16)
+        last = insns_by_addr[last_addr]
+        kind = last["kind"]
+        target = last["target"]
+        nxt = last["next_addr"]
+
+        def _add_edge(dst: int, etype: str) -> None:
+            if dst in blocks_map and (leader, dst, etype) not in seen_edges:
+                seen_edges.add((leader, dst, etype))
+                edges.append(
+                    {
+                        "from": f"blk_{leader:x}",
+                        "to": f"blk_{dst:x}",
+                        "type": etype,  # true | false | unconditional
+                    }
+                )
+
+        if kind == "cond_jmp":
+            if target is not None:
+                _add_edge(target, "true")
+            _add_edge(nxt, "false")
+        elif kind == "uncond_jmp":
+            if target is not None:
+                _add_edge(target, "unconditional")
+        elif kind != "ret":
+            _add_edge(nxt, "unconditional")
+
+    # Step 4: Hierarchical top-to-bottom layout (BFS layering)
+    adj: dict[str, list[str]] = {b["id"]: [] for b in blocks_map.values()}
+    for e in edges:
+        adj[e["from"]].append(e["to"])
+
+    entry_id = f"blk_{start_va:x}"
+    layer_of: dict[str, int] = {}
+    q: deque[str] = deque()
+    if entry_id in adj:
+        layer_of[entry_id] = 0
+        q.append(entry_id)
+
+    while q:
+        u = q.popleft()
+        for v in adj.get(u, []):
+            if v not in layer_of:
+                layer_of[v] = layer_of[u] + 1
+                q.append(v)
+
+    max_layer = max(layer_of.values(), default=0)
+    for b in blocks_map.values():
+        if b["id"] not in layer_of:
+            max_layer += 1
+            layer_of[b["id"]] = max_layer
+
+    layers: dict[int, list[dict[str, Any]]] = {}
+    for b in blocks_map.values():
+        layers.setdefault(layer_of[b["id"]], []).append(b)
+
+    node_w = 290
+    h_gap = 44
+    v_gap = 56
+    y_cursor = 28
+
+    positioned_blocks: list[dict[str, Any]] = []
+    for lyr in sorted(layers.keys()):
+        row = sorted(layers[lyr], key=lambda x: x["addr_int"])
+        row_width = len(row) * node_w + max(0, len(row) - 1) * h_gap
+        start_x = max(28, int((1100 - row_width) / 2))
+        max_h = 0
+        for idx, b in enumerate(row):
+            h = 30 + len(b["instructions"]) * 18 + 10
+            max_h = max(max_h, h)
+            b["x"] = start_x + idx * (node_w + h_gap)
+            b["y"] = y_cursor
+            b["width"] = node_w
+            b["height"] = h
+            positioned_blocks.append(b)
+        y_cursor += max_h + v_gap
+
+    return positioned_blocks, edges
+
+
+def analyze_cfg(path: str, target_addr: int | None = None) -> dict[str, Any]:
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"File not found: {path}")
+    if capstone is None:
+        return {
+            "filename": os.path.basename(path),
+            "error": "Capstone is not installed.",
+            "functions": [],
+            "blocks": [],
+            "edges": [],
+        }
+
+    code, base_va, entry_va, arch = _extract_code_image(path)
+    md = _get_capstone(arch)
+    if md is None:
+        return {"filename": os.path.basename(path), "error": "Unsupported architecture", "functions": [], "blocks": [], "edges": []}
+
+    functions = _discover_functions(md, code, base_va, entry_va, arch)
+    start_va = target_addr if target_addr is not None else (functions[0]["addr_int"] if functions else entry_va)
+    blocks, edges = _build_function_cfg(md, code, base_va, start_va, arch)
+
+    active_fn = next((f for f in functions if f["addr_int"] == start_va), {"address": f"0x{start_va:x}", "name": f"sub_{start_va:x}"})
+
+    return {
+        "filename": os.path.basename(path),
+        "arch": arch,
+        "base_address": f"0x{base_va:x}",
+        "entry_point": f"0x{entry_va:x}",
+        "active_function": {"address": active_fn["address"], "name": active_fn["name"]},
+        "functions": [{"address": f["address"], "name": f["name"]} for f in functions],
+        "block_count": len(blocks),
+        "edge_count": len(edges),
+        "blocks": blocks,
+        "edges": edges,
+    }
