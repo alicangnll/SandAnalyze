@@ -940,7 +940,7 @@ def decompile_apk_project(path: str, selected_file: str | None = None) -> dict[s
             dex = DexFile(dex_bytes)
         except Exception:
             continue
-        for c in _parse_full_classes(dex, max_classes=4000):
+        for c in _parse_full_classes(dex, max_classes=10000):
             if c["file_path"] not in cls_by_path:
                 cls_by_path[c["file_path"]] = (dex, c)
                 total_methods += len(c["methods"])

@@ -491,7 +491,7 @@ class DexFile:
                                     "insns_size": insns_size,
                                 }
                             )
-            if len(defined) >= 25000:
+            if len(defined) >= 50000:
                 break
         return defined
 
@@ -812,12 +812,16 @@ def analyze_dex_cfg(
 
         app_pkg = _get_apk_manifest_package(path)
         app_pkg_prefix = f"{app_pkg}." if app_pkg else ""
+        pkg_parts = app_pkg.split(".") if app_pkg else []
+        vendor_prefix = f"{pkg_parts[0]}.{pkg_parts[1]}." if len(pkg_parts) >= 2 and pkg_parts[0] not in ("com", "org", "net", "io") or (len(pkg_parts) >= 2 and pkg_parts[1] not in ("google", "android", "facebook", "microsoft")) else ""
 
         all_pairs = [(dex, m) for _, _, dex in dex_list for m in dex.defined_methods]
         all_pairs.sort(
             key=lambda dm: (
                 0 if (app_pkg_prefix and dm[1]["full_name"].startswith(app_pkg_prefix)) else (
-                    2 if dm[1]["full_name"].startswith(("android.", "androidx.", "kotlin.", "kotlinx.", "java.", "com.google.")) else 1
+                    0 if (vendor_prefix and dm[1]["full_name"].startswith(vendor_prefix)) else (
+                        2 if dm[1]["full_name"].startswith(("android.", "androidx.", "kotlin.", "kotlinx.", "java.", "com.google.")) else 1
+                    )
                 ),
                 dm[1]["full_name"],
             )
@@ -830,7 +834,7 @@ def analyze_dex_cfg(
                 "full_name": m["full_name"],
                 "dex": m.get("dex_name", "classes.dex"),
             }
-            for _, m in all_pairs[:25000]
+            for _, m in all_pairs[:50000]
         ]
     if not all_pairs:
         return {"arch": "Dalvik/Smali", "functions": [], "blocks": [], "edges": [], "block_count": 0, "edge_count": 0}

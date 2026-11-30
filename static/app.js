@@ -3395,23 +3395,33 @@ async function loadApkJavaProject(filename, file = null) {
   }
 }
 
+let apkJavaVisibleLimit = 400;
+
 function renderApkJavaFiles() {
   const files = state.apkJavaData?.files || [];
   const active = state.apkJavaData?.active_file;
-  const q = ($("#apk-java-filter").value || "").toLowerCase();
+  const q = ($("#apk-java-filter").value || "").trim().toLowerCase();
   const list = q ? files.filter((f) => f.path.toLowerCase().includes(q)) : files;
+  const visible = list.slice(0, apkJavaVisibleLimit);
   const box = $("#apk-java-files");
-  box.innerHTML = list.length
-    ? list
+  box.innerHTML = visible.length
+    ? visible
         .map(
           (f) =>
             `<div class="apk-java-file-row ${f.path === active ? "active" : ""}" data-path="${escapeHtml(f.path)}" title="${escapeHtml(f.path)}">${escapeHtml(f.path.replace(/^sources\//, ""))}</div>`
         )
-        .join("")
+        .join("") +
+      (list.length > apkJavaVisibleLimit
+        ? `<button type="button" class="btn-xs" id="apk-java-load-more" style="flex:0 0 auto;width:100%;margin:6px 0;">Load +400 more (${visible.length} / ${list.length})</button>`
+        : "")
     : `<div class="empty-line">${escapeHtml(t("dyn.no_matching_files", "No matching files."))}</div>`;
   $$(".apk-java-file-row").forEach((el) =>
     el.addEventListener("click", () => loadApkJavaProject(state.selectedSample, el.dataset.path))
   );
+  $("#apk-java-load-more")?.addEventListener("click", () => {
+    apkJavaVisibleLimit += 400;
+    renderApkJavaFiles();
+  });
 }
 
 $("#apk-java-filter").addEventListener("input", renderApkJavaFiles);

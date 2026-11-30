@@ -1839,6 +1839,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   border-right: 1px solid var(--border);
   background: var(--surface);
   overflow-y: auto;
+  min-height: 0;
   padding: 4px;
   display: flex;
   flex-direction: column;
@@ -1846,9 +1847,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
 }
 
 .apk-java-file-row {
-  padding: 4px 6px;
+  flex: 0 0 auto;
+  padding: 5px 7px;
   font-family: var(--mono);
   font-size: 11px;
+  line-height: 1.35;
   color: var(--muted);
   border-radius: 2px;
   cursor: pointer;
