@@ -976,6 +976,7 @@ def decompile_function(
     body_lines: list[str] = []
     asm_lines: list[dict[str, str]] = []
     emitted_labels: list[dict[str, Any]] = []
+    call_targets: dict[str, dict[str, str]] = {}
     block_exit_state: dict[str, dict[str, Any]] = {}
 
     for blk in blocks:
@@ -1318,6 +1319,10 @@ def decompile_function(
                 raw_target = (ins.get("target") or "").lower()
                 if raw_target and raw_target in fn_map:
                     callee = fn_map[raw_target]
+                    call_targets[callee] = {"address": raw_target, "name": callee}
+                    bare_c = callee.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+                    if bare_c and bare_c not in call_targets:
+                        call_targets[bare_c] = {"address": raw_target, "name": callee}
                 elif raw_target.startswith("0x") and int(raw_target, 16) in iat_map:
                     callee = iat_map[int(raw_target, 16)]
                 elif ops:
@@ -1706,6 +1711,7 @@ def decompile_function(
         "active_function": active_fn,
         "functions": cfg.get("functions", []),
         "labels": emitted_labels,
+        "call_targets": call_targets,
         "block_count": len(blocks),
         "instruction_count": len(asm_lines),
         "pseudo_code": pseudo_c,

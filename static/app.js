@@ -1691,7 +1691,7 @@ function renderEntropy(r) {
           const tag = s.entropy >= 7.0 ? "Packed" : s.entropy >= 6.2 ? "Compressed" : "Normal";
           return `
             <div class="entropy-bar-row">
-              <span>${escapeHtml(s.name)}</span>
+              <span title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</span>
               <div class="entropy-bar-track"><div class="entropy-bar-fill ${cls}" style="width:${pct}%"></div></div>
               <span>${s.entropy.toFixed(4)}</span>
               <span class="muted">${tag}</span>
@@ -3370,6 +3370,23 @@ async function loadApkJavaProject(filename, file = null) {
     $("#apk-java-zip-btn").href = `/api/apk/java/${encodeURIComponent(filename)}/download`;
     $("#apk-java-active-file").textContent = data.active_file || "—";
     $("#apk-java-source").innerHTML = highlightPseudoC(data.source || "");
+    // Make class/constructor calls clickable inside APK Java source viewer
+    const javaFilesByShort = new Map();
+    for (const jf of data.files || []) {
+      const mShort = jf.path.match(/\/([^/]+)\.java$/);
+      if (mShort && !javaFilesByShort.has(mShort[1])) javaFilesByShort.set(mShort[1], jf.path);
+    }
+    $$("#apk-java-source .c-fn").forEach((el) => {
+      const nm = el.textContent.trim();
+      const tgtFile = javaFilesByShort.get(nm);
+      if (tgtFile && tgtFile !== data.active_file) {
+        el.style.cursor = "pointer";
+        el.style.textDecoration = "underline";
+        el.style.textDecorationStyle = "dotted";
+        el.title = `Open ${tgtFile}`;
+        el.addEventListener("click", () => loadApkJavaProject(filename, tgtFile));
+      }
+    });
     renderApkJavaFiles();
   } catch (err) {
     showToast(`APK Java decompiler error: ${err.message}`);
@@ -3410,8 +3427,18 @@ $("#apk-java-copy-btn").addEventListener("click", async () => {
 });
 
 /* IDA-Style Pseudo-Code Decompiler */
-async function loadDecompiler(filename, addr = null, all = false) {
+const decHistory = [];
+
+async function loadDecompiler(filename, addr = null, all = false, isBack = false) {
   if (!filename) return;
+  const prevAddr = state.decData?.active_function?.address;
+  const prevSample = state.decLoadedFor;
+  if (!isBack && prevSample === filename && prevAddr && prevAddr !== "all" && addr && addr !== prevAddr) {
+    decHistory.push(prevAddr);
+    if (decHistory.length > 50) decHistory.shift();
+  } else if (prevSample !== filename) {
+    decHistory.length = 0;
+  }
   setLoading("#win-decompiler .win-body", true, t("loading.decompile", "Decompiling to Pseudo-Code..."));
   try {
     const qs = all ? "?all=1" : addr ? `?addr=${encodeURIComponent(addr)}` : "";
@@ -3420,6 +3447,8 @@ async function loadDecompiler(filename, addr = null, all = false) {
     state.decLoadedFor = filename;
     $("#dec-empty").classList.add("hidden");
     $("#dec-workspace").classList.remove("hidden");
+    const backBtn = $("#dec-back-btn");
+    if (backBtn) backBtn.classList.toggle("hidden", decHistory.length === 0);
     renderDecFunctions();
     renderDecompiler(data);
   } catch (err) {
@@ -3540,21 +3569,42 @@ function renderDecompiler(data) {
   });
 
   // Clickable sub_* / super() / Dalvik & native function calls inside Pseudo-C (IDA-style jump)
-  const fnByName = new Map((data.functions || []).map((f) => [f.name, f.address]));
+  const fnByName = new Map();
+  const fnByBare = new Map();
+  for (const f of data.functions || []) {
+    if (f.name) fnByName.set(f.name, { address: f.address, name: f.full_name || f.name });
+    if (f.full_name) fnByName.set(f.full_name, { address: f.address, name: f.full_name });
+    if (f.short_name) fnByName.set(f.short_name, { address: f.address, name: f.full_name || f.short_name });
+    const bare = (f.name || "").split(".").pop().split("::").pop();
+    if (bare && !fnByBare.has(bare)) fnByBare.set(bare, { address: f.address, name: f.full_name || f.name });
+  }
   const callTargets = data.call_targets || {};
+  const activeAddrNorm = (fn.address || "").toLowerCase();
   $$("#dec-code-output .c-fn").forEach((el) => {
     const nm = el.textContent.trim();
-    const ct = callTargets[nm];
-    const targetAddr =
-      ct?.address ||
+    // Skip clicking the function's own signature header line
+    const lineText = el.closest(".code-line")?.textContent || "";
+    if (/\{\s*$/.test(lineText) && !/\b(?:if|while|for|switch)\b/.test(lineText)) return;
+
+    // Check qualified call (`Class.method` from preceding text node like `a.` + `w`)
+    const prevNode = el.previousSibling;
+    const prevTxt = prevNode && prevNode.nodeType === 3 ? prevNode.textContent : "";
+    const mQual = prevTxt.match(/([A-Za-z_][A-Za-z0-9_]*)\.\s*$/);
+    const qualName = mQual ? `${mQual[1]}.${nm}` : null;
+
+    const ct =
+      (qualName && (callTargets[qualName] || fnByName.get(qualName))) ||
+      callTargets[nm] ||
       fnByName.get(nm) ||
-      (/^sub_[0-9a-f]+$/i.test(nm) ? `0x${nm.slice(4)}` : null);
-    if (targetAddr) {
+      fnByBare.get(nm) ||
+      (/^sub_[0-9a-f]+$/i.test(nm) ? { address: `0x${nm.slice(4)}`, name: nm } : null);
+
+    if (ct?.address && ct.address.toLowerCase() !== activeAddrNorm) {
       el.style.cursor = "pointer";
       el.style.textDecoration = "underline";
       el.style.textDecorationStyle = "dotted";
-      el.title = `Jump to ${ct?.name || nm} (${targetAddr})`;
-      el.addEventListener("click", () => loadDecompiler(state.selectedSample, targetAddr, false));
+      el.title = `Jump to ${ct.name || nm} (${ct.address})`;
+      el.addEventListener("click", () => loadDecompiler(state.selectedSample, ct.address, false));
     }
   });
 
@@ -3568,6 +3618,12 @@ function renderDecompiler(data) {
 }
 
 $("#dec-fn-search").addEventListener("input", renderDecFunctions);
+
+$("#dec-back-btn")?.addEventListener("click", () => {
+  if (!state.selectedSample || !decHistory.length) return;
+  const prevAddr = decHistory.pop();
+  loadDecompiler(state.selectedSample, prevAddr, false, true);
+});
 
 $("#dec-all-btn")?.addEventListener("click", () => {
   if (state.selectedSample) loadDecompiler(state.selectedSample, null, true);
