@@ -40,10 +40,13 @@ except ImportError:
 
 
 ELF_MACHINES = {
+    0x02: ("SPARC", "32-bit"),
     0x03: ("x86", "32-bit"),
     0x08: ("MIPS", "32-bit"),
     0x14: ("PowerPC", "32-bit"),
+    0x15: ("PowerPC64", "64-bit"),
     0x28: ("ARM", "32-bit"),
+    0x2B: ("SPARC", "64-bit"),
     0x3E: ("x86_64", "64-bit"),
     0xB7: ("ARM64", "64-bit"),
     0xF3: ("RISC-V", "64-bit"),
@@ -292,11 +295,13 @@ def disassemble_bytes(
     arch: str = "x86_64",
     base_addr: int = 0x10000,
     max_instructions: int = 60,
+    endian: str = "little",
 ) -> list[dict[str, str]]:
     if capstone is None or not code:
         return []
 
     arch_key = arch.lower()
+    end_flag = capstone.CS_MODE_BIG_ENDIAN if endian == "big" else capstone.CS_MODE_LITTLE_ENDIAN
     if arch_key in ("x86_16", "16", "dos16"):
         cs_arch, cs_mode = capstone.CS_ARCH_X86, capstone.CS_MODE_16
     elif arch_key in ("x86", "i386", "32"):
@@ -304,17 +309,23 @@ def disassemble_bytes(
     elif arch_key in ("x86_64", "amd64", "64"):
         cs_arch, cs_mode = capstone.CS_ARCH_X86, capstone.CS_MODE_64
     elif arch_key in ("arm64", "aarch64"):
-        cs_arch, cs_mode = capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM
+        cs_arch, cs_mode = capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM | end_flag
     elif arch_key == "arm":
-        cs_arch, cs_mode = capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM
+        cs_arch, cs_mode = capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM | end_flag
     elif arch_key in ("mips", "mips32", "mipsel"):
-        cs_arch, cs_mode = capstone.CS_ARCH_MIPS, capstone.CS_MODE_MIPS32 | capstone.CS_MODE_LITTLE_ENDIAN
+        cs_arch, cs_mode = capstone.CS_ARCH_MIPS, capstone.CS_MODE_MIPS32 | end_flag
     elif arch_key in ("mips64",):
-        cs_arch, cs_mode = capstone.CS_ARCH_MIPS, capstone.CS_MODE_MIPS64 | capstone.CS_MODE_LITTLE_ENDIAN
+        cs_arch, cs_mode = capstone.CS_ARCH_MIPS, capstone.CS_MODE_MIPS64 | end_flag
     elif arch_key in ("powerpc", "ppc", "ppc32"):
         cs_arch, cs_mode = capstone.CS_ARCH_PPC, capstone.CS_MODE_32 | capstone.CS_MODE_BIG_ENDIAN
+    elif arch_key in ("powerpc64", "ppc64"):
+        cs_arch, cs_mode = capstone.CS_ARCH_PPC, capstone.CS_MODE_64 | end_flag
     elif arch_key in ("risc-v", "riscv", "riscv64", "rv64") and hasattr(capstone, "CS_ARCH_RISCV"):
         cs_arch, cs_mode = capstone.CS_ARCH_RISCV, capstone.CS_MODE_RISCV64 | getattr(capstone, "CS_MODE_RISCVC", 0)
+    elif arch_key in ("riscv32", "rv32") and hasattr(capstone, "CS_ARCH_RISCV"):
+        cs_arch, cs_mode = capstone.CS_ARCH_RISCV, capstone.CS_MODE_RISCV32 | getattr(capstone, "CS_MODE_RISCVC", 0)
+    elif arch_key in ("sparc", "sparc64") and hasattr(capstone, "CS_ARCH_SPARC"):
+        cs_arch, cs_mode = capstone.CS_ARCH_SPARC, capstone.CS_MODE_BIG_ENDIAN
     else:
         cs_arch, cs_mode = capstone.CS_ARCH_X86, capstone.CS_MODE_64
 
@@ -1277,6 +1288,7 @@ def _parse_elf(data: bytes) -> dict[str, Any]:
         data[offset : offset + 1024],
         arch=arch_name,
         base_addr=e_entry or offset,
+        endian="little" if endian == "<" else "big",
     )
     return info
 

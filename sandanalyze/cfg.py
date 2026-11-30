@@ -504,7 +504,17 @@ def analyze_cfg(path: str, target_addr: int | None = None) -> dict[str, Any]:
         }
 
     code, base_va, entry_va, arch = _extract_code_image(path)
-    md = _get_capstone(arch)
+    endian = "little"
+    try:
+        with open(path, "rb") as _ef:
+            hdr = _ef.read(8)
+        if hdr[:4] == b"\x7fELF" and len(hdr) >= 6 and hdr[5] == 2:
+            endian = "big"
+        elif hdr[:4] in (b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce"):
+            endian = "big"
+    except Exception:
+        pass
+    md = _get_capstone(arch, endian=endian)
     if md is None:
         return {"filename": os.path.basename(path), "error": "Unsupported architecture", "functions": [], "blocks": [], "edges": []}
 

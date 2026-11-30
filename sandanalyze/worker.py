@@ -711,13 +711,23 @@ def _run_qiling(config: dict[str, Any]) -> int:
             _apply_debugger(ql, debugger)
             ql.run(timeout=timeout) if timeout > 0 else ql.run()
 
-        # 5. Linux / FreeBSD
-        elif mode in ("linux_x86_64", "linux_x86", "linux_arm", "freebsd_x86_64"):
+        # 5. Linux (x86/x64/ARM/ARM64/MIPS/PowerPC/RISC-V) / FreeBSD
+        elif mode in (
+            "linux_x86_64", "linux_x86", "linux_arm", "linux_arm64",
+            "linux_mips", "linux_mipsel", "linux_powerpc",
+            "linux_riscv64", "linux_riscv32", "freebsd_x86_64",
+        ):
             src = config["file_path"]
             default_rootfs = {
                 "linux_x86_64": "x8664_linux",
                 "linux_x86": "x86_linux",
                 "linux_arm": "arm_linux",
+                "linux_arm64": "arm64_linux",
+                "linux_mips": "mips32_linux",
+                "linux_mipsel": "mips32el_linux",
+                "linux_powerpc": "powerpc_linux",
+                "linux_riscv64": "riscv64_linux",
+                "linux_riscv32": "riscv32_linux",
                 "freebsd_x86_64": "x8664_freebsd",
             }[mode]
             rootfs = config.get("rootfs") or os.path.join(rootfs_base, default_rootfs)
@@ -771,10 +781,24 @@ def _run_qiling(config: dict[str, Any]) -> int:
                 "x86_64": QL_ARCH.X8664,
                 "arm": QL_ARCH.ARM,
                 "arm64": QL_ARCH.ARM64,
+                "mips": QL_ARCH.MIPS,
+                "powerpc": getattr(QL_ARCH, "PPC", QL_ARCH.X86),
+                "riscv32": getattr(QL_ARCH, "RISCV", QL_ARCH.X86),
+                "riscv64": getattr(QL_ARCH, "RISCV64", QL_ARCH.X86),
+            }
+            rootfs_arch_map = {
+                "x86": f"x86_{target_os}",
+                "x86_64": f"x8664_{target_os}",
+                "arm": "arm_linux",
+                "arm64": "arm64_linux",
+                "mips": "mips32el_linux",
+                "powerpc": "powerpc_linux",
+                "riscv32": "riscv32_linux",
+                "riscv64": "riscv64_linux",
             }
             ql_os = os_map.get(target_os, QL_OS.LINUX)
             ql_arch = arch_map.get(arch_choice, QL_ARCH.X86)
-            default_rtfs = f"{'x8664' if arch_choice == 'x86_64' else arch_choice}_{target_os}"
+            default_rtfs = rootfs_arch_map.get(arch_choice, f"x86_{target_os}")
             rootfs = config.get("rootfs") or os.path.join(rootfs_base, default_rtfs)
 
             print(f"[*] Running {len(shellcode)} bytes of shellcode ({target_os}/{arch_choice})", flush=True)

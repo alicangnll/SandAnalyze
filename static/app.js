@@ -605,7 +605,15 @@ function updateSelectedTargetUI() {
     else if (hint === "ios") qilingMode = "ios_arm64";
     else if (hint === "macos") qilingMode = "macos_x86_64";
     else if (hint === "freebsd") qilingMode = "freebsd_x86_64";
-    else if (hint === "linux") qilingMode = arch === "arm" ? "linux_arm" : arch === "x86" ? "linux_x86" : "linux_x86_64";
+    else if (hint === "linux") {
+      if (arch === "arm64") qilingMode = "linux_arm64";
+      else if (arch === "arm") qilingMode = "linux_arm";
+      else if (arch === "mips") qilingMode = r.endian === "big" ? "linux_mips" : "linux_mipsel";
+      else if (arch === "powerpc") qilingMode = "linux_powerpc";
+      else if (arch === "risc-v") qilingMode = r.bits === 32 ? "linux_riscv32" : "linux_riscv64";
+      else if (arch === "x86") qilingMode = "linux_x86";
+      else qilingMode = "linux_x86_64";
+    }
 
     const sbMode = hint === "windows" ? "reverseeasy_pe" : qilingMode;
 
