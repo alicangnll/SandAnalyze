@@ -239,13 +239,13 @@ def list_provider_models(provider_id: str) -> dict[str, Any]:
     try:
         if proto == "anthropic":
             headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
-            resp = requests.get(f"{base_url}/models", headers=headers, timeout=15)
+            resp = requests.get(f"{base_url}/models", headers=headers, timeout=6)
             resp.raise_for_status()
             for item in resp.json().get("data", []):
                 if isinstance(item, dict) and item.get("id"):
                     models.append(str(item["id"]))
         elif proto == "gemini":
-            resp = requests.get(f"{base_url}/models", params={"key": api_key}, timeout=15)
+            resp = requests.get(f"{base_url}/models", params={"key": api_key}, timeout=6)
             resp.raise_for_status()
             for item in resp.json().get("models", []):
                 if not isinstance(item, dict):
@@ -261,15 +261,18 @@ def list_provider_models(provider_id: str) -> dict[str, Any]:
         else:
             # OpenAI-compatible (/models) with Ollama /api/tags fallback
             headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-            resp = requests.get(f"{base_url}/models", headers=headers, timeout=15)
+            resp = requests.get(f"{base_url}/models", headers=headers, timeout=6)
             if resp.status_code == 200:
                 payload = resp.json()
-                for item in payload.get("data", []) if isinstance(payload, dict) else []:
-                    if isinstance(item, dict) and item.get("id"):
-                        models.append(str(item["id"]))
+                items = payload.get("data", []) if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
+                for item in items:
+                    if isinstance(item, dict) and (item.get("id") or item.get("name")):
+                        models.append(str(item.get("id") or item.get("name")))
+                    elif isinstance(item, str):
+                        models.append(item)
             elif pid == "ollama":
                 ollama_root = base_url[:-3] if base_url.endswith("/v1") else base_url
-                r2 = requests.get(f"{ollama_root}/api/tags", timeout=10)
+                r2 = requests.get(f"{ollama_root}/api/tags", timeout=5)
                 r2.raise_for_status()
                 for item in r2.json().get("models", []):
                     if isinstance(item, dict) and item.get("name"):

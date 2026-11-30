@@ -60,7 +60,14 @@ python3 app.py
 ```
 Open **http://127.0.0.1:5050** in your browser. Use `--host` and `--port` (or `HOST` / `PORT` env vars) to customize the bind address.
 
-### 5. External MCP Clients (Optional)
+### 5. Docker / Docker Compose
+```bash
+cp .env.example .env   # optional, for AI Assistant providers
+docker compose up --build -d
+```
+Then open **http://127.0.0.1:5050**. Local `uploads/`, `reports/`, `sessions/`, `examples/rootfs/`, and `.env` are mounted as volumes. To reach a local Ollama instance on your host from inside Docker, set `OLLAMA_BASE_URL=http://host.docker.internal:11434/v1` in `.env`.
+
+### 6. External MCP Clients (Optional)
 Connect external MCP clients (Claude Desktop, Cursor, etc.) either via HTTP `POST http://127.0.0.1:5050/mcp` or stdio:
 ```bash
 python3 -m sandanalyze.mcp_server

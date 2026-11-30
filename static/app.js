@@ -1438,6 +1438,8 @@ function saveAiSettings() {
   }
 }
 
+let aiModelsAbort = null;
+
 async function fetchProviderModels() {
   const pid = $("#ai-provider").value;
   const p = aiProviders.find((x) => x.id === pid);
@@ -1445,11 +1447,19 @@ async function fetchProviderModels() {
   const modelSel = $("#ai-model");
   if (!pid) return;
 
+  if (aiModelsAbort) aiModelsAbort.abort();
+  const ctrl = new AbortController();
+  aiModelsAbort = ctrl;
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+
   modelSel.innerHTML = `<option value="">Loading models...</option>`;
   statusEl.textContent = p ? `${p.label}: fetching models...` : "Fetching models...";
 
   try {
-    const res = await api(`/api/ai/models/${encodeURIComponent(pid)}`);
+    const res = await api(`/api/ai/models/${encodeURIComponent(pid)}`, { signal: ctrl.signal });
+    clearTimeout(timer);
+    if (aiModelsAbort !== ctrl) return;
+
     const models = res.models || [];
     if (!models.length) {
       modelSel.innerHTML = `<option value="">No models available</option>`;
@@ -1473,8 +1483,13 @@ async function fetchProviderModels() {
       ? `${p?.label || pid}: ${res.error} (fallback)`
       : `${p?.label || pid}: ${models.length} models loaded`;
   } catch (err) {
-    modelSel.innerHTML = `<option value="">Failed to load</option>`;
-    statusEl.textContent = `${p?.label || pid}: ${err.message}`;
+    clearTimeout(timer);
+    if (err.name === "AbortError" && aiModelsAbort !== ctrl) return;
+    modelSel.innerHTML = `<option value="">${p?.default_model ? escapeHtml(p.default_model) : "Failed to load"}</option>`;
+    statusEl.textContent =
+      err.name === "AbortError"
+        ? `${p?.label || pid}: model fetch timed out (check API URL / .env)`
+        : `${p?.label || pid}: ${err.message}`;
   }
 }
 
@@ -1625,6 +1640,5 @@ $$(".ai-prompt-btn").forEach((btn) =>
 /* Init */
 (async function init() {
   initWindowManager();
-  loadAiSettings();
   await Promise.all([loadEnvironment(), loadSamples(), loadJobList(), loadQdbSessions(), loadMcpTools()]);
 })();

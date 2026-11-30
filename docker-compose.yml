@@ -1,0 +1,24 @@
+services:
+  sandanalyze:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: sandanalyze
+    ports:
+      - "127.0.0.1:5050:5050"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - HOST=0.0.0.0
+      - PORT=5050
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./uploads:/app/uploads
+      - ./reports:/app/reports
+      - ./sessions:/app/sessions
+      - ./examples/rootfs:/app/examples/rootfs
+      # Uncomment below if you have a .env file and want live hot-reload without restarting the container:
+      # - ./.env:/app/.env:ro
+    restart: unless-stopped
