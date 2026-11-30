@@ -461,14 +461,111 @@ def _run_qiling(config: dict[str, Any]) -> int:
             _apply_debugger(ql, debugger)
             ql.run(timeout=timeout or 5000)
 
-        # 3. Android (ARM / ARM64)
+        # 3. Android (ARM / ARM64) — supports both native ELF binaries AND .apk archives
         elif mode in ("android_arm64", "android_arm"):
+            import re
+            import zipfile
             from qiling.os.posix import syscall
 
             src = config["file_path"]
             is_64 = mode == "android_arm64"
             rootfs = config.get("rootfs") or os.path.join(rootfs_base, "arm64_android6")
-            target_bin = _ensure_bin_copy(src, rootfs)
+
+            with open(src, "rb") as _f:
+                magic4 = _f.read(4)
+
+            is_apk = magic4 == b"PK\x03\x04" or src.lower().endswith(".apk")
+            target_bin: str | None = None
+
+            if is_apk:
+                print(f"[*] Detected Android APK archive: {os.path.basename(src)}", flush=True)
+                from sandanalyze.inspector import _parse_apk
+
+                with open(src, "rb") as _f:
+                    apk_bytes = _f.read()
+                apk_meta = _parse_apk(src, apk_bytes)
+                apk_info = apk_meta.get("apk_info", {})
+                dex_files = apk_info.get("dex_files", [])
+                native_libs = apk_info.get("native_libs", [])
+                perms = apk_info.get("permissions", [])
+
+                print(
+                    f"[+] APK summary | DEX={len(dex_files)} | Native .so={len(native_libs)} | "
+                    f"ABIs={apk_info.get('abis', [])} | Permissions={len(perms)}",
+                    flush=True,
+                )
+
+                # Flag high-risk Android permissions as behavioral alerts
+                dangerous_perms = {
+                    "SEND_SMS", "READ_SMS", "RECEIVE_SMS", "READ_CONTACTS", "RECORD_AUDIO",
+                    "CAMERA", "ACCESS_FINE_LOCATION", "SYSTEM_ALERT_WINDOW",
+                    "REQUEST_INSTALL_PACKAGES", "BIND_ACCESSIBILITY_SERVICE",
+                    "RECEIVE_BOOT_COMPLETED", "WRITE_EXTERNAL_STORAGE", "READ_PHONE_STATE",
+                    "BIND_DEVICE_ADMIN",
+                }
+                report.setdefault("alerts", [])
+                report.setdefault("strings", [])
+                report.setdefault("iocs", {})
+
+                for p in perms:
+                    short_p = p.split(".")[-1]
+                    if short_p in dangerous_perms:
+                        report["alerts"].append({"severity": "medium", "type": "android_permission", "detail": p})
+                        print(f"[!] Permission: {p}", flush=True)
+
+                # Record strings & IOCs extracted from Manifest + DEX
+                apk_strings = apk_meta.get("strings", [])
+                report["strings"].extend(apk_strings[:200])
+                url_re = re.compile(r"https?://[^\s'\"<>]{4,160}", re.I)
+                ip_re = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+                urls, ips = set(), set()
+                for s in apk_strings:
+                    for u in url_re.findall(s):
+                        urls.add(u)
+                    for ip in ip_re.findall(s):
+                        if not ip.startswith(("0.", "127.", "255.")):
+                            ips.add(ip)
+                report["iocs"]["urls"] = sorted(urls)[:50]
+                report["iocs"]["ips"] = sorted(ips)[:50]
+                for u in sorted(urls)[:10]:
+                    report["network_events"].append({"type": "apk_dex_url", "params": {"url": u}})
+                for lib in native_libs:
+                    report["file_access"].append({"api": "apk_native_lib", "params": lib})
+
+                # Pick best matching native .so for Qiling emulation
+                preferred_abi = "arm64-v8a" if is_64 else "armeabi-v7a"
+                chosen_lib = next((n for n in native_libs if n["abi"] == preferred_abi), None)
+                if chosen_lib is None:
+                    chosen_lib = next((n for n in native_libs if n["abi"] in ("arm64-v8a", "armeabi-v7a", "armeabi")), None)
+                    if chosen_lib is not None:
+                        is_64 = chosen_lib["abi"] == "arm64-v8a"
+                        print(f"[*] Switching emulation ABI to {chosen_lib['abi']} ({'64-bit' if is_64 else '32-bit'})", flush=True)
+
+                if chosen_lib is None:
+                    print(
+                        "[*] Pure Dalvik/DEX APK (no ARM/ARM64 native .so libraries found). "
+                        "Static APK manifest, permissions, DEX strings & IOC analysis complete.",
+                        flush=True,
+                    )
+                    report["summary"]["exit_code"] = 0
+                    report["summary"]["status"] = "completed"
+                    _write_report(config.get("report_path"), report)
+                    return 0
+
+                bin_dir = os.path.join(rootfs, "bin")
+                os.makedirs(bin_dir, exist_ok=True)
+                extracted_so = os.path.join(bin_dir, os.path.basename(chosen_lib["name"]))
+                with zipfile.ZipFile(src, "r") as zf:
+                    with open(extracted_so, "wb") as out_f:
+                        out_f.write(zf.read(chosen_lib["name"]))
+                os.chmod(extracted_so, 0o755)
+                target_bin = extracted_so
+                print(
+                    f"[+] Extracted native library {chosen_lib['name']} ({chosen_lib['size']} B) -> {target_bin}",
+                    flush=True,
+                )
+            else:
+                target_bin = _ensure_bin_copy(src, rootfs)
 
             def my_syscall_close(ql_inst: Qiling, fd: int) -> int:
                 return 0 if fd in (0, 1, 2) else syscall.ql_syscall_close(ql_inst, fd)
@@ -477,24 +574,39 @@ def _run_qiling(config: dict[str, Any]) -> int:
             profile_key = "OS64" if is_64 else "OS32"
             # Avoid gevent greenlet + Unicorn JIT SIGILL crashes on macOS Apple Silicon
             use_mt = platform.system() == "Linux"
-            ql = Qiling(
-                [target_bin, *extra_args],
-                rootfs,
-                env=env,
-                profile={profile_key: {"mmap_address": 0x68000000}},
-                multithread=use_mt,
-                verbose=verbose,
-            )
-            ql.os.set_syscall("close", my_syscall_close)
-            if ql.os.thread_management is None:
-                def my_syscall_futex(_ql: Qiling, *a: Any) -> int:
-                    return 0
+            try:
+                ql = Qiling(
+                    [target_bin, *extra_args],
+                    rootfs,
+                    env=env,
+                    profile={profile_key: {"mmap_address": 0x68000000}},
+                    multithread=use_mt,
+                    verbose=verbose,
+                )
+                ql.os.set_syscall("close", my_syscall_close)
+                if ql.os.thread_management is None:
+                    def my_syscall_futex(_ql: Qiling, *a: Any) -> int:
+                        return 0
 
-                ql.os.set_syscall("futex", my_syscall_futex)
-            ql.add_fs_mapper("/proc/self/task/2000/maps", FakeMaps(ql))
-            attach_telemetry(ql)
-            _apply_debugger(ql, debugger)
-            ql.run(timeout=timeout) if timeout > 0 else ql.run()
+                    ql.os.set_syscall("futex", my_syscall_futex)
+                ql.add_fs_mapper("/proc/self/task/2000/maps", FakeMaps(ql))
+                attach_telemetry(ql)
+                _apply_debugger(ql, debugger)
+                ql.run(timeout=timeout) if timeout > 0 else ql.run()
+            except Exception as apk_emu_exc:
+                if is_apk:
+                    print(
+                        f"[*] Native .so emulation note (shared libraries often lack a standalone _start entry): {apk_emu_exc}",
+                        flush=True,
+                    )
+                    print(
+                        "[*] Tip: Use Inspector -> Extractor -> 'Load Sample' on any .so inside the APK "
+                        "to inspect its ELF symbols, CFG, and Pseudo-C directly.",
+                        flush=True,
+                    )
+                    report["alerts"].append({"severity": "info", "type": "apk_so_emulation_note", "detail": str(apk_emu_exc)})
+                else:
+                    raise
 
         # 4. iOS (ARM64) & macOS (x86_64)
         elif mode in ("ios_arm64", "macos_x86_64"):

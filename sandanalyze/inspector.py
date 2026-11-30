@@ -16,6 +16,7 @@ import math
 import os
 import re
 import struct
+import zipfile
 import zlib
 from collections import Counter
 from typing import Any
@@ -1474,8 +1475,150 @@ def search_binary(path: str, query: str, mode: str = "ascii", max_hits: int = 20
     }
 
 
+def _extract_axml_strings(manifest_bytes: bytes) -> list[str]:
+    """Extract UTF-16LE & ASCII strings from Android binary XML (AndroidManifest.xml)."""
+    found: list[str] = []
+    seen: set[str] = set()
+    for m in re.findall(rb"(?:[\x20-\x7e]\x00){4,}", manifest_bytes):
+        s = m.decode("utf-16le", errors="ignore").strip()
+        if s and s not in seen:
+            seen.add(s)
+            found.append(s)
+    for m in re.findall(rb"[\x20-\x7e]{5,}", manifest_bytes):
+        s = m.decode("ascii", errors="ignore").strip()
+        if s and s not in seen:
+            seen.add(s)
+            found.append(s)
+    return found
+
+
+def _parse_apk(path: str, data: bytes) -> dict[str, Any]:
+    """Parse an Android APK archive: DEX files, native .so libraries, permissions & cert."""
+    dex_files: list[dict[str, Any]] = []
+    native_libs: list[dict[str, Any]] = []
+    permissions: list[str] = []
+    extractables: list[dict[str, Any]] = []
+    sections: list[dict[str, Any]] = []
+    strings_out: list[str] = []
+    abis: set[str] = set()
+    sig_info: dict[str, Any] = {"signed": False, "certificates": []}
+
+    with zipfile.ZipFile(path, "r") as zf:
+        infos = zf.infolist()
+        ext_idx = 0
+
+        for zi in infos:
+            name = zi.filename
+            if name == "AndroidManifest.xml":
+                raw = zf.read(name)
+                m_strs = _extract_axml_strings(raw)
+                for s in m_strs:
+                    if "permission." in s or s.startswith("android.permission."):
+                        if s not in permissions:
+                            permissions.append(s)
+                strings_out.extend(m_strs[:120])
+            elif name.endswith(".dex"):
+                raw = zf.read(name)
+                ent = calculate_entropy(raw[:256 * 1024])
+                dex_files.append({"name": name, "size": zi.file_size, "entropy": ent})
+                sections.append({
+                    "name": name, "virtual_address": "0x00000000", "virtual_size": zi.file_size,
+                    "raw_offset": f"0x{zi.header_offset:08x}", "raw_size": zi.compress_size,
+                    "perms": "r-x", "characteristics": "DEX", "entropy": ent,
+                })
+                extractables.append({
+                    "kind": "apk_entry", "index": ext_idx, "name": name,
+                    "offset": f"0x{zi.header_offset:08x}", "rva": "—", "size": zi.file_size,
+                    "entropy": ent, "magic": "Android DEX Bytecode",
+                })
+                ext_idx += 1
+                if len(strings_out) < 300:
+                    strings_out.extend(extract_strings(raw[:512 * 1024], min_len=5, limit=150))
+            elif name.startswith("lib/") and name.endswith(".so"):
+                parts = name.split("/")
+                abi = parts[1] if len(parts) >= 3 else "unknown"
+                abis.add(abi)
+                raw = zf.read(name)
+                ent = calculate_entropy(raw[:256 * 1024])
+                native_libs.append({"abi": abi, "name": name, "size": zi.file_size, "entropy": ent})
+                sections.append({
+                    "name": os.path.basename(name), "virtual_address": "0x00000000", "virtual_size": zi.file_size,
+                    "raw_offset": f"0x{zi.header_offset:08x}", "raw_size": zi.compress_size,
+                    "perms": "r-x", "characteristics": f"ELF ({abi})", "entropy": ent,
+                })
+                extractables.append({
+                    "kind": "apk_entry", "index": ext_idx, "name": name,
+                    "offset": f"0x{zi.header_offset:08x}", "rva": "—", "size": zi.file_size,
+                    "entropy": ent, "magic": f"ELF Native Lib ({abi})",
+                })
+                ext_idx += 1
+            elif name.startswith("META-INF/") and name.upper().endswith((".RSA", ".DSA", ".EC")):
+                raw = zf.read(name)
+                sig_info["signed"] = True
+                sig_info["cert_type"] = f"APK v1 ({os.path.basename(name)})"
+                sig_info["size"] = len(raw)
+                if pkcs7 is not None:
+                    try:
+                        for cert in pkcs7.load_der_pkcs7_certificates(raw):
+                            sig_info["certificates"].append({
+                                "subject": cert.subject.rfc4514_string(),
+                                "issuer": cert.issuer.rfc4514_string(),
+                                "serial": hex(cert.serial_number),
+                                "not_before": str(getattr(cert, "not_valid_before_utc", cert.not_valid_before)),
+                                "not_after": str(getattr(cert, "not_valid_after_utc", cert.not_valid_after)),
+                                "sha256": cert.fingerprint(crypto_hashes.SHA256()).hex() if crypto_hashes else "",
+                            })
+                    except Exception:
+                        pass
+
+    if "arm64-v8a" in abis:
+        arch, bits = "ARM64", 64
+    elif "armeabi-v7a" in abis or "armeabi" in abis:
+        arch, bits = "ARM", 32
+    elif "x86_64" in abis:
+        arch, bits = "x86_64", 64
+    elif "x86" in abis:
+        arch, bits = "x86", 32
+    else:
+        arch, bits = "Dalvik/DEX", 64
+
+    sigs = [
+        {"category": "Package", "name": "Android APK", "detail": f"{len(dex_files)} DEX file(s), {len(native_libs)} native .so lib(s), {len(permissions)} permission(s)"},
+    ]
+    if abis:
+        sigs.append({"category": "Native ABIs", "name": ", ".join(sorted(abis)), "detail": "Extract any .so in Extractor -> Load Sample for ELF/CFG/Pseudo-C"})
+
+    imports = []
+    if permissions:
+        imports.append({"dll": "AndroidManifest.xml (Permissions)", "functions": permissions[:80]})
+    if native_libs:
+        imports.append({"dll": "Native Libraries (.so)", "functions": [n["name"] for n in native_libs[:80]]})
+
+    dedup_strings = list(dict.fromkeys(strings_out))[:300]
+
+    return {
+        "format": "APK (Android)",
+        "platform_hint": "android",
+        "arch": arch,
+        "bits": bits,
+        "entry_point": "AndroidManifest.xml",
+        "signature": sig_info,
+        "signatures": sigs,
+        "sections": sections[:60],
+        "imports": imports,
+        "extractables": extractables[:80],
+        "strings": dedup_strings,
+        "apk_info": {
+            "dex_files": dex_files,
+            "native_libs": native_libs,
+            "abis": sorted(abis),
+            "permissions": permissions,
+        },
+    }
+
+
 def extract_artifact(path: str, kind: str, index: int = 0) -> tuple[str, bytes]:
-    """Extract a PE resource or overlay as raw bytes."""
+    """Extract a PE resource, PE overlay, or APK DEX/.so entry as raw bytes."""
     if not os.path.isfile(path):
         raise FileNotFoundError(f"File not found: {path}")
 
@@ -1483,6 +1626,16 @@ def extract_artifact(path: str, kind: str, index: int = 0) -> tuple[str, bytes]:
         data = f.read()
 
     base = os.path.splitext(os.path.basename(path))[0]
+
+    if kind == "apk_entry":
+        with zipfile.ZipFile(path, "r") as zf:
+            entries = [zi for zi in zf.infolist() if zi.filename.endswith(".dex") or (zi.filename.startswith("lib/") and zi.filename.endswith(".so"))]
+            if index < 0 or index >= len(entries):
+                raise ValueError(f"APK entry index {index} not found")
+            zi = entries[index]
+            raw = zf.read(zi.filename)
+            safe_name = re.sub(r"[^a-zA-Z0-9_.-]+", "_", f"{base}_{os.path.basename(zi.filename)}")
+            return safe_name, raw
 
     if kind == "overlay":
         if pefile is not None and data[:2] == b"MZ":
@@ -1572,6 +1725,14 @@ def inspect_binary(path: str) -> dict[str, Any]:
         b"\xca\xfe\xba\xbe",
     ):
         result.update(_parse_macho(data))
+    elif data[:4] == b"PK\x03\x04":
+        try:
+            with zipfile.ZipFile(path, "r") as zf:
+                names = set(zf.namelist())
+            if "AndroidManifest.xml" in names or "classes.dex" in names or path.lower().endswith(".apk"):
+                result.update(_parse_apk(path, data))
+        except Exception as exc:
+            result["parse_warning"] = f"APK/ZIP parse warning: {exc}"
     else:
         result["disassembly"] = disassemble_bytes(data[:1024], arch="x86", base_addr=0x0)
 
