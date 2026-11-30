@@ -445,7 +445,7 @@ class DexFile:
 
     def _parse_class_defs(self) -> list[dict[str, Any]]:
         defined: list[dict[str, Any]] = []
-        for i in range(min(self.class_defs_size, 4000)):
+        for i in range(min(self.class_defs_size, 10000)):
             off = self.class_defs_off + i * 32
             if off + 32 > len(self.data):
                 break
@@ -491,7 +491,7 @@ class DexFile:
                                     "insns_size": insns_size,
                                 }
                             )
-            if len(defined) >= 250:
+            if len(defined) >= 25000:
                 break
         return defined
 
@@ -855,8 +855,23 @@ def decompile_dex_method(
         None,
     )
 
+    from sandanalyze.apk_decompiler import _JAVA_CAST_OPS, _expand_dalvik_regs, _structure_java_body
+
     ret_java = _pretty_type(m_meta["ret_type"]) if m_meta else "void"
-    params_java = ", ".join(f"{_pretty_type(pt)} p{i}" for i, pt in enumerate(m_meta["params"])) if m_meta else ""
+    params_java = ", ".join(f"{_pretty_type(pt)} arg{i}" for i, pt in enumerate(m_meta["params"])) if m_meta else ""
+
+    # Map Dalvik parameter registers (last `ins_size` registers are `this` + arg0..argN)
+    reg_alias: dict[str, str] = {}
+    if m_meta:
+        is_static = bool(m_meta.get("access_flags", 0) & 0x0008)
+        m_short = m_meta["name"].rsplit(".", 1)[-1]
+        cur_r = max(0, m_meta["regs_size"] - m_meta["ins_size"])
+        if not is_static and m_short != "<clinit>":
+            reg_alias[f"v{cur_r}"] = "this"
+            cur_r += 1
+        for i, pt in enumerate(m_meta["params"]):
+            reg_alias[f"v{cur_r}"] = f"arg{i}"
+            cur_r += 2 if pt in ("J", "D") else 1
 
     if_map = {
         "if-eq": "==", "if-ne": "!=", "if-lt": "<", "if-ge": ">=", "if-gt": ">", "if-le": "<=",
@@ -868,17 +883,43 @@ def decompile_dex_method(
     }
 
     blocks = sorted(cfg.get("blocks", []), key=lambda b: int(b["address"], 16))
-    jumped = {e["to"].lower() for e in cfg.get("edges", [])}
+    blk_id_to_addr = {b["id"].lower(): b["address"].lower() for b in blocks}
+    jumped: set[str] = set()
+    for e in cfg.get("edges", []):
+        dst_a = blk_id_to_addr.get(e["to"].lower(), e["to"].lower())
+        jumped.add(dst_a)
+    for blk in blocks:
+        for ins in blk.get("instructions", []):
+            tgt = (ins.get("target") or "").lower()
+            if tgt.startswith("0x"):
+                jumped.add(tgt)
+
     body: list[str] = []
     asm_lines: list[dict[str, str]] = []
-    last_invoke_result = "last_result"
+    const_expr: dict[str, str] = {}
+    pending_new: dict[str, str] = {}
+    last_invoke_result = ""
+
+    def rname(r: str) -> str:
+        r = r.strip()
+        return reg_alias.get(r, r)
+
+    def rval(r: str) -> str:
+        r = r.strip()
+        if r in const_expr:
+            return const_expr[r]
+        return reg_alias.get(r, r)
+
+    def invalidate(r: str) -> None:
+        const_expr.pop(r.strip(), None)
 
     for blk in blocks:
         ba = blk["address"].lower()
         if not blk.get("is_entry") and ba in jumped:
-            body.append("")
+            const_expr.clear()
             body.append(f"loc_{ba.replace('0x', '')}:")
-        for ins in blk.get("instructions", []):
+        insns = blk.get("instructions", [])
+        for idx, ins in enumerate(insns):
             asm_lines.append({"address": ins["address"], "mnemonic": ins["mnemonic"], "op_str": ins["op_str"], "kind": ins["kind"]})
             m = ins["mnemonic"]
             op_s = ins["op_str"]
@@ -888,9 +929,9 @@ def decompile_dex_method(
             if m == "return-void":
                 body.append("  return;")
             elif m.startswith("return"):
-                body.append(f"  return {op_s};")
+                body.append(f"  return {rval(op_s)};")
             elif m == "throw":
-                body.append(f"  throw {op_s};")
+                body.append(f"  throw {rval(op_s)};")
             elif m.startswith("goto"):
                 lbl = f"loc_{ins['target'].replace('0x', '')}" if ins.get("target") else op_s
                 body.append(f"  goto {lbl};")
@@ -898,85 +939,181 @@ def decompile_dex_method(
                 parts = [p.strip() for p in op_s.split(",")]
                 lbl = f"loc_{ins['target'].replace('0x', '')}" if ins.get("target") else parts[-1]
                 if len(parts) == 3:
-                    body.append(f"  if ({parts[0]} {if_map[m]} {parts[1]}) goto {lbl};")
+                    body.append(f"  if ({rval(parts[0])} {if_map[m]} {rval(parts[1])}) goto {lbl};")
                 else:
-                    body.append(f"  if ({parts[0]} {if_map[m]}) goto {lbl};")
+                    body.append(f"  if ({rval(parts[0])} {if_map[m]}) goto {lbl};")
             elif m.startswith("const"):
                 dst, _, val = op_s.partition(",")
-                body.append(f"  {dst.strip()} = {val.strip()};")
-            elif m.startswith("move-result"):
-                body.append(f"  {op_s.strip()} = {last_invoke_result};")
-            elif m == "move-exception":
-                body.append(f"  {op_s.strip()} = caught_exception;")
-            elif m.startswith("move"):
-                dst, _, src = op_s.partition(",")
-                body.append(f"  {dst.strip()} = {src.strip()};")
+                dk = dst.strip()
+                v = f"{_pretty_type(val.strip())}.class" if m == "const-class" else ("0" if val.strip() == "0x0" else val.strip())
+                const_expr[dk] = v
+                next_op = insns[idx + 1]["mnemonic"] if idx + 1 < len(insns) else ""
+                if not next_op.startswith(("invoke", "sput", "iput", "aput", "return", "if-", "new-array", "const")):
+                    body.append(f"  {rname(dk)} = {v};")
             elif m == "new-instance":
                 dst, _, typ = op_s.partition(",")
-                body.append(f"  {dst.strip()} = new {_pretty_type(typ.strip())}();")
+                invalidate(dst)
+                pending_new[dst.strip()] = _pretty_type(typ.strip())
             elif m == "new-array":
                 parts = [p.strip() for p in op_s.split(",")]
                 if len(parts) == 3:
-                    body.append(f"  {parts[0]} = new {_pretty_type(parts[2])}[{parts[1]}];")
+                    arr_t = _pretty_type(parts[2]).removesuffix("[]")
+                    invalidate(parts[0])
+                    body.append(f"  {rname(parts[0])} = new {arr_t}[{rval(parts[1])}];")
             elif m == "array-length":
                 dst, _, arr = op_s.partition(",")
-                body.append(f"  {dst.strip()} = {arr.strip()}.length;")
+                invalidate(dst)
+                body.append(f"  {rname(dst)} = {rval(arr)}.length;")
             elif m == "check-cast":
                 dst, _, typ = op_s.partition(",")
-                body.append(f"  {dst.strip()} = ({_pretty_type(typ.strip())}){dst.strip()};")
+                dk = dst.strip()
+                sv = rval(dk)
+                invalidate(dk)
+                body.append(f"  {rname(dk)} = ({_pretty_type(typ.strip())}) {sv};")
+            elif m == "instance-of":
+                parts = [p.strip() for p in op_s.split(",")]
+                if len(parts) == 3:
+                    invalidate(parts[0])
+                    body.append(f"  {rname(parts[0])} = ({rval(parts[1])} instanceof {_pretty_type(parts[2])});")
+            elif m.startswith("move-result"):
+                dk = op_s.strip()
+                invalidate(dk)
+                if last_invoke_result:
+                    next_ins = insns[idx + 1] if idx + 1 < len(insns) else None
+                    if next_ins and next_ins["mnemonic"].startswith(("return", "throw")) and next_ins["op_str"].strip() == dk:
+                        const_expr[dk] = last_invoke_result
+                    else:
+                        body.append(f"  {rname(dk)} = {last_invoke_result};")
+                    last_invoke_result = ""
+            elif m == "move-exception":
+                dk = op_s.strip()
+                invalidate(dk)
+                body.append(f"  {rname(dk)} = caughtException;")
+            elif m.startswith("move"):
+                dst, _, src = op_s.partition(",")
+                sv = rval(src)
+                invalidate(dst)
+                body.append(f"  {rname(dst)} = {sv};")
             elif m.startswith("iget"):
                 parts = [p.strip() for p in op_s.split(",")]
                 if len(parts) == 3:
                     fname = parts[2].split("->")[-1].split(":")[0]
-                    body.append(f"  {parts[0]} = {parts[1]}.{fname};")
+                    ov = rval(parts[1])
+                    invalidate(parts[0])
+                    body.append(f"  {rname(parts[0])} = {ov}.{fname};")
             elif m.startswith("iput"):
                 parts = [p.strip() for p in op_s.split(",")]
                 if len(parts) == 3:
                     fname = parts[2].split("->")[-1].split(":")[0]
-                    body.append(f"  {parts[1]}.{fname} = {parts[0]};")
+                    body.append(f"  {rval(parts[1])}.{fname} = {rval(parts[0])};")
             elif m.startswith("sget"):
                 dst, _, fld = op_s.partition(",")
                 cls_f = fld.strip().split("->")
                 cname = _pretty_type(cls_f[0]) if len(cls_f) > 1 else ""
                 fname = cls_f[-1].split(":")[0]
-                body.append(f"  {dst.strip()} = {cname}.{fname};")
+                invalidate(dst)
+                body.append(f"  {rname(dst)} = {cname}.{fname};")
             elif m.startswith("sput"):
                 src, _, fld = op_s.partition(",")
                 cls_f = fld.strip().split("->")
                 cname = _pretty_type(cls_f[0]) if len(cls_f) > 1 else ""
                 fname = cls_f[-1].split(":")[0]
-                body.append(f"  {cname}.{fname} = {src.strip()};")
+                body.append(f"  {cname}.{fname} = {rval(src)};")
+            elif m.startswith("aget"):
+                parts = [p.strip() for p in op_s.split(",")]
+                if len(parts) == 3:
+                    av, iv = rval(parts[1]), rval(parts[2])
+                    invalidate(parts[0])
+                    body.append(f"  {rname(parts[0])} = {av}[{iv}];")
+            elif m.startswith("aput"):
+                parts = [p.strip() for p in op_s.split(",")]
+                if len(parts) == 3:
+                    body.append(f"  {rval(parts[1])}[{rval(parts[2])}] = {rval(parts[0])};")
             elif m.startswith("invoke"):
-                # "{v0, v1}, Lpkg/Cls;->meth(I)V"
                 brace_end = op_s.find("}")
                 regs_part = op_s[1:brace_end].strip() if op_s.startswith("{") and brace_end != -1 else ""
                 sig_part = op_s[brace_end + 1 :].lstrip(", ").strip() if brace_end != -1 else op_s
                 cls_m = sig_part.split("->")
                 cname = _pretty_type(cls_m[0]) if len(cls_m) > 1 else ""
                 mname = cls_m[-1].split("(")[0]
-                args = [a.strip() for a in regs_part.split(",") if a.strip()]
+                raw_args = _expand_dalvik_regs(regs_part)
+
+                if mname == "<init>" and raw_args:
+                    obj_reg = raw_args[0]
+                    ctor_args = ", ".join(rval(a) for a in raw_args[1:])
+                    if obj_reg in pending_new:
+                        cls_new = pending_new.pop(obj_reg)
+                        invalidate(obj_reg)
+                        expr = f"new {cls_new}({ctor_args})"
+                        next_ins = insns[idx + 1] if idx + 1 < len(insns) else None
+                        if next_ins and next_ins["mnemonic"] in ("throw", "return-object") and next_ins["op_str"].strip() == obj_reg:
+                            const_expr[obj_reg] = expr
+                        else:
+                            body.append(f"  {rname(obj_reg)} = {expr};")
+                    elif rname(obj_reg) == "this":
+                        body.append(f"  super({ctor_args});")
+                    else:
+                        invalidate(obj_reg)
+                        body.append(f"  {rname(obj_reg)} = new {cname}({ctor_args});")
+                    continue
+
                 if m.startswith("invoke-static"):
-                    call_expr = f"{cname}.{mname}({', '.join(args)})"
-                elif args:
-                    call_expr = f"{args[0]}.{mname}({', '.join(args[1:])})"
+                    call_expr = f"{cname}.{mname}({', '.join(rval(a) for a in raw_args)})"
+                elif raw_args:
+                    call_expr = f"{rval(raw_args[0])}.{mname}({', '.join(rval(a) for a in raw_args[1:])})"
                 else:
                     call_expr = f"{cname}.{mname}()"
-                last_invoke_result = call_expr
-                if sig_part.endswith(")V"):
-                    body.append(f"  {call_expr};")
+
+                next_op = insns[idx + 1]["mnemonic"] if idx + 1 < len(insns) else ""
+                if next_op.startswith("move-result"):
+                    last_invoke_result = call_expr
                 else:
-                    body.append(f"  // result = {call_expr};")
+                    body.append(f"  {call_expr};")
+            elif m in _JAVA_CAST_OPS:
+                dst, _, src = op_s.partition(",")
+                sv = rval(src)
+                invalidate(dst)
+                body.append(f"  {rname(dst)} = ({_JAVA_CAST_OPS[m]}) {sv};")
+            elif m.startswith(("cmp-", "cmpl-", "cmpg-")):
+                parts = [p.strip() for p in op_s.split(",")]
+                if len(parts) == 3:
+                    av, bv = rval(parts[1]), rval(parts[2])
+                    invalidate(parts[0])
+                    body.append(f"  {rname(parts[0])} = ({av} == {bv}) ? 0 : (({av} < {bv}) ? -1 : 1);")
+            elif m.startswith("neg-"):
+                dst, _, src = op_s.partition(",")
+                sv = rval(src)
+                invalidate(dst)
+                body.append(f"  {rname(dst)} = -{sv};")
+            elif m.startswith("not-"):
+                dst, _, src = op_s.partition(",")
+                sv = rval(src)
+                invalidate(dst)
+                body.append(f"  {rname(dst)} = ~{sv};")
+            elif m == "monitor-enter":
+                body.append(f"  // monitor-enter ({rval(op_s)})")
+            elif m == "monitor-exit":
+                body.append(f"  // monitor-exit ({rval(op_s)})")
+            elif m in ("packed-switch", "sparse-switch"):
+                body.append(f"  // switch ({rval(op_s.split(',')[0])})")
+            elif m == "fill-array-data":
+                body.append(f"  // fill-array-data({rval(op_s.split(',')[0])})")
             elif any(m.startswith(k + "-") for k in bin_map):
                 op_key = m.split("-", 1)[0]
                 sym = bin_map[op_key]
                 parts = [p.strip() for p in op_s.split(",")]
                 if len(parts) == 3:
-                    body.append(f"  {parts[0]} = {parts[1]} {sym} {parts[2]};")
+                    av, bv = rval(parts[1]), rval(parts[2])
+                    invalidate(parts[0])
+                    body.append(f"  {rname(parts[0])} = {av} {sym} {bv};")
                 elif len(parts) == 2:
-                    body.append(f"  {parts[0]} {sym}= {parts[1]};")
+                    bv = rval(parts[1])
+                    invalidate(parts[0])
+                    body.append(f"  {rname(parts[0])} {sym}= {bv};")
             else:
                 body.append(f'  __asm("{m} {op_s}"); // {ins["address"]}')
 
+    body, surviving_labels = _structure_java_body(body, label_prefix="loc_")
     header = [
         f"// Dalvik Method: {m_meta['smali_sig'] if m_meta else active_fn['name']}",
         f"// Offset: {active_fn['address']} | Blocks: {len(blocks)} | Smali insns: {len(asm_lines)}",
@@ -990,6 +1127,7 @@ def decompile_dex_method(
         "calling_convention": "dalvik",
         "active_function": active_fn,
         "functions": cfg.get("functions", []),
+        "labels": surviving_labels,
         "block_count": len(blocks),
         "instruction_count": len(asm_lines),
         "pseudo_code": pseudo_code,

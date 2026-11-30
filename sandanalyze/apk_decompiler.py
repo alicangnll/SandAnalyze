@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import struct
 import zipfile
 from typing import Any
@@ -191,13 +192,223 @@ def _full_java_type(desc: str, imports: set[str]) -> str:
     return desc + arr
 
 
+_JAVA_COND_INV = {
+    "==": "!=", "!=": "==",
+    "<": ">=", ">=": "<",
+    "<=": ">", ">": "<=",
+}
+
+_JAVA_CAST_OPS = {
+    "int-to-long": "long", "int-to-float": "float", "int-to-double": "double",
+    "long-to-int": "int", "long-to-float": "float", "long-to-double": "double",
+    "float-to-int": "int", "float-to-long": "long", "float-to-double": "double",
+    "double-to-int": "int", "double-to-long": "long", "double-to-float": "float",
+    "int-to-byte": "byte", "int-to-char": "char", "int-to-short": "short",
+}
+
+
+def _expand_dalvik_regs(regs_part: str) -> list[str]:
+    """Expand both `{v0, v1, v2}` and range syntax `{v0 .. v5}` into individual register names."""
+    s = regs_part.strip()
+    if not s:
+        return []
+    m_range = re.match(r"^([vp])(\d+)\s*\.\.\s*([vp])(\d+)$", s)
+    if m_range:
+        pref, a, _, b = m_range.group(1), int(m_range.group(2)), m_range.group(3), int(m_range.group(4))
+        if b >= a and b - a <= 32:
+            return [f"{pref}{i}" for i in range(a, b + 1)]
+    return [a.strip() for a in s.split(",") if a.strip()]
+
+
+def _invert_java_cond(cond: str) -> str:
+    c = cond.strip()
+    m = re.match(r"^(.+?)\s*(==|!=|<=|>=|<|>)\s*(.+)$", c)
+    if m and "&&" not in c and "||" not in c:
+        return f"{m.group(1).strip()} {_JAVA_COND_INV[m.group(2)]} {m.group(3).strip()}"
+    if c.startswith("!(") and c.endswith(")"):
+        return c[2:-1]
+    return f"!({c})"
+
+
+def _java_braces_balanced(chunk: list[str]) -> bool:
+    depth = 0
+    for ln in chunk:
+        for ch in ln:
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth < 0:
+                    return False
+    return depth == 0
+
+
+def _structure_java_body(body_lines: list[str], label_prefix: str = "L_") -> tuple[list[str], list[dict[str, Any]]]:
+    """Structure Dalvik goto/branch spaghetti into clean Java `do/while`, `if/else`, `if`, and early returns."""
+    re_lbl = re.compile(rf"^\s*({re.escape(label_prefix)}[0-9a-fA-F]+):\s*(?://.*)?$")
+    re_if_goto = re.compile(rf"^(\s*)if \((.+)\) goto ({re.escape(label_prefix)}[0-9a-fA-F]+);(?:\s*//.*)?$")
+    re_goto = re.compile(rf"^(\s*)goto ({re.escape(label_prefix)}[0-9a-fA-F]+);(?:\s*//.*)?$")
+    re_any_goto = re.compile(rf"\bgoto ({re.escape(label_prefix)}[0-9a-fA-F]+);")
+
+    def count_refs(arr: list[str]) -> dict[str, int]:
+        c: dict[str, int] = {}
+        for ln in arr:
+            for m in re_any_goto.finditer(ln):
+                c[m.group(1)] = c.get(m.group(1), 0) + 1
+        return c
+
+    lines = list(body_lines)
+
+    # Pre-pass: remove unreferenced labels
+    pre_refs = count_refs(lines)
+    lines = [ln for ln in lines if not (re_lbl.match(ln) and pre_refs.get(re_lbl.match(ln).group(1), 0) == 0)]
+
+    # Pass 1: Collapse backward jumps into `do { ... } while (cond);` or `while (true) { ... }`
+    for _ in range(24):
+        changed = False
+        label_pos: dict[str, int] = {}
+        for idx, ln in enumerate(lines):
+            ml = re_lbl.match(ln)
+            if ml:
+                label_pos[ml.group(1)] = idx
+        refs = count_refs(lines)
+        for idx, ln in enumerate(lines):
+            mig = re_if_goto.match(ln)
+            mug = re_goto.match(ln)
+            if mig and mig.group(3) in label_pos and label_pos[mig.group(3)] < idx:
+                lidx = label_pos[mig.group(3)]
+                ind, cond, lbl = mig.group(1), mig.group(2), mig.group(3)
+                chunk = lines[lidx + 1 : idx]
+                if chunk and _java_braces_balanced(chunk):
+                    inner = ["    " + x.lstrip() if x.strip() else "" for x in chunk]
+                    # Preserve relative indentation
+                    inner = [("    " + x if x.strip() else "") for x in chunk]
+                    hdr = [f"{ind}do {{"] if refs.get(lbl, 0) <= 1 else [lines[lidx], f"{ind}do {{"]
+                    lines[lidx : idx + 1] = hdr + inner + [f"{ind}}} while ({cond});"]
+                    changed = True
+                    break
+            elif mug and mug.group(2) in label_pos and label_pos[mug.group(2)] < idx:
+                lidx = label_pos[mug.group(2)]
+                ind, lbl = mug.group(1), mug.group(2)
+                chunk = lines[lidx + 1 : idx]
+                if chunk and _java_braces_balanced(chunk):
+                    inner = [("    " + x if x.strip() else "") for x in chunk]
+                    hdr = [f"{ind}while (true) {{"] if refs.get(lbl, 0) <= 1 else [lines[lidx], f"{ind}while (true) {{"]
+                    lines[lidx : idx + 1] = hdr + inner + [f"{ind}}}"]
+                    changed = True
+                    break
+        if not changed:
+            break
+
+    # Pass 2: Collapse `if (cond) goto L_x; ... goto L_y; L_x: ... L_y:` and `if (cond) goto L_x; ... L_x:`
+    for _ in range(48):
+        changed = False
+        refs = count_refs(lines)
+        label_pos = {}
+        for idx, ln in enumerate(lines):
+            ml = re_lbl.match(ln)
+            if ml:
+                label_pos[ml.group(1)] = idx
+        i = 0
+        while i < len(lines):
+            mig = re_if_goto.match(lines[i])
+            if mig:
+                ind, cond, tgt = mig.group(1), mig.group(2), mig.group(3)
+                tgt_idx = label_pos.get(tgt)
+                if tgt_idx is not None and i + 1 < tgt_idx <= i + 40:
+                    mid = lines[i + 1 : tgt_idx]
+                    if not any(re_lbl.match(x) for x in mid) and _java_braces_balanced(mid) and refs.get(tgt, 0) == 1:
+                        non_empty = [k for k, x in enumerate(mid) if x.strip()]
+                        if non_empty:
+                            last_k = non_empty[-1]
+                            mug = re_goto.match(mid[last_k])
+                            if mug:
+                                end_lbl = mug.group(2)
+                                end_idx = label_pos.get(end_lbl)
+                                if end_idx is not None and tgt_idx + 1 < end_idx <= tgt_idx + 40:
+                                    else_mid = lines[tgt_idx + 1 : end_idx]
+                                    if not any(re_lbl.match(x) for x in else_mid) and _java_braces_balanced(else_mid):
+                                        inv = _invert_java_cond(cond)
+                                        then_b = ["    " + x for x in mid[:last_k] if x.strip()]
+                                        else_b = ["    " + x for x in else_mid if x.strip()]
+                                        if not then_b:
+                                            repl = [f"{ind}if ({cond}) {{"] + else_b + [f"{ind}}}"]
+                                        else:
+                                            repl = [f"{ind}if ({inv}) {{"] + then_b + [f"{ind}}} else {{"] + else_b + [f"{ind}}}"]
+                                        if refs.get(end_lbl, 0) <= 1:
+                                            lines[i : end_idx + 1] = repl
+                                        else:
+                                            lines[i:end_idx] = repl
+                                        changed = True
+                                        break
+                        inv = _invert_java_cond(cond)
+                        stripped = [x for x in mid if x.strip()]
+                        if len(stripped) == 1 and re_goto.match(stripped[0]):
+                            mug_o = re_goto.match(stripped[0])
+                            repl = [f"{ind}if ({inv}) goto {mug_o.group(2)};"]
+                        elif not stripped:
+                            repl = []
+                        else:
+                            then_b = ["    " + x for x in stripped]
+                            repl = [f"{ind}if ({inv}) {{"] + then_b + [f"{ind}}}"]
+                        lines[i : tgt_idx + 1] = repl
+                        changed = True
+                        break
+            i += 1
+        if not changed:
+            break
+
+    # Pass 3: Inline trivial return/throw labels & prune unreferenced labels
+    for _ in range(2):
+        term_labels: dict[str, str] = {}
+        for idx, ln in enumerate(lines):
+            ml = re_lbl.match(ln)
+            if ml and idx + 1 < len(lines):
+                nxt = lines[idx + 1].strip()
+                if nxt.startswith(("return", "throw ")) and nxt.endswith(";"):
+                    term_labels[ml.group(1)] = nxt
+        if term_labels:
+            new_l: list[str] = []
+            for ln in lines:
+                mug = re_goto.match(ln)
+                mig = re_if_goto.match(ln)
+                if mug and mug.group(2) in term_labels:
+                    new_l.append(f"{mug.group(1)}{term_labels[mug.group(2)]}")
+                elif mig and mig.group(3) in term_labels:
+                    new_l.append(f"{mig.group(1)}if ({mig.group(2)}) {term_labels[mig.group(3)]}")
+                else:
+                    new_l.append(ln)
+            lines = new_l
+
+        final_refs = count_refs(lines)
+        cleaned: list[str] = []
+        surviving: list[dict[str, Any]] = []
+        for ln in lines:
+            ml = re_lbl.match(ln)
+            if ml:
+                lbl = ml.group(1)
+                if final_refs.get(lbl, 0) == 0:
+                    continue
+                surviving.append(
+                    {
+                        "name": lbl,
+                        "address": "0x" + lbl[len(label_prefix) :],
+                        "is_loop": False,
+                    }
+                )
+            cleaned.append(ln)
+        lines = cleaned
+
+    return lines, surviving
+
+
 def _decompile_method_java(
     dex: DexFile,
     m: dict[str, Any],
     imports: set[str],
     class_short: str,
 ) -> list[str]:
-    """Decompile one DEX method into clean, JADX-style Java lines."""
+    """Decompile one DEX method into clean, JADX-style structured Java lines."""
     flags = m["access_flags"]
     is_static = bool(flags & 0x0008)
     mname = m["name"].rsplit(".", 1)[-1]
@@ -209,17 +420,20 @@ def _decompile_method_java(
     ins_size = m["ins_size"]
     first_param = max(0, regs_size - ins_size)
     reg_alias: dict[str, str] = {}
+    param_names: set[str] = set()
     param_decls: list[str] = []
 
     cur_reg = first_param
     if not is_static and mname != "<clinit>":
         reg_alias[f"v{cur_reg}"] = "this"
+        param_names.add("this")
         cur_reg += 1
     for i, pt in enumerate(m["params"]):
         jt = _full_java_type(pt, imports)
         pname = f"arg{i}"
         param_decls.append(f"{jt} {pname}")
         reg_alias[f"v{cur_reg}"] = pname
+        param_names.add(pname)
         cur_reg += 2 if pt in ("J", "D") else 1
 
     # Method header
@@ -230,11 +444,10 @@ def _decompile_method_java(
     else:
         sig_line = f"    {(mods + ' ') if mods else ''}{ret_t} {mname}({', '.join(param_decls)}) {{"
 
-    insns = dex.disassemble_method(m, max_insns=220)
+    insns = dex.disassemble_method(m, max_insns=320)
     if not insns:
         return [sig_line, "    }"]
 
-    # Lightweight per-block expression folding (JADX-style SSA inline)
     if_map = {
         "if-eq": "==", "if-ne": "!=", "if-lt": "<", "if-ge": ">=", "if-gt": ">", "if-le": "<=",
         "if-eqz": "== 0", "if-nez": "!= 0", "if-ltz": "< 0", "if-gez": ">= 0", "if-gtz": "> 0", "if-lez": "<= 0",
@@ -245,7 +458,8 @@ def _decompile_method_java(
     }
 
     jumped_addrs = {i["target_int"] for i in insns if i.get("target_int") is not None}
-    reg_expr: dict[str, str] = {}
+    # ONLY pure constants/class literals are cached in `const_expr` — NEVER side-effecting `new` or method calls!
+    const_expr: dict[str, str] = {}
     pending_new: dict[str, str] = {}
     last_call_expr = ""
     body: list[str] = []
@@ -256,13 +470,16 @@ def _decompile_method_java(
 
     def rval(r: str) -> str:
         r = r.strip()
-        if r in reg_expr:
-            return reg_expr[r]
+        if r in const_expr:
+            return const_expr[r]
         return reg_alias.get(r, r)
+
+    def invalidate(r: str) -> None:
+        const_expr.pop(r.strip(), None)
 
     for idx, ins in enumerate(insns):
         if idx > 0 and ins["addr_int"] in jumped_addrs:
-            reg_expr.clear()
+            const_expr.clear()
             body.append(f"      L_{ins['addr_int']:x}:")
 
         op = ins["mnemonic"]
@@ -281,12 +498,12 @@ def _decompile_method_java(
             body.append(f"        throw {rval(op_s)};")
             continue
         if op.startswith("goto"):
-            lbl = f"L_{ins['target_int']:x}" if ins.get("target_int") else op_s
+            lbl = f"L_{ins['target_int']:x}" if ins.get("target_int") is not None else op_s
             body.append(f"        goto {lbl};")
             continue
         if op in if_map:
             parts = [p.strip() for p in op_s.split(",")]
-            lbl = f"L_{ins['target_int']:x}" if ins.get("target_int") else parts[-1]
+            lbl = f"L_{ins['target_int']:x}" if ins.get("target_int") is not None else parts[-1]
             if len(parts) == 3:
                 body.append(f"        if ({rval(parts[0])} {if_map[op]} {rval(parts[1])}) goto {lbl};")
             else:
@@ -298,67 +515,86 @@ def _decompile_method_java(
             v = val.strip()
             if op == "const-class":
                 v = f"{_full_java_type(v, imports)}.class"
-            reg_expr[dst_k] = v
-            # Emit explicit assignment only if not immediately consumed
+            elif v == "0x0":
+                v = "0"
+            const_expr[dst_k] = v
+            # Emit explicit assignment only if not immediately consumed by a single next instruction
             next_op = insns[idx + 1]["mnemonic"] if idx + 1 < len(insns) else ""
-            if not (next_op.startswith(("invoke", "sput", "iput", "aput", "return", "if-", "new-array"))):
+            if not next_op.startswith(("invoke", "sput", "iput", "aput", "return", "if-", "new-array", "const")):
                 body.append(f"        {rname(dst_k)} = {v};")
             continue
         if op == "new-instance":
             dst, _, typ = op_s.partition(",")
-            pending_new[dst.strip()] = _full_java_type(typ.strip(), imports)
+            dst_k = dst.strip()
+            invalidate(dst_k)
+            pending_new[dst_k] = _full_java_type(typ.strip(), imports)
             continue
         if op == "new-array":
             parts = [p.strip() for p in op_s.split(",")]
             if len(parts) == 3:
                 arr_t = _full_java_type(parts[2], imports).removesuffix("[]")
-                expr = f"new {arr_t}[{rval(parts[1])}]"
-                reg_expr[parts[0]] = expr
-                body.append(f"        {rname(parts[0])} = {expr};")
+                invalidate(parts[0])
+                body.append(f"        {rname(parts[0])} = new {arr_t}[{rval(parts[1])}];")
             continue
         if op == "array-length":
             dst, _, arr = op_s.partition(",")
-            expr = f"{rval(arr)}.length"
-            reg_expr[dst.strip()] = expr
-            body.append(f"        {rname(dst)} = {expr};")
+            invalidate(dst)
+            body.append(f"        {rname(dst)} = {rval(arr)}.length;")
             continue
         if op == "check-cast":
             dst, _, typ = op_s.partition(",")
+            dst_k = dst.strip()
             jt = _full_java_type(typ.strip(), imports)
-            expr = f"({jt}) {rval(dst)}"
-            reg_expr[dst.strip()] = expr
+            val_s = rval(dst_k)
+            invalidate(dst_k)
+            body.append(f"        {rname(dst_k)} = ({jt}) {val_s};")
             continue
         if op == "instance-of":
             parts = [p.strip() for p in op_s.split(",")]
             if len(parts) == 3:
                 jt = _full_java_type(parts[2], imports)
-                body.append(f"        {rname(parts[0])} = {rval(parts[1])} instanceof {jt};")
+                invalidate(parts[0])
+                body.append(f"        {rname(parts[0])} = ({rval(parts[1])} instanceof {jt});")
             continue
         if op.startswith("move-result"):
             dst = op_s.strip()
+            invalidate(dst)
             if last_call_expr:
-                reg_expr[dst] = last_call_expr
-                next_op = insns[idx + 1]["mnemonic"] if idx + 1 < len(insns) else ""
-                if not next_op.startswith(("sput", "iput", "return")):
+                next_ins = insns[idx + 1] if idx + 1 < len(insns) else None
+                next_op = next_ins["mnemonic"] if next_ins else ""
+                next_ops = next_ins["op_str"].strip() if next_ins else ""
+                # Single-use immediate return/throw folding: `return Foo.bar();`
+                if next_op.startswith("return") and next_ops == dst:
+                    const_expr[dst] = last_call_expr
+                elif next_op == "throw" and next_ops == dst:
+                    const_expr[dst] = last_call_expr
+                else:
                     body.append(f"        {rname(dst)} = {last_call_expr};")
                 last_call_expr = ""
             continue
         if op == "move-exception":
-            body.append(f"        Exception {rname(op_s)} = caughtException;")
+            dst = op_s.strip()
+            invalidate(dst)
+            dn = rname(dst)
+            body.append("        // catch (Throwable)")
+            if dn in param_names:
+                body.append(f"        {dn} = caughtException;")
+            else:
+                body.append(f"        Throwable {dn} = caughtException;")
             continue
         if op.startswith("move"):
             dst, _, src = op_s.partition(",")
-            body.append(f"        {rname(dst)} = {rval(src)};")
+            src_v = rval(src)
+            invalidate(dst)
+            body.append(f"        {rname(dst)} = {src_v};")
             continue
         if op.startswith("iget"):
             parts = [p.strip() for p in op_s.split(",")]
             if len(parts) == 3:
                 fname = parts[2].split("->")[-1].split(":")[0]
-                expr = f"{rval(parts[1])}.{fname}"
-                reg_expr[parts[0]] = expr
-                next_op = insns[idx + 1]["mnemonic"] if idx + 1 < len(insns) else ""
-                if not next_op.startswith(("invoke", "return", "if-")):
-                    body.append(f"        {rname(parts[0])} = {expr};")
+                obj_v = rval(parts[1])
+                invalidate(parts[0])
+                body.append(f"        {rname(parts[0])} = {obj_v}.{fname};")
             continue
         if op.startswith("iput"):
             parts = [p.strip() for p in op_s.split(",")]
@@ -371,11 +607,8 @@ def _decompile_method_java(
             cls_f = fld.strip().split("->")
             cname = _full_java_type(cls_f[0], imports) if len(cls_f) > 1 else ""
             fname = cls_f[-1].split(":")[0]
-            expr = f"{cname}.{fname}"
-            reg_expr[dst.strip()] = expr
-            next_op = insns[idx + 1]["mnemonic"] if idx + 1 < len(insns) else ""
-            if not next_op.startswith(("invoke", "return", "array-length")):
-                body.append(f"        {rname(dst)} = {expr};")
+            invalidate(dst)
+            body.append(f"        {rname(dst)} = {cname}.{fname};")
             continue
         if op.startswith("sput"):
             src, _, fld = op_s.partition(",")
@@ -387,9 +620,9 @@ def _decompile_method_java(
         if op.startswith("aget"):
             parts = [p.strip() for p in op_s.split(",")]
             if len(parts) == 3:
-                expr = f"{rval(parts[1])}[{rval(parts[2])}]"
-                reg_expr[parts[0]] = expr
-                body.append(f"        {rname(parts[0])} = {expr};")
+                arr_v, idx_v = rval(parts[1]), rval(parts[2])
+                invalidate(parts[0])
+                body.append(f"        {rname(parts[0])} = {arr_v}[{idx_v}];")
             continue
         if op.startswith("aput"):
             parts = [p.strip() for p in op_s.split(",")]
@@ -403,7 +636,7 @@ def _decompile_method_java(
             cls_m = sig_part.split("->")
             cname = _full_java_type(cls_m[0], imports) if len(cls_m) > 1 else ""
             callee = cls_m[-1].split("(")[0]
-            raw_args = [a.strip() for a in regs_part.split(",") if a.strip()]
+            raw_args = _expand_dalvik_regs(regs_part)
 
             # Constructor fusion: new-instance + invoke-direct <init> -> new ClassName(args)
             if callee == "<init>" and raw_args:
@@ -412,13 +645,19 @@ def _decompile_method_java(
                 if obj_reg in pending_new:
                     cls_new = pending_new.pop(obj_reg)
                     expr = f"new {cls_new}({ctor_args})"
-                    reg_expr[obj_reg] = expr
-                    next_op = insns[idx + 1]["mnemonic"] if idx + 1 < len(insns) else ""
-                    if not next_op.startswith(("sput", "iput", "return")):
+                    invalidate(obj_reg)
+                    next_ins = insns[idx + 1] if idx + 1 < len(insns) else None
+                    next_op = next_ins["mnemonic"] if next_ins else ""
+                    next_ops = next_ins["op_str"].strip() if next_ins else ""
+                    # Single-use immediate `throw new Foo(...)` / `return new Foo(...)`
+                    if next_op in ("throw", "return-object") and next_ops == obj_reg:
+                        const_expr[obj_reg] = expr
+                    else:
                         body.append(f"        {rname(obj_reg)} = {expr};")
                 elif rname(obj_reg) == "this":
                     body.append(f"        super({ctor_args});")
                 else:
+                    invalidate(obj_reg)
                     body.append(f"        {rname(obj_reg)} = new {cname}({ctor_args});")
                 continue
 
@@ -435,19 +674,63 @@ def _decompile_method_java(
             else:
                 body.append(f"        {call_expr};")
             continue
+        if op in _JAVA_CAST_OPS:
+            dst, _, src = op_s.partition(",")
+            sv = rval(src)
+            invalidate(dst)
+            body.append(f"        {rname(dst)} = ({_JAVA_CAST_OPS[op]}) {sv};")
+            continue
+        if op.startswith(("cmp-", "cmpl-", "cmpg-")):
+            parts = [p.strip() for p in op_s.split(",")]
+            if len(parts) == 3:
+                a_v, b_v = rval(parts[1]), rval(parts[2])
+                invalidate(parts[0])
+                body.append(f"        {rname(parts[0])} = ({a_v} == {b_v}) ? 0 : (({a_v} < {b_v}) ? -1 : 1);")
+            continue
+        if op.startswith("neg-"):
+            dst, _, src = op_s.partition(",")
+            sv = rval(src)
+            invalidate(dst)
+            body.append(f"        {rname(dst)} = -{sv};")
+            continue
+        if op.startswith("not-"):
+            dst, _, src = op_s.partition(",")
+            sv = rval(src)
+            invalidate(dst)
+            body.append(f"        {rname(dst)} = ~{sv};")
+            continue
+        if op == "monitor-enter":
+            body.append(f"        // monitor-enter ({rval(op_s)})")
+            continue
+        if op == "monitor-exit":
+            body.append(f"        // monitor-exit ({rval(op_s)})")
+            continue
+        if op in ("packed-switch", "sparse-switch"):
+            reg_s = op_s.split(",")[0].strip()
+            body.append(f"        // switch ({rval(reg_s)})")
+            continue
+        if op == "fill-array-data":
+            reg_s = op_s.split(",")[0].strip()
+            body.append(f"        // fill-array-data({rval(reg_s)})")
+            continue
         if any(op.startswith(k + "-") for k in bin_map):
             sym = bin_map[op.split("-", 1)[0]]
             parts = [p.strip() for p in op_s.split(",")]
             if len(parts) == 3:
-                body.append(f"        {rname(parts[0])} = {rval(parts[1])} {sym} {rval(parts[2])};")
+                a_v, b_v = rval(parts[1]), rval(parts[2])
+                invalidate(parts[0])
+                body.append(f"        {rname(parts[0])} = {a_v} {sym} {b_v};")
             elif len(parts) == 2:
-                body.append(f"        {rname(parts[0])} {sym}= {rval(parts[1])};")
+                b_v = rval(parts[1])
+                invalidate(parts[0])
+                body.append(f"        {rname(parts[0])} {sym}= {b_v};")
             continue
 
+    body, _ = _structure_java_body(body, label_prefix="L_")
     return [sig_line] + body + ["    }"]
 
 
-def _parse_full_classes(dex: DexFile, max_classes: int = 120) -> list[dict[str, Any]]:
+def _parse_full_classes(dex: DexFile, max_classes: int = 4000) -> list[dict[str, Any]]:
     """Parse all class_defs with fields, superclasses, and methods for Java generation."""
     methods_by_class: dict[str, list[dict[str, Any]]] = {}
     for m in dex.defined_methods:
@@ -455,7 +738,7 @@ def _parse_full_classes(dex: DexFile, max_classes: int = 120) -> list[dict[str, 
         methods_by_class.setdefault(cls_fqn, []).append(m)
 
     classes: list[dict[str, Any]] = []
-    for i in range(min(dex.class_defs_size, 2000)):
+    for i in range(min(dex.class_defs_size, 10000)):
         off = dex.class_defs_off + i * 32
         if off + 32 > len(dex.data):
             break
@@ -500,12 +783,16 @@ def _parse_full_classes(dex: DexFile, max_classes: int = 120) -> list[dict[str, 
                 "methods": methods_by_class.get(fqn, []),
             }
         )
-        if len(classes) >= max_classes:
-            break
 
-    # Prioritize app classes over framework classes
-    classes.sort(key=lambda c: (1 if c["fqn"].startswith(("android.", "androidx.", "kotlin.", "java.")) else 0, c["fqn"]))
-    return classes
+    # Prioritize app classes with actual methods over framework classes and empty interfaces
+    classes.sort(
+        key=lambda c: (
+            1 if c["fqn"].startswith(("android.", "androidx.", "kotlin.", "kotlinx.", "java.", "com.google.")) else 0,
+            0 if c["methods"] else 1,
+            c["fqn"],
+        )
+    )
+    return classes[:max_classes]
 
 
 def _render_java_class(dex: DexFile, cls: dict[str, Any]) -> str:
@@ -574,7 +861,7 @@ def decompile_apk_project(path: str, selected_file: str | None = None) -> dict[s
             dex = DexFile(dex_bytes)
         except Exception:
             continue
-        for c in _parse_full_classes(dex, max_classes=150):
+        for c in _parse_full_classes(dex, max_classes=4000):
             if c["file_path"] not in cls_by_path:
                 cls_by_path[c["file_path"]] = (dex, c)
                 total_methods += len(c["methods"])
@@ -583,7 +870,9 @@ def decompile_apk_project(path: str, selected_file: str | None = None) -> dict[s
     ordered_paths = list(cls_by_path.keys())
     target = selected_file
     if not target or (target != "AndroidManifest.xml" and target not in cls_by_path):
-        target = ordered_paths[0] if ordered_paths else ("AndroidManifest.xml" if manifest_xml else "")
+        # Prefer first class with actual methods over empty interfaces
+        with_methods = [p for p in ordered_paths if cls_by_path[p][1]["methods"]]
+        target = with_methods[0] if with_methods else (ordered_paths[0] if ordered_paths else ("AndroidManifest.xml" if manifest_xml else ""))
 
     if target == "AndroidManifest.xml" and manifest_xml is not None:
         source = manifest_xml
@@ -628,7 +917,7 @@ def export_apk_java_zip(path: str) -> tuple[str, bytes]:
                 dex = DexFile(dex_bytes)
             except Exception:
                 continue
-            for cls in _parse_full_classes(dex, max_classes=300):
+            for cls in _parse_full_classes(dex, max_classes=4000):
                 if cls["file_path"] in seen_paths:
                     continue
                 seen_paths.add(cls["file_path"])
