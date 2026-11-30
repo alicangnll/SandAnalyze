@@ -109,22 +109,30 @@ def _apply_debugger(ql: Any, debugger: str | None) -> None:
         ql.debugger = str(debugger)
 
 
-def _patch_qiling_pe_loader() -> None:
-    """Guard Qiling's QlLoaderPE.init_imports against DLLs without DIRECTORY_ENTRY_IMPORT (e.g. ntdll.dll)."""
+def _patch_qiling_compat() -> None:
+    """Apply runtime compatibility shims for known Qiling loader/thread bugs."""
+    # 1. Guard QlLoaderPE.init_imports against DLLs without DIRECTORY_ENTRY_IMPORT (e.g. ntdll.dll)
     try:
         from qiling.loader.pe import QlLoaderPE  # type: ignore
 
         orig_init_imports = QlLoaderPE.init_imports
-        if getattr(orig_init_imports, "_sandanalyze_patched", False):
-            return
+        if not getattr(orig_init_imports, "_sandanalyze_patched", False):
+            def safe_init_imports(self: Any, pe: Any, *args: Any, **kwargs: Any):
+                if not hasattr(pe, "DIRECTORY_ENTRY_IMPORT"):
+                    return
+                return orig_init_imports(self, pe, *args, **kwargs)
 
-        def safe_init_imports(self: Any, pe: Any, *args: Any, **kwargs: Any):
-            if not hasattr(pe, "DIRECTORY_ENTRY_IMPORT"):
-                return
-            return orig_init_imports(self, pe, *args, **kwargs)
+            safe_init_imports._sandanalyze_patched = True  # type: ignore[attr-defined]
+            QlLoaderPE.init_imports = safe_init_imports
+    except Exception:
+        pass
 
-        safe_init_imports._sandanalyze_patched = True  # type: ignore[attr-defined]
-        QlLoaderPE.init_imports = safe_init_imports
+    # 2. Guard QlMachoThreadManagement missing .stop() method on iOS/macOS exit
+    try:
+        from qiling.os.macos.thread import QlMachoThreadManagement  # type: ignore
+
+        if not hasattr(QlMachoThreadManagement, "stop"):
+            QlMachoThreadManagement.stop = lambda self: None  # type: ignore[attr-defined]
     except Exception:
         pass
 
@@ -439,7 +447,7 @@ def _run_qiling(config: dict[str, Any]) -> int:
             pass
 
     print(f"[*] Starting Qiling | mode={mode} | debugger={debugger} | host={platform.system()}", flush=True)
-    _patch_qiling_pe_loader()
+    _patch_qiling_compat()
     ql: Any = None
 
     try:
@@ -531,7 +539,6 @@ def _run_qiling(config: dict[str, Any]) -> int:
             kwargs: dict[str, Any] = {"verbose": verbose}
             if mode == "ios_arm64":
                 kwargs["profile"] = {"OS64": {"mmap_address": 0x68000000}}
-                kwargs["multithread"] = True
 
             ql = Qiling([target_bin, *extra_args], rootfs, **kwargs)
             if mode == "ios_arm64":
