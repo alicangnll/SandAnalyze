@@ -27,7 +27,7 @@
 ## 📦 Installation & Usage / Kurulum ve Kullanım
 
 ### ENGLISH
-1. *(Optional, for Windows PE emulation)* Run `dllscollector.bat` as Administrator on a Windows machine and copy the generated `examples/rootfs/x8664_windows` and `examples/rootfs/x86_windows` folders here.
+1. *(Optional, for Windows PE emulation)* Either run `dllscollector.bat` as Administrator on a Windows machine and copy the generated `examples/rootfs/x8664_windows` and `examples/rootfs/x86_windows` folders here, **or** build a working rootfs without Windows using `./examples/scripts/setup_windows_rootfs.sh` (minimal registry hives + Wine PE DLLs).
 2. *(Optional, for macOS emulation)* Run `./dylibcollector_macos.sh` on macOS.
 3. Install Python dependencies:
    ```bash
@@ -41,7 +41,7 @@
    Open **http://127.0.0.1:5050** in your browser. Use `--host` and `--port` (or `HOST` / `PORT` env vars) to customize the bind address.
 
 ### TURKISH
-1. *(İsteğe bağlı — Windows PE emülasyonu için)* Bir Windows bilgisayarda `dllscollector.bat` dosyasını Yönetici olarak çalıştırın ve oluşan `examples/rootfs/x8664_windows` ile `examples/rootfs/x86_windows` klasörlerini projeye kopyalayın.
+1. *(İsteğe bağlı — Windows PE emülasyonu için)* Ya bir Windows bilgisayarda `dllscollector.bat` dosyasını Yönetici olarak çalıştırıp oluşan `examples/rootfs/x8664_windows` ile `examples/rootfs/x86_windows` klasörlerini projeye kopyalayın, **ya da** Windows'a erişiminiz yoksa `./examples/scripts/setup_windows_rootfs.sh` betiğiyle hazır bir rootfs oluşturun (minimal registry hive'ları + Wine PE DLL'leri).
 2. *(İsteğe bağlı — macOS emülasyonu için)* macOS üzerinde `./dylibcollector_macos.sh` betiğini çalıştırın.
 3. Python bağımlılıklarını kurun:
    ```bash
@@ -69,6 +69,14 @@
 ---
 
 ## ⚠️ Troubleshooting / Notlar
+
+**`QlErrorFileNotFound: Windows registry directory not found`**
+
+The Windows rootfs has no registry hives yet. Build one without a Windows machine:
+```bash
+./examples/scripts/setup_windows_rootfs.sh
+```
+This generates minimal registry hives (`Windows/registry/{SYSTEM,SOFTWARE,SAM,SECURITY,HARDWARE,NTUSER.DAT}`) and installs Wine's PE-format system DLLs into `Windows/System32` for both rootfs. For full-fidelity hives collected from a real system, run `dllscollector.bat` on a Windows machine (as Administrator) and copy the generated folders over this setup instead.
 
 **`UC_ERR_FETCH_UNMAPPED`, `UC_ERR_WRITE_UNMAPPED` and related Qiling errors**
 

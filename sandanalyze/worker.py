@@ -44,6 +44,34 @@ def _apply_debugger(ql: Any, debugger: str | None) -> None:
         ql.debugger = str(debugger)
 
 
+def _patch_imports_guard() -> None:
+    """Make the PE loader tolerate DLLs with an unparseable import directory.
+
+    Some PE files (e.g. recent wine-built system DLLs, and rare real Windows
+    ones) declare an import directory whose contents pefile cannot turn into
+    DIRECTORY_ENTRY_IMPORT. Qiling's init_imports crashes with AttributeError
+    on those, aborting emulation. Wrap it so the import stage is skipped
+    instead. The failure happens before the first import is processed, so no
+    partial IAT state needs to be undone.
+    """
+    from qiling.loader import pe as ql_pe
+
+    if getattr(ql_pe.Process.init_imports, "_imports_guard", False):
+        return
+    original = ql_pe.Process.init_imports
+
+    def init_imports_safe(self, pe: Any, is_driver: bool) -> None:
+        try:
+            return original(self, pe, is_driver)
+        except AttributeError as exc:
+            if "DIRECTORY_ENTRY_IMPORT" not in str(exc):
+                raise
+            self.ql.log.debug("Import directory present but not parseable by pefile; skipping imports")
+
+    init_imports_safe._imports_guard = True  # type: ignore[attr-defined]
+    ql_pe.Process.init_imports = init_imports_safe  # type: ignore[method-assign]
+
+
 def run_job(config: dict[str, Any]) -> int:
     try:
         from qiling import Qiling
@@ -59,6 +87,8 @@ def run_job(config: dict[str, Any]) -> int:
             flush=True,
         )
         return 2
+
+    _patch_imports_guard()
 
     class FakeDrive(QlFsMappedObject):
         def read(self, size: int) -> bytes:
