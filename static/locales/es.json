@@ -591,5 +591,9 @@
   "ref.sub-int/lit8": "Resta una constante entera de 8 bits a un registro.",
   "ref.instance-of": "Comprueba si un objeto es instancia de una clase (1 = sí, 0 = no).",
   "ref.new-array": "Reserva un nuevo arreglo del tipo y tamaño especificados.",
-  "btn.export_c": "Exportar .c"
+  "btn.export_c": "Exportar .c",
+  "tree.dotnet": ".NET / CLR (IL)",
+  "tree.gorust": "Go / Rust",
+  "subtip.dotnet": "Análisis .NET / CLR: Analiza metadatos ECMA-335 (#~, #Strings, #US), tipos, referencias y desensambla bytecode CIL/IL para binarios C#.",
+  "subtip.gorust": "Análisis Go / Rust: Extrae funciones desde .gopclntab en Go y versión rustc, crates Cargo y símbolos demangled en Rust."
 }

@@ -392,24 +392,24 @@ def _format_operand(
         ctype = cast_override or "uintptr_t"
         return f"*({ctype} *)({base_reg})"
 
-    # x86/x64 Stack frame local: [rbp - 0x18] / [ebp - 0x8]
-    m_loc = re.search(r"\[\s*(?:rbp|ebp)\s*-\s*0x([0-9a-fA-F]+)\s*\]", s, re.I)
+    # x86/x64 Stack frame local: [rbp - 0x18] / [ebp - 8]
+    m_loc = re.search(r"\[\s*(?:rbp|ebp)\s*-\s*(0x[0-9a-fA-F]+|\d+)\s*\]", s, re.I)
     if m_loc:
-        vname = f"var_{m_loc.group(1).lower()}"
+        vname = f"var_{int(m_loc.group(1), 0):x}"
         locals_set.add(vname)
         return vname
 
-    # x86/x64 Stack frame arg: [rbp + 0x10] / [ebp + 0x8]
-    m_arg = re.search(r"\[\s*(?:rbp|ebp)\s*\+\s*0x([0-9a-fA-F]+)\s*\]", s, re.I)
+    # x86/x64 Stack frame arg: [rbp + 0x10] / [ebp + 8]
+    m_arg = re.search(r"\[\s*(?:rbp|ebp)\s*\+\s*(0x[0-9a-fA-F]+|\d+)\s*\]", s, re.I)
     if m_arg:
-        aname = f"arg_{m_arg.group(1).lower()}"
+        aname = f"arg_{int(m_arg.group(1), 0):x}"
         args_set.add(aname)
         return aname
 
-    # x86/x64 Stack pointer offset: [rsp + 0x20] / [esp + 0x10]
-    m_sp = re.search(r"\[\s*(?:rsp|esp)\s*\+\s*0x([0-9a-fA-F]+)\s*\]", s, re.I)
+    # x86/x64 Stack pointer offset: [rsp + 0x20] / [esp + 4]
+    m_sp = re.search(r"\[\s*(?:rsp|esp)\s*\+\s*(0x[0-9a-fA-F]+|\d+)\s*\]", s, re.I)
     if m_sp:
-        vname = f"stack_{m_sp.group(1).lower()}"
+        vname = f"stack_{int(m_sp.group(1), 0):x}"
         locals_set.add(vname)
         return vname
 
@@ -594,8 +594,8 @@ def _structure_pseudo_c(body_lines: list[str]) -> tuple[list[str], list[dict[str
                                     else_mid = lines[tgt_idx + 1 : end_idx]
                                     if not any(_RE_LABEL_DEF.match(x) for x in else_mid) and _braces_balanced(else_mid):
                                         inv = _invert_condition(cond)
-                                        then_body = ["  " + x if x.strip() else "" for x in mid[:last_k]]
-                                        else_body = ["  " + x if x.strip() else "" for x in else_mid]
+                                        then_body = ["  " + x for x in mid[:last_k] if x.strip()]
+                                        else_body = ["  " + x for x in else_mid if x.strip()]
                                         repl = (
                                             [f"{indent}if ({inv}) {{"]
                                             + then_body
@@ -610,8 +610,14 @@ def _structure_pseudo_c(body_lines: list[str]) -> tuple[list[str], list[dict[str
                                         changed = True
                                         break
                         inv = _invert_condition(cond)
-                        then_body = ["  " + x if x.strip() else "" for x in mid]
-                        repl = [f"{indent}if ({inv}) {{"] + then_body + [f"{indent}}}"]
+                        stripped_mid = [x for x in mid if x.strip()]
+                        # If body is a single `goto loc_Y;`, collapse to a clean one-liner instead of 3-line block
+                        if len(stripped_mid) == 1 and _RE_UNCOND_GOTO.match(stripped_mid[0]):
+                            mug_only = _RE_UNCOND_GOTO.match(stripped_mid[0])
+                            repl = [f"{indent}if ({inv}) goto {mug_only.group(2)};"]
+                        else:
+                            then_body = ["  " + x for x in stripped_mid]
+                            repl = [f"{indent}if ({inv}) {{"] + then_body + [f"{indent}}}"]
                         lines[i : tgt_idx + 1] = repl
                         changed = True
                         break
@@ -781,8 +787,11 @@ def decompile_function(
                     pushed_args.clear()
                 continue
 
-            # Push / Pop (x86 arg tracking)
+            # Push / Pop (skip callee-saved register saves in function prologue)
             if m == "push" and ops:
+                op0_l = ops[0].lower()
+                if blk.get("is_entry") and idx <= 8 and op0_l in ("ebx", "esi", "edi", "rbx", "r12", "r13", "r14", "r15"):
+                    continue
                 pushed_args.append(fmt(ops[0]))
                 continue
             if m == "pop":
@@ -847,7 +856,7 @@ def decompile_function(
                     else:
                         cond = f"{lhs} {cmp_op} {rhs}"
                 else:
-                    cond = f"/* {m} */ flags"
+                    cond = f"{ret_reg} {cmp_op} 0" if cmp_op not in ("< 0", ">= 0") else f"{ret_reg} {cmp_op}"
                 note = " // loop back-edge" if (blk_addr, target) in back_edges else ""
                 body_lines.append(f"  if ({cond}) goto {lbl};{note}")
                 last_cmp = None
@@ -1169,10 +1178,14 @@ def decompile_function(
 
             # 19. Unary Ops (inc, dec, neg, not, div, idiv)
             if m == "inc" and ops:
-                body_lines.append(f"  {fmt(ops[0])}++;")
+                d0 = fmt(ops[0])
+                body_lines.append(f"  {d0}++;")
+                last_cmp = ("cmp", d0, "0")
                 continue
             if m == "dec" and ops:
-                body_lines.append(f"  {fmt(ops[0])}--;")
+                d0 = fmt(ops[0])
+                body_lines.append(f"  {d0}--;")
+                last_cmp = ("cmp", d0, "0")
                 continue
             if m in ("neg", "negs") and ops:
                 dst = fmt(ops[0])
@@ -1189,7 +1202,13 @@ def decompile_function(
             # 20. Fallback inline asm for esoteric instructions
             body_lines.append(f'  __asm("{ins["mnemonic"]} {ins["op_str"]}"); // {ins["address"]}')
 
-    arg_list = ", ".join(f"{ret_type} {a}" for a in sorted(args_set)) or "void"
+    def _off_key(v: str) -> tuple[int, str]:
+        try:
+            return (int(v.split("_", 1)[1], 16), v)
+        except Exception:
+            return (0, v)
+
+    arg_list = ", ".join(f"{ret_type} {a}" for a in sorted(args_set, key=_off_key)) or "void"
     cc_prefix = f"{profile['cc']} " if profile["cc"] else ""
 
     header = [
@@ -1198,7 +1217,7 @@ def decompile_function(
         f"{ret_type} {cc_prefix}{fn_name}({arg_list}) {{",
     ]
     if locals_set:
-        for v in sorted(locals_set):
+        for v in sorted(locals_set, key=_off_key):
             header.append(f"  {ret_type} {v};")
         header.append("")
 

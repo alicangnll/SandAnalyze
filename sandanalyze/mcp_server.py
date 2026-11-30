@@ -84,6 +84,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
                         "elf",
                         "macho",
                         "apk",
+                        "dotnet",
+                        "gorust",
                         "full",
                     ],
                     "description": "Which structural layer to return (default: summary).",
@@ -556,6 +558,10 @@ class SandAnalyzeMCP:
                 return {**base_meta, "macho_info": rep.get("macho_info")}
             if detail == "apk":
                 return {**base_meta, "apk_info": rep.get("apk_info")}
+            if detail == "dotnet":
+                return {**base_meta, "dotnet_info": rep.get("dotnet_info")}
+            if detail == "gorust":
+                return {**base_meta, "gorust_info": rep.get("gorust_info")}
 
             # Default: compact summary + key structure counts
             compact = {

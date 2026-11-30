@@ -1776,4 +1776,42 @@ def inspect_binary(path: str) -> dict[str, Any]:
     else:
         result["disassembly"] = disassemble_bytes(data[:1024], arch="x86", base_addr=0x0)
 
+    # Pure-Python .NET (CLR/CIL) & Go/Rust enrichment
+    if data[:2] == b"MZ":
+        try:
+            from sandanalyze.dotnet_analyzer import inspect_dotnet
+            dn = inspect_dotnet(path)
+            if dn:
+                result["dotnet_info"] = dn
+                result.setdefault("signatures", []).append({
+                    "category": "Runtime / Managed",
+                    "name": f".NET CLR ({dn.get('runtime_version', '')})",
+                    "detail": f"Assembly={dn.get('assembly_name')} | Types={dn['counts']['types']} | Methods={dn['counts']['methods']} | #US={dn['counts']['user_strings']}",
+                })
+        except Exception:
+            pass
+
+    if data[:2] == b"MZ" or data[:4] == b"\x7fELF" or data[:4] in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce", b"\xca\xfe\xba\xbe"):
+        try:
+            from sandanalyze.gorust_analyzer import inspect_go_rust
+            gr = inspect_go_rust(path)
+            if gr:
+                result["gorust_info"] = gr
+                if gr.get("go"):
+                    g = gr["go"]
+                    result.setdefault("signatures", []).append({
+                        "category": "Compiler / Runtime",
+                        "name": f"Go ({g.get('go_version', 'unknown')})",
+                        "detail": f".gopclntab ({g.get('pclntab_version') or 'detected'}) | {g.get('total_functions', 0)} functions",
+                    })
+                if gr.get("rust"):
+                    ru = gr["rust"]
+                    result.setdefault("signatures", []).append({
+                        "category": "Compiler / Runtime",
+                        "name": f"Rust (rustc {ru.get('rustc_version', 'unknown')})",
+                        "detail": f"{ru['counts']['crates']} crates | {ru['counts']['demangled_symbols']} demangled symbols",
+                    })
+        except Exception:
+            pass
+
     return result

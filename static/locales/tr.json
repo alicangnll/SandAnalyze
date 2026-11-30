@@ -591,5 +591,9 @@
   "ref.sub-int/lit8": "Bir registerdan 8-bit sabit tamsayı çıkarır.",
   "ref.instance-of": "Bir nesnenin belirtilen sınıfın örneği olup olmadığını kontrol eder (1 = evet, 0 = hayır).",
   "ref.new-array": "Belirtilen tip ve uzunlukta yeni bir dizi (array) oluşturur.",
-  "btn.export_c": ".c İndir"
+  "btn.export_c": ".c İndir",
+  "tree.dotnet": ".NET / CLR (IL)",
+  "tree.gorust": "Go / Rust",
+  "subtip.dotnet": ".NET / CLR Analizi: C#/VB.NET dosyalarındaki ECMA-335 metadata akışlarını (#~, #Strings, #US), assembly referanslarını ve sınıfları çözer; metotların CIL/IL bayt kodunu string ve token çözümlemesiyle söker.",
+  "subtip.gorust": "Go / Rust Analizi: Go dosyalarında .gopclntab tablosundan sürüm, paketler ve stripped fonksiyon adlarını; Rust dosyalarında rustc sürümü, Cargo crate listesi, kaynak yolları ve demangle edilmiş sembolleri çıkarır (Graph ve Sözde Kod otomatik adlandırılır)."
 }

@@ -230,6 +230,12 @@
               <!-- APK / DEX -> Java Project Decompiler -->
               <div class="die-sep apk-only-tree hidden"></div>
               <button class="die-node apk-only-tree hidden" data-subtab="apk_java"><span class="die-tag">JAV</span><span data-i18n="tree.apk_java">APK &rarr; Java Project</span></button>
+
+              <!-- .NET (CLR / CIL) & Go / Rust Analyzers -->
+              <div class="die-sep dotnet-only-tree hidden"></div>
+              <button class="die-node dotnet-only-tree hidden" data-subtab="dotnet"><span class="die-tag">CLR</span><span data-i18n="tree.dotnet">.NET / CLR (IL)</span></button>
+              <div class="die-sep gorust-only-tree hidden"></div>
+              <button class="die-node gorust-only-tree hidden" data-subtab="gorust"><span class="die-tag">G/R</span><span data-i18n="tree.gorust">Go / Rust</span></button>
             </nav>
 
             <!-- Right Detail Pane -->
@@ -732,6 +738,16 @@
                     <pre class="code-view mono" id="apk-java-source"></pre>
                   </div>
                 </div>
+              </div>
+
+              <!-- .NET (CLR / CIL) ANALYZER -->
+              <div class="subview" id="subtab-dotnet">
+                <div class="activity-scroll" id="insp-dotnet-body"></div>
+              </div>
+
+              <!-- GO / RUST BINARY ANALYZER -->
+              <div class="subview" id="subtab-gorust">
+                <div class="activity-scroll" id="insp-gorust-body"></div>
               </div>
             </div>
           </div>

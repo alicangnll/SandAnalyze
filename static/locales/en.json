@@ -591,5 +591,9 @@
   "ref.sub-int/lit8": "Subtracts an 8-bit constant integer from a register.",
   "ref.instance-of": "Checks if an object is an instance of a given class (1 = true, 0 = false).",
   "ref.new-array": "Allocates a new array of the specified element type and length.",
-  "btn.export_c": "Export .c"
+  "btn.export_c": "Export .c",
+  "tree.dotnet": ".NET / CLR (IL)",
+  "tree.gorust": "Go / Rust",
+  "subtip.dotnet": ".NET / CLR Analysis: Parses ECMA-335 metadata streams (#~, #Strings, #US), assembly references, classes, and disassembles CIL/IL bytecode for C#/VB.NET executables with inline string and token resolution.",
+  "subtip.gorust": "Go / Rust Analysis: Extracts Go toolchain version, packages, and stripped function names from .gopclntab, or Rust rustc version, Cargo crates, source paths, and demangled symbols — automatically feeding real names into Graph & Pseudo-Code."
 }

@@ -591,5 +591,9 @@
   "ref.sub-int/lit8": "يطرح ثابتاً صحيحاً 8-بت من سجل.",
   "ref.instance-of": "يتحقق مما إذا كان الكائن مثيلاً لصنف محدد (1 نعم، 0 لا).",
   "ref.new-array": "ينشئ مصفوفة جديدة بالنوع والطول المحددين.",
-  "btn.export_c": "تصدير .c"
+  "btn.export_c": "تصدير .c",
+  "tree.dotnet": ".NET / CLR (IL)",
+  "tree.gorust": "Go / Rust",
+  "subtip.dotnet": "تحليل .NET / CLR: يفكك بيانات ECMA-335 الوصفية (#~, #Strings, #US) والأصناف والدوال ويفكك بايت كود CIL/IL لملفات C#.",
+  "subtip.gorust": "تحليل Go / Rust: يستخرج أسماء الدوال من .gopclntab في Go، وإصدار rustc وحزم Cargo والرموز المفككة في Rust ويربطها تلقائياً بـ Graph والكود الزائف."
 }

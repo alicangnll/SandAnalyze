@@ -993,6 +993,8 @@ function renderInspection(r) {
   $$("#inspector-tree .elf-only-tree").forEach((el) => el.classList.toggle("hidden", !isElf));
   $$("#inspector-tree .macho-only-tree").forEach((el) => el.classList.toggle("hidden", !isMacho));
   $$("#inspector-tree .apk-only-tree").forEach((el) => el.classList.toggle("hidden", !isApk));
+  $$("#inspector-tree .dotnet-only-tree").forEach((el) => el.classList.toggle("hidden", !r.dotnet_info));
+  $$("#inspector-tree .gorust-only-tree").forEach((el) => el.classList.toggle("hidden", !r.gorust_info));
   state.xrefsData = null;
   state.apkJavaData = null;
   const expJavaBtn = $("#dec-export-java-btn");
@@ -1001,6 +1003,8 @@ function renderInspection(r) {
     expJavaBtn.href = `/api/apk/java/${encodeURIComponent(r.filename)}/download`;
   }
   renderElfMachoViews(r);
+  renderDotnet(r);
+  renderGoRust(r);
   populateDiffSelect();
   loadAnnotations(r.filename);
 
@@ -1377,6 +1381,117 @@ function translateEntropyStatus(status) {
   if (/low/i.test(s)) return t("ent.low", s);
   if (/normal/i.test(s)) return t("ent.normal", s);
   return s || "—";
+}
+
+function renderDotnet(r) {
+  const host = $("#insp-dotnet-body");
+  if (!host) return;
+  const dn = r.dotnet_info;
+  if (!dn) {
+    host.innerHTML = `<div class="empty-line">${escapeHtml(t("dyn.not_available", "Not available."))}</div>`;
+    return;
+  }
+  const c = dn.counts || {};
+  const metaLines = [
+    `Assembly      : ${dn.assembly_name || "—"}`,
+    `Runtime       : ${dn.runtime_version || "—"} (CLR ${dn.clr_version || "—"})`,
+    `Entry Token   : ${dn.entry_point_token || "—"} ${dn.entry_point_name ? `(${dn.entry_point_name})` : ""}`,
+    `Flags         : ${(dn.flags || []).join(", ") || "—"}`,
+    `Streams       : ${(dn.streams || []).map((s) => `${s.name} (${formatBytes(s.size)})`).join(" · ") || "—"}`,
+    `Counts        : Types=${c.types || 0} · Methods=${c.methods || 0} · TypeRefs=${c.type_refs || 0} · MemberRefs=${c.member_refs || 0} · #US=${c.user_strings || 0}`,
+  ].join("\n");
+
+  const blocks = [
+    `<div class="activity-block"><div class="pane-head">.NET / CLR Metadata</div><pre>${escapeHtml(metaLines)}</pre></div>`,
+  ];
+
+  if (dn.assembly_refs?.length) {
+    blocks.push(`<div class="activity-block"><div class="pane-head">Assembly References (${dn.assembly_refs.length})</div><pre>${escapeHtml(dn.assembly_refs.join("\n"))}</pre></div>`);
+  }
+
+  const methodsWithIl = (dn.methods || []).filter((m) => m.il && m.il.length);
+  if (methodsWithIl.length) {
+    const ilText = methodsWithIl
+      .slice(0, 25)
+      .map((m) => {
+        const hdr = `// ${m.name} (${m.token} @ RVA ${m.rva}${m.is_entry ? " [ENTRY]" : ""})`;
+        const body = m.il.map((i) => `  ${i.offset}: ${i.mnemonic.padEnd(14)} ${i.operand}`).join("\n");
+        return `${hdr}\n${body}`;
+      })
+      .join("\n\n");
+    blocks.push(`<div class="activity-block"><div class="pane-head">CIL / IL Method Disassembly (${methodsWithIl.length})</div><pre class="mono">${escapeHtml(ilText)}</pre></div>`);
+  }
+
+  if (dn.types?.length) {
+    blocks.push(`<div class="activity-block"><div class="pane-head">TypeDef (${dn.types.length})</div><pre>${escapeHtml(dn.types.map((x) => `${x.token}  ${x.name}`).join("\n"))}</pre></div>`);
+  }
+
+  if (dn.user_strings?.length) {
+    blocks.push(`<div class="activity-block"><div class="pane-head">#US User Strings (${dn.user_strings.length})</div><pre>${escapeHtml(dn.user_strings.join("\n"))}</pre></div>`);
+  }
+
+  host.innerHTML = blocks.join("");
+}
+
+function renderGoRust(r) {
+  const host = $("#insp-gorust-body");
+  if (!host) return;
+  const gr = r.gorust_info;
+  if (!gr) {
+    host.innerHTML = `<div class="empty-line">${escapeHtml(t("dyn.not_available", "Not available."))}</div>`;
+    return;
+  }
+  const blocks = [];
+  if (gr.go) {
+    const g = gr.go;
+    const hdr = [
+      `Language      : Go`,
+      `Go Version    : ${g.go_version || "unknown"}`,
+      `.gopclntab    : ${g.pclntab_offset || "—"} (format ${g.pclntab_version || "—"})`,
+      `Total Funcs   : ${g.total_functions || 0}`,
+      `BuildInfo     : ${g.has_buildinfo ? "present" : "not found"}`,
+    ].join("\n");
+    blocks.push(`<div class="activity-block"><div class="pane-head">Go Runtime & .gopclntab</div><pre>${escapeHtml(hdr)}</pre></div>`);
+    if (g.packages?.length) {
+      blocks.push(`<div class="activity-block"><div class="pane-head">Packages (${g.packages.length})</div><pre>${escapeHtml(g.packages.map((p) => `${p.name.padEnd(40)} ${p.count} funcs`).join("\n"))}</pre></div>`);
+    }
+    const showFns = (g.user_functions?.length ? g.user_functions : g.all_functions) || [];
+    if (showFns.length) {
+      const rows = showFns
+        .slice(0, 150)
+        .map((fn) => `<tr><td>${escapeHtml(fn.address)}</td><td>${escapeHtml(fn.name)}</td><td><button class="btn-xs gr-jump-dec" data-addr="${escapeHtml(fn.address)}">Pseudo-C</button></td></tr>`)
+        .join("");
+      blocks.push(`<div class="activity-block"><div class="pane-head">Recovered Go Functions (${showFns.length})</div><table class="grid-table mono"><thead><tr><th>Address</th><th>Function</th><th>Jump</th></tr></thead><tbody>${rows}</tbody></table></div>`);
+    }
+  }
+  if (gr.rust) {
+    const ru = gr.rust;
+    const hdr = [
+      `Language      : Rust`,
+      `rustc Version : ${ru.rustc_version || "unknown"}`,
+      `Crates        : ${ru.counts?.crates || 0}`,
+      `Source Paths  : ${ru.counts?.source_paths || 0}`,
+      `Demangled Sym : ${ru.counts?.demangled_symbols || 0}`,
+    ].join("\n");
+    blocks.push(`<div class="activity-block"><div class="pane-head">Rust Toolchain & Metadata</div><pre>${escapeHtml(hdr)}</pre></div>`);
+    if (ru.crates?.length) {
+      blocks.push(`<div class="activity-block"><div class="pane-head">Cargo Crates (${ru.crates.length})</div><pre>${escapeHtml(ru.crates.join("\n"))}</pre></div>`);
+    }
+    if (ru.source_paths?.length) {
+      blocks.push(`<div class="activity-block"><div class="pane-head">Rust Source / Panic Paths (${ru.source_paths.length})</div><pre>${escapeHtml(ru.source_paths.join("\n"))}</pre></div>`);
+    }
+    if (ru.demangled_symbols?.length) {
+      blocks.push(`<div class="activity-block"><div class="pane-head">Demangled Rust Symbols (${ru.demangled_symbols.length})</div><pre>${escapeHtml(ru.demangled_symbols.map((s) => s.demangled).join("\n"))}</pre></div>`);
+    }
+  }
+  host.innerHTML = blocks.join("");
+  $$(".gr-jump-dec").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      if (!state.selectedSample) return;
+      openWindow("decompiler");
+      loadDecompiler(state.selectedSample, btn.dataset.addr, false);
+    })
+  );
 }
 
 function renderSummary(r) {

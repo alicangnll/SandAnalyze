@@ -654,6 +654,16 @@ def analyze_cfg(path: str, target_addr: int | None = None) -> dict[str, Any]:
     known_fns = _extract_pe_known_functions(path, base_va, base_va + len(code))
     if not known_fns:
         known_fns = _extract_elf_known_functions(path, base_va, base_va + len(code))
+    # Enrich with Go .gopclntab function names and demangle Rust symbols
+    try:
+        from sandanalyze.gorust_analyzer import demangle_rust_symbol, extract_go_functions
+        go_fns = extract_go_functions(path)
+        for va, nm in go_fns.items():
+            if base_va <= va < base_va + len(code) and va not in known_fns:
+                known_fns[va] = nm
+        known_fns = {va: demangle_rust_symbol(nm) for va, nm in known_fns.items()}
+    except Exception:
+        pass
     functions = _discover_functions(md, code, base_va, entry_va, arch, known_functions=known_fns)
     start_va = target_addr if target_addr is not None else (functions[0]["addr_int"] if functions else entry_va)
     blocks, edges = _build_function_cfg(md, code, base_va, start_va, arch)
