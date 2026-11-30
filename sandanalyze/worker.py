@@ -11,6 +11,7 @@ import os
 import platform
 import shlex
 import shutil
+import struct
 import sys
 import time
 from collections import defaultdict
@@ -83,6 +84,84 @@ def _new_report(engine: str, mode: str, target: str) -> dict[str, Any]:
         "entry_points": [],
         "errors": [],
     }
+
+
+def _find_elf_so_entry(elf_path: str) -> tuple[int, str, list[tuple[str, int]]]:
+    """Parse ELF32/ELF64 header & .dynsym to find a real runnable entry point for Android .so libraries.
+    Returns (entry_offset, symbol_name, exported_funcs).
+    """
+    try:
+        with open(elf_path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return 0, "", []
+    if len(data) < 64 or data[:4] != b"\x7fELF":
+        return 0, "", []
+    is_64 = data[4] == 2
+    if is_64:
+        e_entry, _e_phoff, e_shoff = struct.unpack_from("<QQQ", data, 24)
+        e_shentsize, e_shnum = struct.unpack_from("<HH", data, 58)
+    else:
+        e_entry, _e_phoff, e_shoff = struct.unpack_from("<III", data, 24)
+        e_shentsize, e_shnum = struct.unpack_from("<HH", data, 46)
+
+    # Parse section headers to locate SHT_DYNSYM (11) and its linked string table
+    shdrs: list[tuple[int, int, int, int, int]] = []
+    if e_shoff and e_shentsize and e_shnum:
+        for i in range(min(e_shnum, 128)):
+            off = e_shoff + i * e_shentsize
+            if off + e_shentsize > len(data):
+                break
+            if is_64:
+                sh_type = struct.unpack_from("<I", data, off + 4)[0]
+                sh_off, sh_size = struct.unpack_from("<QQ", data, off + 24)
+                sh_link = struct.unpack_from("<I", data, off + 40)[0]
+                sh_entsize = struct.unpack_from("<Q", data, off + 56)[0]
+            else:
+                sh_type = struct.unpack_from("<I", data, off + 4)[0]
+                sh_off, sh_size = struct.unpack_from("<II", data, off + 16)
+                sh_link = struct.unpack_from("<I", data, off + 24)[0]
+                sh_entsize = struct.unpack_from("<I", data, off + 36)[0]
+            shdrs.append((sh_type, sh_off, sh_size, sh_link, sh_entsize))
+
+    exported: list[tuple[str, int]] = []
+    for sh_type, sh_off, sh_size, sh_link, sh_entsize in shdrs:
+        if sh_type not in (2, 11) or not sh_entsize or sh_link >= len(shdrs):
+            continue
+        _, str_off, str_size, _, _ = shdrs[sh_link]
+        if str_off + str_size > len(data):
+            continue
+        strtab = data[str_off : str_off + str_size]
+        count = min(sh_size // sh_entsize, 4096)
+        for j in range(count):
+            eo = sh_off + j * sh_entsize
+            if eo + sh_entsize > len(data):
+                break
+            if is_64:
+                st_name, st_info, _st_other, st_shndx, st_value, _st_size = struct.unpack_from("<IBBHQQ", data, eo)
+            else:
+                st_name, st_value, _st_size, st_info, _st_other, st_shndx = struct.unpack_from("<IIIBBH", data, eo)
+            st_type = st_info & 0xF
+            if st_value == 0 or st_shndx == 0 or st_type != 2:  # STT_FUNC = 2
+                continue
+            if st_name < len(strtab):
+                end = strtab.find(b"\x00", st_name)
+                nm = strtab[st_name : end if end != -1 else st_name + 128].decode("utf-8", errors="replace")
+                if nm and not nm.startswith(("__cxa_", "_init", "_fini", "__aeabi_")):
+                    exported.append((nm, st_value))
+
+    if e_entry:
+        return e_entry, "_start", exported
+    # Priority: JNI_OnLoad -> Java_* JNI methods -> first exported function
+    for nm, va in exported:
+        if nm == "JNI_OnLoad":
+            return va, nm, exported
+    for nm, va in exported:
+        if nm.startswith("Java_"):
+            return va, nm, exported
+    if exported:
+        return exported[0][1], exported[0][0], exported
+    return 0, "", exported
 
 
 def _ensure_bin_copy(src_path: str, rootfs: str) -> str:
@@ -532,14 +611,28 @@ def _run_qiling(config: dict[str, Any]) -> int:
                 for lib in native_libs:
                     report["file_access"].append({"api": "apk_native_lib", "params": lib})
 
-                # Pick best matching native .so for Qiling emulation
+                # Pick best matching native .so for Qiling emulation (prefer app/security libs over generic runtime libs)
+                _BOILERPLATE_SO = (
+                    "libdatastore_shared_counter.so",
+                    "libc++_shared.so",
+                    "libflutter.so",
+                    "libhermes.so",
+                    "libjsi.so",
+                    "libfbjni.so",
+                )
                 preferred_abi = "arm64-v8a" if is_64 else "armeabi-v7a"
-                chosen_lib = next((n for n in native_libs if n["abi"] == preferred_abi), None)
-                if chosen_lib is None:
-                    chosen_lib = next((n for n in native_libs if n["abi"] in ("arm64-v8a", "armeabi-v7a", "armeabi")), None)
-                    if chosen_lib is not None:
-                        is_64 = chosen_lib["abi"] == "arm64-v8a"
-                        print(f"[*] Switching emulation ABI to {chosen_lib['abi']} ({'64-bit' if is_64 else '32-bit'})", flush=True)
+
+                def _so_rank(item: dict[str, Any]) -> tuple[int, int, str]:
+                    bn = os.path.basename(item["name"]).lower()
+                    abi_rank = 0 if item["abi"] == preferred_abi else (1 if item["abi"] in ("arm64-v8a", "armeabi-v7a", "armeabi") else 2)
+                    bp_rank = 1 if (bn in _BOILERPLATE_SO or bn.startswith("libandroidx")) else 0
+                    return (abi_rank, bp_rank, bn)
+
+                arm_libs = [n for n in native_libs if n["abi"] in ("arm64-v8a", "armeabi-v7a", "armeabi")]
+                chosen_lib = sorted(arm_libs, key=_so_rank)[0] if arm_libs else None
+                if chosen_lib is not None and chosen_lib["abi"] != preferred_abi:
+                    is_64 = chosen_lib["abi"] == "arm64-v8a"
+                    print(f"[*] Switching emulation ABI to {chosen_lib['abi']} ({'64-bit' if is_64 else '32-bit'})", flush=True)
 
                 if chosen_lib is None:
                     # Deep Multi-DEX behavioral & API call analysis so Sandbox APIs/Alerts/IOCs tabs are populated
@@ -636,8 +729,17 @@ def _run_qiling(config: dict[str, Any]) -> int:
 
             env = {"ANDROID_DATA": "/data", "ANDROID_ROOT": "/system"}
             profile_key = "OS64" if is_64 else "OS32"
-            # Avoid gevent greenlet + Unicorn JIT SIGILL crashes on macOS Apple Silicon
-            use_mt = platform.system() == "Linux"
+            # Detect shared libraries (.so with e_entry == 0) so we jump to a real exported symbol instead of the ELF header!
+            so_entry_off, so_entry_name, so_exports = _find_elf_so_entry(target_bin)
+            is_shared_lib = target_bin.lower().endswith(".so") or (so_entry_name not in ("", "_start"))
+            if is_shared_lib and so_exports:
+                print(
+                    f"[+] ELF .so exports ({len(so_exports)}): {', '.join(nm for nm, _ in so_exports[:8])}",
+                    flush=True,
+                )
+
+            # Avoid gevent greenlet + Unicorn JIT crashes on macOS or direct .so symbol invocation
+            use_mt = (platform.system() == "Linux") and not is_shared_lib
             try:
                 ql = Qiling(
                     [target_bin, *extra_args],
@@ -654,9 +756,69 @@ def _run_qiling(config: dict[str, Any]) -> int:
 
                     ql.os.set_syscall("futex", my_syscall_futex)
                 ql.add_fs_mapper("/proc/self/task/2000/maps", FakeMaps(ql))
+
+                # Enable ARM64 VFP/NEON so FP/SIMD ops never trap with intno=0x1
+                if is_64:
+                    try:
+                        if hasattr(ql.arch, "enable_vfp"):
+                            ql.arch.enable_vfp()
+                        else:
+                            from unicorn.arm64_const import UC_ARM64_REG_CPACR_EL1  # type: ignore
+
+                            cpacr = ql.uc.reg_read(UC_ARM64_REG_CPACR_EL1)
+                            ql.uc.reg_write(UC_ARM64_REG_CPACR_EL1, cpacr | (0x3 << 20))
+                    except Exception:
+                        pass
+
+                # Graceful CPU interrupt hook so unhandled interrupts stop cleanly without raw gevent tracebacks
+                def _safe_intr_hook(ql_inst: Qiling, intno: int) -> None:
+                    pc = getattr(ql_inst.arch.regs, "arch_pc", 0)
+                    print(f"[*] Stopped on CPU interrupt 0x{intno:x} @ 0x{pc:x}", flush=True)
+                    ql_inst.emu_stop()
+
+                try:
+                    ql.hook_intr(_safe_intr_hook)
+                except Exception:
+                    pass
+
                 attach_telemetry(ql)
                 _apply_debugger(ql, debugger)
-                ql.run(timeout=timeout) if timeout > 0 else ql.run()
+
+                if is_shared_lib and so_entry_off:
+                    load_base = getattr(ql.loader, "load_address", 0) or 0x555555554000
+                    begin_addr = load_base + so_entry_off
+                    # Map a safe scratch page for dummy JNIEnv*/JavaVM*/args and a clean return trampoline
+                    scratch = 0x70000000
+                    try:
+                        if not ql.mem.is_mapped(scratch, 0x4000):
+                            ql.mem.map(scratch, 0x4000, info="[jni_scratch]")
+                        # Fill a dummy pointer table at scratch so dereferencing JNIEnv->func doesn't immediately unmap-fault
+                        exit_addr = scratch + 0x3F00
+                        ql.mem.write(exit_addr, b"\x1f\x20\x03\xd5" if is_64 else b"\x00\xf0\x20\xe3")  # NOP
+                        if is_64:
+                            ql.arch.regs.x0 = scratch + 0x100
+                            ql.arch.regs.x1 = scratch + 0x200
+                            ql.arch.regs.x2 = 0
+                            ql.arch.regs.x3 = 0
+                            ql.arch.regs.x30 = exit_addr
+                        else:
+                            ql.arch.regs.r0 = scratch + 0x100
+                            ql.arch.regs.r1 = scratch + 0x200
+                            ql.arch.regs.r2 = 0
+                            ql.arch.regs.r3 = 0
+                            ql.arch.regs.lr = exit_addr
+                    except Exception:
+                        exit_addr = 0
+                    print(
+                        f"[+] Emulating exported .so symbol {so_entry_name} @ 0x{begin_addr:x} (base=0x{load_base:x} + 0x{so_entry_off:x})",
+                        flush=True,
+                    )
+                    if timeout > 0:
+                        ql.run(begin=begin_addr, end=exit_addr, timeout=timeout)
+                    else:
+                        ql.run(begin=begin_addr, end=exit_addr)
+                else:
+                    ql.run(timeout=timeout) if timeout > 0 else ql.run()
             except Exception as apk_emu_exc:
                 if is_apk:
                     print(
