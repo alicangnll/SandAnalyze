@@ -4599,6 +4599,56 @@ function initTabCompletions() {
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideCard(); });
 })();
 
+function initPaneSplitters() {
+  const specs = [
+    { splitSel: ".graph-split", leftSel: ".graph-funcs-pane", defW: 240, minW: 150 },
+    { splitSel: ".apk-java-split", leftSel: ".apk-java-files", defW: 240, minW: 150 },
+    { splitSel: ".die-split", leftSel: ".die-tree", defW: 176, minW: 130 },
+    { splitSel: ".sandbox-split", leftSel: ".config-pane", defW: 280, minW: 180 },
+  ];
+  for (const spec of specs) {
+    $$(spec.splitSel).forEach((splitEl) => {
+      const leftEl = splitEl.querySelector(`:scope > ${spec.leftSel}`);
+      if (!leftEl || leftEl.querySelector(":scope > .pane-splitter")) return;
+      if (getComputedStyle(leftEl).position === "static") leftEl.style.position = "relative";
+      const handle = document.createElement("div");
+      handle.className = "pane-splitter";
+      handle.title = "Drag to resize panel (double-click to reset)";
+      leftEl.appendChild(handle);
+
+      handle.addEventListener("dblclick", () => {
+        splitEl.style.gridTemplateColumns = `${spec.defW}px minmax(0, 1fr)`;
+      });
+
+      handle.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        const startX = e.clientX;
+        const startW = leftEl.getBoundingClientRect().width;
+        const maxW = Math.max(spec.minW + 80, Math.min(720, splitEl.getBoundingClientRect().width - 200));
+        handle.classList.add("dragging");
+        document.body.style.cursor = "col-resize";
+        document.body.style.userSelect = "none";
+
+        const onMove = (ev) => {
+          const nextW = Math.max(spec.minW, Math.min(maxW, Math.round(startW + (ev.clientX - startX))));
+          splitEl.style.gridTemplateColumns = `${nextW}px minmax(0, 1fr)`;
+        };
+        const onUp = () => {
+          handle.classList.remove("dragging");
+          document.body.style.cursor = "";
+          document.body.style.userSelect = "";
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+    });
+  }
+}
+
+initPaneSplitters();
+
 /* Init */
 $("#lang-select")?.addEventListener("change", (e) => {
   loadLanguage(e.target.value, true);

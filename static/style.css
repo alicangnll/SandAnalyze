@@ -373,7 +373,7 @@ code, .mono { font-family: var(--mono); }
 .win.pane-collapsed .sandbox-split,
 .win.pane-collapsed .graph-split,
 .win.pane-collapsed .die-split {
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) !important;
 }
 
 .win.pane-collapsed .config-pane,
@@ -1275,12 +1275,14 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
 /* IDA-style Control Flow Graph */
 .graph-split {
   display: grid;
-  grid-template-columns: 220px 1fr;
+  grid-template-columns: 240px minmax(0, 1fr);
   flex: 1;
   min-height: 0;
 }
 
 .graph-funcs-pane {
+  position: relative;
+  min-width: 0;
   border-right: 1px solid var(--border);
   background: var(--surface);
   display: flex;
@@ -1314,7 +1316,30 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   background: #1f1f26;
   box-shadow: inset 2px 0 0 var(--text);
 }
-.fn-addr { color: var(--dim); font-size: 10.5px; }
+.fn-row > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fn-addr { color: var(--dim); font-size: 10.5px; flex-shrink: 0; }
+
+/* Draggable horizontal pane splitter for all split sidebars */
+.pane-splitter {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 15;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+.pane-splitter:hover,
+.pane-splitter.dragging {
+  background: rgba(161, 161, 170, 0.35);
+}
 
 .graph-canvas-pane {
   display: flex;
@@ -1836,6 +1861,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
 }
 
 .apk-java-files {
+  position: relative;
   border-right: 1px solid var(--border);
   background: var(--surface);
   overflow-y: auto;
