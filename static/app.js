@@ -19,6 +19,8 @@ const state = {
   cfgPanX: 20,
   cfgPanY: 20,
   cfgZoom: 1,
+  decData: null,
+  decLoadedFor: null,
   topZ: 20,
   aiMessages: [],
 };
@@ -47,6 +49,86 @@ function escapeHtml(str) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+/* Theme-Matched Assembly & Pseudo-C Syntax Highlighters */
+function asmMnemonicClass(mnemonic) {
+  const m = (mnemonic || "").toLowerCase();
+  if (/^(call|lcall|bl|blx|blr|syscall|int|svc)$/.test(m)) return "asm-mnem-call";
+  if (/^(ret|retn|retf|iret|iretd|iretq|bx|hlt|ud2)$/.test(m)) return "asm-mnem-ret";
+  if (/^(j[a-z]+|loop[a-z]*|b(\.[a-z]+)?|br|cbz|cbnz|tbz|tbnz)$/.test(m)) return "asm-mnem-jmp";
+  if (/^(cmp|test|tst|cmn|ucomisd|comisd|set[a-z]+|cmov[a-z]+)$/.test(m)) return "asm-mnem-cmp";
+  if (/^(push|pop|pusha|popa|pushf|popf|enter|leave|stp|ldp)$/.test(m)) return "asm-mnem-stack";
+  if (/^(mov[a-z]*|lea|xchg|ldr[a-z]*|str[a-z]*|adrp?)$/.test(m)) return "asm-mnem-mov";
+  return "asm-mnem-arith";
+}
+
+function highlightAsmMnemonic(mnemonic) {
+  return `<span class="${asmMnemonicClass(mnemonic)}">${escapeHtml(mnemonic)}</span>`;
+}
+
+function highlightAsmOperands(opStr) {
+  const raw = String(opStr ?? "");
+  if (!raw) return "";
+  const tokenRe = /\b(?:byte|word|dword|qword|xmmword|ymmword|tbyte)\s+ptr\b|(?:#?-?0x[0-9a-fA-F]+\b)|(?:#-?\d+\b)|[\[\],+\-*:]|\b(?:r(?:[0-9]|1[0-5])[dwb]?|e?[abcd]x|e?[sd]i|e?[sb]p|e?ip|r[abcd]x|r[sd]i|r[sb]p|rip|[abcd][hl]|[cdefgs]s|xmm\d+|ymm\d+|zmm\d+|st\d?|x(?:[0-2]?\d|30)|w(?:[0-2]?\d|30)|sp|lr|pc|fp|xzr|wzr)\b/gi;
+  let out = "";
+  let last = 0;
+  let m;
+  while ((m = tokenRe.exec(raw)) !== null) {
+    if (m.index > last) out += escapeHtml(raw.slice(last, m.index));
+    const tok = m[0];
+    if (/ptr$/i.test(tok)) {
+      out += `<span class="asm-size">${escapeHtml(tok)}</span>`;
+    } else if (/^#?-?0x|^#-?\d/.test(tok)) {
+      out += `<span class="asm-imm">${escapeHtml(tok)}</span>`;
+    } else if (/^[\[\]]$/.test(tok)) {
+      out += `<span class="asm-mem">${escapeHtml(tok)}</span>`;
+    } else if (/^[,+\-*:]$/.test(tok)) {
+      out += `<span class="asm-punct">${escapeHtml(tok)}</span>`;
+    } else {
+      out += `<span class="asm-reg">${escapeHtml(tok)}</span>`;
+    }
+    last = tokenRe.lastIndex;
+  }
+  if (last < raw.length) out += escapeHtml(raw.slice(last));
+  return out;
+}
+
+function highlightPseudoC(code) {
+  const lines = String(code || "").split("\n");
+  const tokRe = /(\/\/.*$|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|\b(?:if|else|goto|return|while|for|do|switch|case|break|continue|__asm)\b|\b(?:void|int8_t|int16_t|int32_t|int64_t|uint8_t|uint16_t|uint32_t|uint64_t|uintptr_t|char|int|long|unsigned|signed|bool)\b|\bloc_[0-9a-fA-F]+:|\b(?:0x[0-9a-fA-F]+|\d+)\b|\b([A-Za-z_][A-Za-z0-9_]*)(?=\s*\())/g;
+  return lines
+    .map((line, i) => {
+      let html = "";
+      let last = 0;
+      tokRe.lastIndex = 0;
+      let m;
+      while ((m = tokRe.exec(line)) !== null) {
+        if (m.index > last) html += escapeHtml(line.slice(last, m.index));
+        const tok = m[0];
+        if (tok.startsWith("//") || tok.startsWith("/*")) {
+          html += `<span class="c-cmt">${escapeHtml(tok)}</span>`;
+        } else if (tok.startsWith('"')) {
+          html += `<span class="c-str">${escapeHtml(tok)}</span>`;
+        } else if (/^loc_[0-9a-fA-F]+:$/.test(tok)) {
+          html += `<span class="c-lbl">${escapeHtml(tok)}</span>`;
+        } else if (/^(?:if|else|goto|return|while|for|do|switch|case|break|continue|__asm)$/.test(tok)) {
+          html += `<span class="c-kw">${escapeHtml(tok)}</span>`;
+        } else if (/^(?:void|int8_t|int16_t|int32_t|int64_t|uint8_t|uint16_t|uint32_t|uint64_t|uintptr_t|char|int|long|unsigned|signed|bool)$/.test(tok)) {
+          html += `<span class="c-type">${escapeHtml(tok)}</span>`;
+        } else if (/^(?:0x[0-9a-fA-F]+|\d+)$/.test(tok)) {
+          html += `<span class="c-num">${escapeHtml(tok)}</span>`;
+        } else if (m[1]) {
+          html += `<span class="c-fn">${escapeHtml(tok)}</span>`;
+        } else {
+          html += escapeHtml(tok);
+        }
+        last = tokRe.lastIndex;
+      }
+      if (last < line.length) html += escapeHtml(line.slice(last));
+      return `<span class="code-line"><span class="code-ln">${i + 1}</span>${html}</span>`;
+    })
+    .join("");
 }
 
 async function api(url, options = {}) {
@@ -148,6 +230,9 @@ function openWindow(winId, snapIfHidden = null) {
   saveWindowLayout();
   if (winId === "graph" && state.selectedSample && state.cfgLoadedFor !== state.selectedSample) {
     loadCfg(state.selectedSample);
+  }
+  if (winId === "decompiler" && state.selectedSample && state.decLoadedFor !== state.selectedSample) {
+    loadDecompiler(state.selectedSample);
   }
 }
 
@@ -460,6 +545,10 @@ function updateSelectedTargetUI() {
     $("#graph-empty").classList.remove("hidden");
     state.cfgData = null;
     state.cfgLoadedFor = null;
+    $("#dec-workspace").classList.add("hidden");
+    $("#dec-empty").classList.remove("hidden");
+    state.decData = null;
+    state.decLoadedFor = null;
     return;
   }
 
@@ -536,8 +625,12 @@ async function selectSample(filename) {
     renderInspection(report);
     updateSelectedTargetUI();
     state.cfgLoadedFor = null;
+    state.decLoadedFor = null;
     if ($("#win-graph").classList.contains("open")) {
       loadCfg(filename);
+    }
+    if ($("#win-decompiler").classList.contains("open")) {
+      loadDecompiler(filename);
     }
   } catch (err) {
     showToast(`Inspection failed: ${err.message}`);
@@ -569,8 +662,8 @@ function renderInspection(r) {
           <tr>
             <td class="asm-addr">${escapeHtml(i.address)}</td>
             <td class="asm-bytes">${escapeHtml(i.bytes)}</td>
-            <td class="asm-mnem">${escapeHtml(i.mnemonic)}</td>
-            <td class="asm-op">${escapeHtml(i.op_str)}</td>
+            <td class="asm-mnem">${highlightAsmMnemonic(i.mnemonic)}</td>
+            <td class="asm-op">${highlightAsmOperands(i.op_str)}</td>
           </tr>`
         )
         .join("")
@@ -1614,8 +1707,8 @@ $("#sc-disasm-btn").addEventListener("click", async () => {
             <tr>
               <td class="asm-addr">${escapeHtml(i.address)}</td>
               <td class="asm-bytes">${escapeHtml(i.bytes)}</td>
-              <td class="asm-mnem">${escapeHtml(i.mnemonic)}</td>
-              <td class="asm-op">${escapeHtml(i.op_str)}</td>
+              <td class="asm-mnem">${highlightAsmMnemonic(i.mnemonic)}</td>
+              <td class="asm-op">${highlightAsmOperands(i.op_str)}</td>
             </tr>`
           )
           .join("")
@@ -2046,10 +2139,10 @@ function renderCfgGraph(data) {
           const isClickableCall = ins.kind === "call" && ins.target && knownFnAddrs.has(ins.target.toLowerCase());
           const opHtml = isClickableCall
             ? `<span class="cfg-call-link" data-jump="${escapeHtml(ins.target)}">${escapeHtml(ins.op_str)}</span>`
-            : escapeHtml(ins.op_str);
+            : highlightAsmOperands(ins.op_str);
           return `<div class="cfg-insn">
             <span class="cfg-insn-addr">${escapeHtml(ins.address)}</span>
-            <span class="cfg-insn-mnem k-${escapeHtml(ins.kind)}">${escapeHtml(ins.mnemonic)}</span>
+            <span class="cfg-insn-mnem">${highlightAsmMnemonic(ins.mnemonic)}</span>
             <span class="cfg-insn-op">${opHtml}</span>
           </div>`;
         })
@@ -2117,7 +2210,10 @@ function renderCfgGraph(data) {
   let sx = 0, sy = 0, ox = 0, oy = 0;
 
   vp.addEventListener("mousedown", (e) => {
-    if (e.target.closest(".cfg-block")) return;
+    if (e.button !== 0) return;
+    if (e.target.closest(".cfg-call-link")) return;
+    e.preventDefault();
+    window.getSelection?.()?.removeAllRanges?.();
     dragging = true;
     sx = e.clientX;
     sy = e.clientY;
@@ -2128,6 +2224,7 @@ function renderCfgGraph(data) {
 
   window.addEventListener("mousemove", (e) => {
     if (!dragging) return;
+    e.preventDefault();
     state.cfgPanX = ox + (e.clientX - sx);
     state.cfgPanY = oy + (e.clientY - sy);
     applyCfgTransform();
@@ -2161,7 +2258,97 @@ function renderCfgGraph(data) {
     applyCfgTransform();
   });
   $("#cfg-fit-btn").addEventListener("click", fitCfgToViewport);
+  $("#cfg-to-decompiler-btn").addEventListener("click", () => {
+    if (!state.selectedSample) return;
+    const addr = state.cfgData?.active_function?.address || null;
+    openWindow("decompiler");
+    loadDecompiler(state.selectedSample, addr);
+  });
 })();
+
+/* IDA-Style Pseudo-Code Decompiler */
+async function loadDecompiler(filename, addr = null) {
+  if (!filename) return;
+  try {
+    const qs = addr ? `?addr=${encodeURIComponent(addr)}` : "";
+    const data = await api(`/api/decompile/${encodeURIComponent(filename)}${qs}`);
+    state.decData = data;
+    state.decLoadedFor = filename;
+    $("#dec-empty").classList.add("hidden");
+    $("#dec-workspace").classList.remove("hidden");
+    renderDecFunctions();
+    renderDecompiler(data);
+  } catch (err) {
+    showToast(`Decompiler error: ${err.message}`);
+  }
+}
+
+function renderDecFunctions() {
+  const fns = state.decData?.functions || [];
+  const activeAddr = state.decData?.active_function?.address;
+  const q = ($("#dec-fn-search").value || "").toLowerCase();
+  const filtered = q ? fns.filter((f) => f.name.toLowerCase().includes(q) || f.address.toLowerCase().includes(q)) : fns;
+  $("#dec-fn-count").textContent = String(filtered.length);
+
+  $("#dec-fn-list").innerHTML = filtered.length
+    ? filtered
+        .map(
+          (f) => `
+          <div class="fn-row dec-fn-row ${f.address === activeAddr ? "active" : ""}" data-addr="${escapeHtml(f.address)}">
+            <span>${escapeHtml(f.name)}</span>
+            <span class="fn-addr">${escapeHtml(f.address)}</span>
+          </div>`
+        )
+        .join("")
+    : `<div class="empty-line">No functions found.</div>`;
+
+  $$(".dec-fn-row").forEach((row) =>
+    row.addEventListener("click", () => loadDecompiler(state.selectedSample, row.dataset.addr))
+  );
+}
+
+function renderDecompiler(data) {
+  const fn = data.active_function || {};
+  $("#dec-active-fn").textContent = `${fn.name || "—"} (${fn.address || "—"})`;
+  $("#dec-stats").textContent = `${data.arch || ""} · ${data.block_count || 0} blocks · ${data.instruction_count || 0} insns`;
+  $("#dec-code-output").innerHTML = highlightPseudoC(data.pseudo_code || "");
+
+  const asm = data.assembly || [];
+  $("#dec-asm-output").innerHTML = asm
+    .map(
+      (ins, idx) =>
+        `<span class="code-line"><span class="code-ln">${idx + 1}</span><span class="asm-addr">${escapeHtml(ins.address)}</span>  ${highlightAsmMnemonic(ins.mnemonic.padEnd(8))} ${highlightAsmOperands(ins.op_str)}</span>`
+    )
+    .join("");
+}
+
+$("#dec-fn-search").addEventListener("input", renderDecFunctions);
+
+$("#dec-split-asm-btn").addEventListener("click", (e) => {
+  const pane = $("#dec-asm-pane");
+  const split = $("#dec-code-split");
+  const showing = pane.classList.toggle("hidden");
+  split.classList.toggle("with-asm", !showing);
+  e.currentTarget.textContent = showing ? "Show ASM" : "Hide ASM";
+});
+
+$("#dec-to-graph-btn").addEventListener("click", () => {
+  if (!state.selectedSample) return;
+  const addr = state.decData?.active_function?.address || null;
+  openWindow("graph");
+  loadCfg(state.selectedSample, addr);
+});
+
+$("#dec-copy-btn").addEventListener("click", async () => {
+  const code = state.decData?.pseudo_code;
+  if (!code) return;
+  try {
+    await navigator.clipboard.writeText(code);
+    showToast("Pseudo-C copied to clipboard");
+  } catch {
+    showToast("Copy failed");
+  }
+});
 
 /* AI Assistant (MCP-Connected, .env-only credentials, auto model list) */
 const AI_CFG_KEY = "sandanalyze_ai_cfg_v3";
@@ -2664,6 +2851,12 @@ function initTabCompletions() {
   attachTabComplete(
     $("#graph-fn-search"),
     () => (state.cfgData?.functions || []).flatMap((f) => [f.name, f.address]),
+    { tokenMode: false }
+  );
+
+  attachTabComplete(
+    $("#dec-fn-search"),
+    () => (state.decData?.functions || []).flatMap((f) => [f.name, f.address]),
     { tokenMode: false }
   );
 

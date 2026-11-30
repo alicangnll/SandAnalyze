@@ -1290,6 +1290,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   position: relative;
   overflow: hidden;
   cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
   background-image: radial-gradient(#1f1f26 1px, transparent 1px);
   background-size: 20px 20px;
 }
@@ -1300,6 +1302,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   top: 0;
   left: 0;
   transform-origin: 0 0;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .cfg-edges {
@@ -1324,10 +1328,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   font-family: var(--mono);
   font-size: 11px;
   line-height: 18px;
-  user-select: text;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .cfg-block.entry {
-  border-color: #60a5fa;
+  border-color: #71717a;
 }
 
 .cfg-block-head {
@@ -1343,8 +1348,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   justify-content: space-between;
 }
 .cfg-block.entry .cfg-block-head {
-  background: #172033;
-  color: #93c5fd;
+  background: #23232c;
+  color: #e4e4e7;
 }
 
 .cfg-block-body {
@@ -1636,6 +1641,101 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+/* Theme-Matched Assembly & Pseudo-C Syntax Highlighting */
+.asm-mnem-call { color: #e2b86b; font-weight: 600; }
+.asm-mnem-jmp  { color: #93b4d8; font-weight: 600; }
+.asm-mnem-ret  { color: #d98282; font-weight: 600; }
+.asm-mnem-cmp  { color: #b5a6d6; font-weight: 600; }
+.asm-mnem-stack { color: #8cb89f; font-weight: 600; }
+.asm-mnem-arith { color: #d4d4d8; font-weight: 600; }
+.asm-mnem-mov  { color: #e4e4e7; font-weight: 600; }
+
+.asm-reg  { color: #a5b8d0; }
+.asm-imm  { color: #9fc4a8; }
+.asm-mem  { color: #c7b599; }
+.asm-size { color: #71717a; }
+.asm-punct { color: #5c5c66; }
+
+/* Decompiler (Pseudo-Code) Window */
+.dec-main-pane {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.dec-code-split {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.dec-code-split.with-asm {
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+}
+
+.dec-code-scroll,
+.dec-asm-scroll {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg);
+}
+
+.dec-asm-scroll {
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
+
+.dec-asm-scroll .code-view {
+  flex: 1;
+  overflow: auto;
+}
+
+.code-view {
+  margin: 0;
+  padding: 10px 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+  white-space: pre;
+  tab-size: 2;
+}
+
+.code-line {
+  display: block;
+  padding: 0 12px 0 0;
+}
+
+.code-line:hover {
+  background: #151519;
+}
+
+.code-ln {
+  display: inline-block;
+  width: 44px;
+  padding-right: 12px;
+  text-align: right;
+  color: #46464f;
+  user-select: none;
+}
+
+/* Pseudo-C Matte Dark Tokens */
+.c-kw   { color: #b5a6d6; font-weight: 500; }
+.c-type { color: #93b4d8; }
+.c-fn   { color: #e2b86b; }
+.c-num  { color: #9fc4a8; }
+.c-str  { color: #c7b599; }
+.c-cmt  { color: #5c5c66; font-style: italic; }
+.c-lbl  { color: #d98282; font-weight: 500; }
+.c-var  { color: #d4d4d8; }
 
 /* Toast */
 .toast {

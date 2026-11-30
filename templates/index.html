@@ -18,6 +18,7 @@
       <nav class="nav-tabs" role="tablist">
         <button class="nav-tab active" data-win="inspector">Inspector</button>
         <button class="nav-tab" data-win="graph">Graph</button>
+        <button class="nav-tab" data-win="decompiler">Pseudo-Code</button>
         <button class="nav-tab" data-win="yara">YARA</button>
         <button class="nav-tab" data-win="sandbox">Sandbox</button>
         <button class="nav-tab" data-win="qdb">QDB</button>
@@ -535,6 +536,7 @@
                 <span class="mono muted" id="cfg-zoom-label">100%</span>
                 <button class="btn-xs" id="cfg-zoom-in">+</button>
                 <button class="btn-xs" id="cfg-fit-btn">Fit</button>
+                <button class="btn-xs" id="cfg-to-decompiler-btn" title="Decompile this function to Pseudo-C">Pseudo-C</button>
               </div>
             </div>
             <div class="cfg-viewport" id="cfg-viewport">
@@ -545,6 +547,72 @@
             </div>
           </div>
         </div>
+        </div>
+        <div class="win-resize"></div>
+      </section>
+
+      <!-- DECOMPILER (IDA-STYLE PSEUDO-CODE) WINDOW -->
+      <section class="win" id="win-decompiler" data-win="decompiler">
+        <div class="win-titlebar">
+          <div class="win-title-left">
+            <button class="win-btn win-pane-toggle" data-toggle-pane="win-decompiler" data-pane-label="Functions" title="Hide/Show Functions sidebar">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
+              <span>Hide Functions</span>
+            </button>
+            <span class="win-title">Pseudo-Code (Decompiler)</span>
+          </div>
+          <div class="win-controls">
+            <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
+            <button class="win-btn" data-snap="tr" title="Top-Right">TR</button>
+            <button class="win-btn" data-snap="bl" title="Bottom-Left">BL</button>
+            <button class="win-btn" data-snap="br" title="Bottom-Right">BR</button>
+            <button class="win-btn" data-snap="left" title="Left Half">L</button>
+            <button class="win-btn" data-snap="right" title="Right Half">R</button>
+            <button class="win-btn" data-snap="max" title="Maximize">Max</button>
+            <button class="win-btn win-close" data-close="decompiler" title="Hide">x</button>
+          </div>
+        </div>
+        <div class="win-body">
+          <div id="dec-empty" class="empty-pane">
+            <p class="empty-title">No binary selected</p>
+            <p class="empty-sub">Select a binary from the left sidebar, then click any function to decompile it into C pseudo-code.</p>
+          </div>
+
+          <div id="dec-workspace" class="graph-split hidden">
+            <div class="graph-funcs-pane">
+              <div class="pane-head">
+                <span>Functions</span>
+                <span class="mono muted" id="dec-fn-count">0</span>
+              </div>
+              <div class="graph-fn-filter">
+                <input type="text" id="dec-fn-search" placeholder="Filter functions..." />
+              </div>
+              <div class="graph-fn-list" id="dec-fn-list"></div>
+            </div>
+
+            <div class="dec-main-pane">
+              <div class="pane-head graph-toolbar">
+                <div class="graph-toolbar-left">
+                  <strong class="mono" id="dec-active-fn">—</strong>
+                  <span class="mono muted" id="dec-stats"></span>
+                </div>
+                <div class="graph-toolbar-right">
+                  <button class="btn-xs" id="dec-split-asm-btn">Show ASM</button>
+                  <button class="btn-xs" id="dec-to-graph-btn">Open Graph</button>
+                  <button class="btn-xs" id="dec-copy-btn">Copy C</button>
+                </div>
+              </div>
+              <div class="dec-code-split" id="dec-code-split">
+                <div class="dec-code-scroll">
+                  <pre class="code-view mono" id="dec-code-output"></pre>
+                </div>
+                <div class="dec-asm-scroll hidden" id="dec-asm-pane">
+                  <div class="pane-head">Assembly</div>
+                  <pre class="code-view mono" id="dec-asm-output"></pre>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
         <div class="win-resize"></div>
       </section>
