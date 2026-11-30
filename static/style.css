@@ -318,7 +318,42 @@ code, .mono { font-family: var(--mono); }
 .win-title-left {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+}
+
+.sidebar-toggle-btn,
+.win-pane-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  padding: 2px 7px;
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 500;
+  border-radius: 3px;
+}
+.sidebar-toggle-btn:hover,
+.win-pane-toggle:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+.win.pane-collapsed .win-pane-toggle,
+.workbench.rail-collapsed ~ * .sidebar-toggle-btn,
+.sidebar-toggle-btn.active {
+  color: var(--text);
+  border-color: #52525e;
+  background: #22222b;
+}
+
+.workbench.rail-collapsed {
+  grid-template-columns: 1fr;
+}
+.workbench.rail-collapsed .rail {
+  display: none;
 }
 
 .win.pane-collapsed .sandbox-split,

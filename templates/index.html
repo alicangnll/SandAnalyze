@@ -9,6 +9,10 @@
 <body>
   <header class="menubar">
       <div class="menubar-left">
+      <button class="btn-xs sidebar-toggle-btn" id="main-sidebar-toggle" title="Toggle Binaries sidebar">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
+        <span>Sidebar</span>
+      </button>
       <span class="wordmark">SandAnalyze</span>
       <span class="version">v{{ version }}</span>
       <nav class="nav-tabs" role="tablist">
@@ -177,7 +181,10 @@
       <section class="win" id="win-graph" data-win="graph">
         <div class="win-titlebar">
           <div class="win-title-left">
-            <button class="win-btn win-pane-toggle" data-toggle-pane="win-graph" title="Toggle Functions sidebar">«</button>
+            <button class="win-btn win-pane-toggle" data-toggle-pane="win-graph" data-pane-label="Functions" title="Hide/Show Functions sidebar">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
+              <span>Hide Functions</span>
+            </button>
             <span class="win-title">Graph (CFG)</span>
           </div>
           <div class="win-controls">
@@ -241,7 +248,10 @@
       <section class="win" id="win-yara" data-win="yara">
         <div class="win-titlebar">
           <div class="win-title-left">
-            <button class="win-btn win-pane-toggle" data-toggle-pane="win-yara" title="Toggle YARA Rules sidebar">«</button>
+            <button class="win-btn win-pane-toggle" data-toggle-pane="win-yara" data-pane-label="Rules" title="Hide/Show YARA Rules sidebar">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
+              <span>Hide Rules</span>
+            </button>
             <span class="win-title">YARA Scanner</span>
           </div>
           <div class="win-controls">
@@ -323,7 +333,10 @@
       <section class="win" id="win-sandbox" data-win="sandbox">
         <div class="win-titlebar">
           <div class="win-title-left">
-            <button class="win-btn win-pane-toggle" data-toggle-pane="win-sandbox" title="Toggle Run Configuration">«</button>
+            <button class="win-btn win-pane-toggle" data-toggle-pane="win-sandbox" data-pane-label="Config" title="Hide/Show Run Configuration">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
+              <span>Hide Config</span>
+            </button>
             <span class="win-title">Sandbox</span>
           </div>
           <div class="win-controls">
@@ -584,7 +597,10 @@
       <section class="win" id="win-qdb" data-win="qdb">
         <div class="win-titlebar">
           <div class="win-title-left">
-            <button class="win-btn win-pane-toggle" data-toggle-pane="win-qdb" title="Toggle QDB Session sidebar">«</button>
+            <button class="win-btn win-pane-toggle" data-toggle-pane="win-qdb" data-pane-label="Sessions" title="Hide/Show QDB Sessions">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
+              <span>Hide Sessions</span>
+            </button>
             <span class="win-title">QDB Debugger</span>
           </div>
           <div class="win-controls">
@@ -714,7 +730,10 @@
       <section class="win" id="win-shellcode" data-win="shellcode">
         <div class="win-titlebar">
           <div class="win-title-left">
-            <button class="win-btn win-pane-toggle" data-toggle-pane="win-shellcode" title="Toggle Shellcode Input">«</button>
+            <button class="win-btn win-pane-toggle" data-toggle-pane="win-shellcode" data-pane-label="Input" title="Hide/Show Shellcode Input">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
+              <span>Hide Input</span>
+            </button>
             <span class="win-title">Shellcode</span>
           </div>
           <div class="win-controls">

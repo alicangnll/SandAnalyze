@@ -166,6 +166,16 @@ function switchTab(winId) {
 function initWindowManager() {
   const desktop = $("#desktop");
 
+  // Main left sidebar toggle
+  $("#main-sidebar-toggle")?.addEventListener("click", (e) => {
+    const wb = $(".workbench");
+    const collapsed = wb.classList.toggle("rail-collapsed");
+    e.currentTarget.classList.toggle("active", collapsed);
+    const span = e.currentTarget.querySelector("span");
+    if (span) span.textContent = collapsed ? "Show Sidebar" : "Sidebar";
+    if (state.cfgData) requestAnimationFrame(fitCfgToViewport);
+  });
+
   // Top menubar window toggles
   $$(".nav-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -233,8 +243,11 @@ function initWindowManager() {
 
     winEl.querySelector(".win-pane-toggle")?.addEventListener("click", (e) => {
       e.stopPropagation();
+      const btn = e.currentTarget;
       const collapsed = winEl.classList.toggle("pane-collapsed");
-      e.currentTarget.textContent = collapsed ? "»" : "«";
+      const lbl = btn.dataset.paneLabel || "Menu";
+      const span = btn.querySelector("span");
+      if (span) span.textContent = collapsed ? `Show ${lbl}` : `Hide ${lbl}`;
       if (winId === "graph" && state.cfgData) requestAnimationFrame(fitCfgToViewport);
     });
 
