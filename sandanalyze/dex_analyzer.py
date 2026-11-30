@@ -1,0 +1,962 @@
+"""Pure-Python Android DEX / APK Dalvik bytecode parser, Smali disassembler,
+Control Flow Graph (CFG) builder, and Java-like Pseudo-Code lifter.
+
+Works directly on ``.apk`` archives (reads ``classes.dex``) and raw ``.dex``
+files with zero external dependencies.
+"""
+
+from __future__ import annotations
+
+import os
+import struct
+import zipfile
+from collections import defaultdict, deque
+from typing import Any
+
+
+# ---------------------------------------------------------------------------
+# ULEB128 / SLEB128 helpers
+# ---------------------------------------------------------------------------
+def _read_uleb128(data: bytes, off: int) -> tuple[int, int]:
+    result = 0
+    shift = 0
+    while off < len(data):
+        b = data[off]
+        off += 1
+        result |= (b & 0x7F) << shift
+        if (b & 0x80) == 0:
+            break
+        shift += 7
+    return result, off
+
+
+def _s8(v: int) -> int:
+    return v - 256 if v >= 128 else v
+
+
+def _s16(v: int) -> int:
+    return v - 65536 if v >= 32768 else v
+
+
+def _s32(v: int) -> int:
+    return v - 0x100000000 if v >= 0x80000000 else v
+
+
+def _pretty_type(desc: str) -> str:
+    prim = {
+        "V": "void", "Z": "boolean", "B": "byte", "S": "short",
+        "C": "char", "I": "int", "J": "long", "F": "float", "D": "double",
+    }
+    arr = 0
+    while desc.startswith("["):
+        arr += 1
+        desc = desc[1:]
+    if desc in prim:
+        base = prim[desc]
+    elif desc.startswith("L") and desc.endswith(";"):
+        base = desc[1:-1].replace("/", ".")
+        if "." in base:
+            base = base.rsplit(".", 1)[-1]
+    else:
+        base = desc
+    return base + "[]" * arr
+
+
+# ---------------------------------------------------------------------------
+# Dalvik Opcode Table: opcode -> (mnemonic, format, ref_kind)
+# Formats: 10x, 12x, 11n, 11x, 10t, 20t, 22x, 21t, 21s, 21h, 21c, 23x,
+#          22b, 22t, 22s, 22c, 30t, 32x, 31i, 31t, 31c, 35c, 3rc, 51l
+# ---------------------------------------------------------------------------
+DALVIK_OPCODES: dict[int, tuple[str, str, str]] = {
+    0x00: ("nop", "10x", ""),
+    0x01: ("move", "12x", ""),
+    0x02: ("move/from16", "22x", ""),
+    0x03: ("move/16", "32x", ""),
+    0x04: ("move-wide", "12x", ""),
+    0x05: ("move-wide/from16", "22x", ""),
+    0x06: ("move-wide/16", "32x", ""),
+    0x07: ("move-object", "12x", ""),
+    0x08: ("move-object/from16", "22x", ""),
+    0x09: ("move-object/16", "32x", ""),
+    0x0A: ("move-result", "11x", ""),
+    0x0B: ("move-result-wide", "11x", ""),
+    0x0C: ("move-result-object", "11x", ""),
+    0x0D: ("move-exception", "11x", ""),
+    0x0E: ("return-void", "10x", ""),
+    0x0F: ("return", "11x", ""),
+    0x10: ("return-wide", "11x", ""),
+    0x11: ("return-object", "11x", ""),
+    0x12: ("const/4", "11n", ""),
+    0x13: ("const/16", "21s", ""),
+    0x14: ("const", "31i", ""),
+    0x15: ("const/high16", "21h", ""),
+    0x16: ("const-wide/16", "21s", ""),
+    0x17: ("const-wide/32", "31i", ""),
+    0x18: ("const-wide", "51l", ""),
+    0x19: ("const-wide/high16", "21h", ""),
+    0x1A: ("const-string", "21c", "string"),
+    0x1B: ("const-string/jumbo", "31c", "string"),
+    0x1C: ("const-class", "21c", "type"),
+    0x1D: ("monitor-enter", "11x", ""),
+    0x1E: ("monitor-exit", "11x", ""),
+    0x1F: ("check-cast", "21c", "type"),
+    0x20: ("instance-of", "22c", "type"),
+    0x21: ("array-length", "12x", ""),
+    0x22: ("new-instance", "21c", "type"),
+    0x23: ("new-array", "22c", "type"),
+    0x24: ("filled-new-array", "35c", "type"),
+    0x25: ("filled-new-array/range", "3rc", "type"),
+    0x26: ("fill-array-data", "31t", ""),
+    0x27: ("throw", "11x", ""),
+    0x28: ("goto", "10t", ""),
+    0x29: ("goto/16", "20t", ""),
+    0x2A: ("goto/32", "30t", ""),
+    0x2B: ("packed-switch", "31t", ""),
+    0x2C: ("sparse-switch", "31t", ""),
+    0x2D: ("cmpl-float", "23x", ""),
+    0x2E: ("cmpg-float", "23x", ""),
+    0x2F: ("cmpl-double", "23x", ""),
+    0x30: ("cmpg-double", "23x", ""),
+    0x31: ("cmp-long", "23x", ""),
+    0x32: ("if-eq", "22t", ""),
+    0x33: ("if-ne", "22t", ""),
+    0x34: ("if-lt", "22t", ""),
+    0x35: ("if-ge", "22t", ""),
+    0x36: ("if-gt", "22t", ""),
+    0x37: ("if-le", "22t", ""),
+    0x38: ("if-eqz", "21t", ""),
+    0x39: ("if-nez", "21t", ""),
+    0x3A: ("if-ltz", "21t", ""),
+    0x3B: ("if-gez", "21t", ""),
+    0x3C: ("if-gtz", "21t", ""),
+    0x3D: ("if-lez", "21t", ""),
+    0x44: ("aget", "23x", ""),
+    0x45: ("aget-wide", "23x", ""),
+    0x46: ("aget-object", "23x", ""),
+    0x47: ("aget-boolean", "23x", ""),
+    0x48: ("aget-byte", "23x", ""),
+    0x49: ("aget-char", "23x", ""),
+    0x4A: ("aget-short", "23x", ""),
+    0x4B: ("aput", "23x", ""),
+    0x4C: ("aput-wide", "23x", ""),
+    0x4D: ("aput-object", "23x", ""),
+    0x4E: ("aput-boolean", "23x", ""),
+    0x4F: ("aput-byte", "23x", ""),
+    0x50: ("aput-char", "23x", ""),
+    0x51: ("aput-short", "23x", ""),
+    0x52: ("iget", "22c", "field"),
+    0x53: ("iget-wide", "22c", "field"),
+    0x54: ("iget-object", "22c", "field"),
+    0x55: ("iget-boolean", "22c", "field"),
+    0x56: ("iget-byte", "22c", "field"),
+    0x57: ("iget-char", "22c", "field"),
+    0x58: ("iget-short", "22c", "field"),
+    0x59: ("iput", "22c", "field"),
+    0x5A: ("iput-wide", "22c", "field"),
+    0x5B: ("iput-object", "22c", "field"),
+    0x5C: ("iput-boolean", "22c", "field"),
+    0x5D: ("iput-byte", "22c", "field"),
+    0x5E: ("iput-char", "22c", "field"),
+    0x5F: ("iput-short", "22c", "field"),
+    0x60: ("sget", "21c", "field"),
+    0x61: ("sget-wide", "21c", "field"),
+    0x62: ("sget-object", "21c", "field"),
+    0x63: ("sget-boolean", "21c", "field"),
+    0x64: ("sget-byte", "21c", "field"),
+    0x65: ("sget-char", "21c", "field"),
+    0x66: ("sget-short", "21c", "field"),
+    0x67: ("sput", "21c", "field"),
+    0x68: ("sput-wide", "21c", "field"),
+    0x69: ("sput-object", "21c", "field"),
+    0x6A: ("sput-boolean", "21c", "field"),
+    0x6B: ("sput-byte", "21c", "field"),
+    0x6C: ("sput-char", "21c", "field"),
+    0x6D: ("sput-short", "21c", "field"),
+    0x6E: ("invoke-virtual", "35c", "method"),
+    0x6F: ("invoke-super", "35c", "method"),
+    0x70: ("invoke-direct", "35c", "method"),
+    0x71: ("invoke-static", "35c", "method"),
+    0x72: ("invoke-interface", "35c", "method"),
+    0x74: ("invoke-virtual/range", "3rc", "method"),
+    0x75: ("invoke-super/range", "3rc", "method"),
+    0x76: ("invoke-direct/range", "3rc", "method"),
+    0x77: ("invoke-static/range", "3rc", "method"),
+    0x78: ("invoke-interface/range", "3rc", "method"),
+    0x7B: ("neg-int", "12x", ""),
+    0x7C: ("not-int", "12x", ""),
+    0x7D: ("neg-long", "12x", ""),
+    0x7E: ("not-long", "12x", ""),
+    0x7F: ("neg-float", "12x", ""),
+    0x80: ("neg-double", "12x", ""),
+    0x81: ("int-to-long", "12x", ""),
+    0x82: ("int-to-float", "12x", ""),
+    0x83: ("int-to-double", "12x", ""),
+    0x84: ("long-to-int", "12x", ""),
+    0x85: ("long-to-float", "12x", ""),
+    0x86: ("long-to-double", "12x", ""),
+    0x87: ("float-to-int", "12x", ""),
+    0x88: ("float-to-long", "12x", ""),
+    0x89: ("float-to-double", "12x", ""),
+    0x8A: ("double-to-int", "12x", ""),
+    0x8B: ("double-to-long", "12x", ""),
+    0x8C: ("double-to-float", "12x", ""),
+    0x8D: ("int-to-byte", "12x", ""),
+    0x8E: ("int-to-char", "12x", ""),
+    0x8F: ("int-to-short", "12x", ""),
+    0x90: ("add-int", "23x", ""),
+    0x91: ("sub-int", "23x", ""),
+    0x92: ("mul-int", "23x", ""),
+    0x93: ("div-int", "23x", ""),
+    0x94: ("rem-int", "23x", ""),
+    0x95: ("and-int", "23x", ""),
+    0x96: ("or-int", "23x", ""),
+    0x97: ("xor-int", "23x", ""),
+    0x98: ("shl-int", "23x", ""),
+    0x99: ("shr-int", "23x", ""),
+    0x9A: ("ushr-int", "23x", ""),
+    0x9B: ("add-long", "23x", ""),
+    0x9C: ("sub-long", "23x", ""),
+    0x9D: ("mul-long", "23x", ""),
+    0x9E: ("div-long", "23x", ""),
+    0x9F: ("rem-long", "23x", ""),
+    0xA0: ("and-long", "23x", ""),
+    0xA1: ("or-long", "23x", ""),
+    0xA2: ("xor-long", "23x", ""),
+    0xA3: ("shl-long", "23x", ""),
+    0xA4: ("shr-long", "23x", ""),
+    0xA5: ("ushr-long", "23x", ""),
+    0xA6: ("add-float", "23x", ""),
+    0xA7: ("sub-float", "23x", ""),
+    0xA8: ("mul-float", "23x", ""),
+    0xA9: ("div-float", "23x", ""),
+    0xAA: ("rem-float", "23x", ""),
+    0xAB: ("add-double", "23x", ""),
+    0xAC: ("sub-double", "23x", ""),
+    0xAD: ("mul-double", "23x", ""),
+    0xAE: ("div-double", "23x", ""),
+    0xAF: ("rem-double", "23x", ""),
+    0xB0: ("add-int/2addr", "12x", ""),
+    0xB1: ("sub-int/2addr", "12x", ""),
+    0xB2: ("mul-int/2addr", "12x", ""),
+    0xB3: ("div-int/2addr", "12x", ""),
+    0xB4: ("rem-int/2addr", "12x", ""),
+    0xB5: ("and-int/2addr", "12x", ""),
+    0xB6: ("or-int/2addr", "12x", ""),
+    0xB7: ("xor-int/2addr", "12x", ""),
+    0xB8: ("shl-int/2addr", "12x", ""),
+    0xB9: ("shr-int/2addr", "12x", ""),
+    0xBA: ("ushr-int/2addr", "12x", ""),
+    0xBB: ("add-long/2addr", "12x", ""),
+    0xBC: ("sub-long/2addr", "12x", ""),
+    0xBD: ("mul-long/2addr", "12x", ""),
+    0xBE: ("div-long/2addr", "12x", ""),
+    0xBF: ("rem-long/2addr", "12x", ""),
+    0xC0: ("and-long/2addr", "12x", ""),
+    0xC1: ("or-long/2addr", "12x", ""),
+    0xC2: ("xor-long/2addr", "12x", ""),
+    0xC3: ("shl-long/2addr", "12x", ""),
+    0xC4: ("shr-long/2addr", "12x", ""),
+    0xC5: ("ushr-long/2addr", "12x", ""),
+    0xC6: ("add-float/2addr", "12x", ""),
+    0xC7: ("sub-float/2addr", "12x", ""),
+    0xC8: ("mul-float/2addr", "12x", ""),
+    0xC9: ("div-float/2addr", "12x", ""),
+    0xCA: ("rem-float/2addr", "12x", ""),
+    0xCB: ("add-double/2addr", "12x", ""),
+    0xCC: ("sub-double/2addr", "12x", ""),
+    0xCD: ("mul-double/2addr", "12x", ""),
+    0xCE: ("div-double/2addr", "12x", ""),
+    0xCF: ("rem-double/2addr", "12x", ""),
+    0xD0: ("add-int/lit16", "22s", ""),
+    0xD1: ("rsub-int", "22s", ""),
+    0xD2: ("mul-int/lit16", "22s", ""),
+    0xD3: ("div-int/lit16", "22s", ""),
+    0xD4: ("rem-int/lit16", "22s", ""),
+    0xD5: ("and-int/lit16", "22s", ""),
+    0xD6: ("or-int/lit16", "22s", ""),
+    0xD7: ("xor-int/lit16", "22s", ""),
+    0xD8: ("add-int/lit8", "22b", ""),
+    0xD9: ("rsub-int/lit8", "22b", ""),
+    0xDA: ("mul-int/lit8", "22b", ""),
+    0xDB: ("div-int/lit8", "22b", ""),
+    0xDC: ("rem-int/lit8", "22b", ""),
+    0xDD: ("and-int/lit8", "22b", ""),
+    0xDE: ("or-int/lit8", "22b", ""),
+    0xDF: ("xor-int/lit8", "22b", ""),
+    0xE0: ("shl-int/lit8", "22b", ""),
+    0xE1: ("shr-int/lit8", "22b", ""),
+    0xE2: ("ushr-int/lit8", "22b", ""),
+}
+
+_FMT_UNITS = {
+    "10x": 1, "12x": 1, "11n": 1, "11x": 1, "10t": 1,
+    "20t": 2, "22x": 2, "21t": 2, "21s": 2, "21h": 2, "21c": 2, "23x": 2,
+    "22b": 2, "22t": 2, "22s": 2, "22c": 2,
+    "30t": 3, "32x": 3, "31i": 3, "31t": 3, "31c": 3, "35c": 3, "3rc": 3,
+    "51l": 5,
+}
+
+
+def load_dex_bytes(path: str) -> bytes | None:
+    """Return raw DEX bytes from a .dex file or classes.dex inside an .apk."""
+    if not os.path.isfile(path):
+        return None
+    with open(path, "rb") as f:
+        magic = f.read(4)
+    if magic == b"dex\n":
+        with open(path, "rb") as f:
+            return f.read()
+    if magic == b"PK\x03\x04":
+        try:
+            with zipfile.ZipFile(path, "r") as zf:
+                if "classes.dex" in zf.namelist():
+                    return zf.read("classes.dex")
+                for n in zf.namelist():
+                    if n.endswith(".dex"):
+                        return zf.read(n)
+        except Exception:
+            return None
+    return None
+
+
+class DexFile:
+    """Lightweight DEX parser + Smali disassembler."""
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        if len(data) < 0x70 or data[:4] != b"dex\n":
+            raise ValueError("Not a valid DEX file")
+
+        (
+            self.string_ids_size, self.string_ids_off,
+            self.type_ids_size, self.type_ids_off,
+            self.proto_ids_size, self.proto_ids_off,
+            self.field_ids_size, self.field_ids_off,
+            self.method_ids_size, self.method_ids_off,
+            self.class_defs_size, self.class_defs_off,
+        ) = struct.unpack_from("<12I", data, 0x38)
+
+        self.strings = self._parse_strings()
+        self.types = self._parse_types()
+        self.protos = self._parse_protos()
+        self.fields = self._parse_fields()
+        self.methods = self._parse_methods()
+        self.defined_methods = self._parse_class_defs()
+
+    def _parse_strings(self) -> list[str]:
+        out: list[str] = []
+        d = self.data
+        for i in range(min(self.string_ids_size, 50000)):
+            off = self.string_ids_off + i * 4
+            if off + 4 > len(d):
+                break
+            str_off = struct.unpack_from("<I", d, off)[0]
+            if str_off >= len(d):
+                out.append("")
+                continue
+            _, p = _read_uleb128(d, str_off)
+            end = d.find(b"\x00", p)
+            if end == -1:
+                end = min(len(d), p + 256)
+            out.append(d[p:end].decode("utf-8", errors="replace"))
+        return out
+
+    def _parse_types(self) -> list[str]:
+        out: list[str] = []
+        for i in range(min(self.type_ids_size, 30000)):
+            off = self.type_ids_off + i * 4
+            if off + 4 > len(self.data):
+                break
+            sidx = struct.unpack_from("<I", self.data, off)[0]
+            out.append(self.strings[sidx] if sidx < len(self.strings) else f"type_{i}")
+        return out
+
+    def _parse_protos(self) -> list[tuple[str, list[str]]]:
+        out: list[tuple[str, list[str]]] = []
+        for i in range(min(self.proto_ids_size, 30000)):
+            off = self.proto_ids_off + i * 12
+            if off + 12 > len(self.data):
+                break
+            _, ret_idx, params_off = struct.unpack_from("<III", self.data, off)
+            ret_t = self.types[ret_idx] if ret_idx < len(self.types) else "V"
+            params: list[str] = []
+            if params_off and params_off + 4 <= len(self.data):
+                cnt = struct.unpack_from("<I", self.data, params_off)[0]
+                for j in range(min(cnt, 16)):
+                    po = params_off + 4 + j * 2
+                    if po + 2 > len(self.data):
+                        break
+                    tidx = struct.unpack_from("<H", self.data, po)[0]
+                    params.append(self.types[tidx] if tidx < len(self.types) else "Ljava/lang/Object;")
+            out.append((ret_t, params))
+        return out
+
+    def _parse_fields(self) -> list[str]:
+        out: list[str] = []
+        for i in range(min(self.field_ids_size, 40000)):
+            off = self.field_ids_off + i * 8
+            if off + 8 > len(self.data):
+                break
+            cidx, tidx, nidx = struct.unpack_from("<HHI", self.data, off)
+            cls = self.types[cidx] if cidx < len(self.types) else "?"
+            typ = self.types[tidx] if tidx < len(self.types) else "?"
+            name = self.strings[nidx] if nidx < len(self.strings) else "?"
+            out.append(f"{cls}->{name}:{typ}")
+        return out
+
+    def _parse_methods(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for i in range(min(self.method_ids_size, 50000)):
+            off = self.method_ids_off + i * 8
+            if off + 8 > len(self.data):
+                break
+            cidx, pidx, nidx = struct.unpack_from("<HHI", self.data, off)
+            cls = self.types[cidx] if cidx < len(self.types) else "?"
+            ret_t, params = self.protos[pidx] if pidx < len(self.protos) else ("V", [])
+            name = self.strings[nidx] if nidx < len(self.strings) else "?"
+            sig = f"{cls}->{name}({''.join(params)}){ret_t}"
+            short_cls = cls[1:-1].replace("/", ".") if cls.startswith("L") and cls.endswith(";") else cls
+            out.append(
+                {
+                    "class_desc": cls,
+                    "class_name": short_cls,
+                    "name": name,
+                    "ret_type": ret_t,
+                    "params": params,
+                    "smali_sig": sig,
+                    "display_name": f"{short_cls.rsplit('.', 1)[-1]}.{name}",
+                }
+            )
+        return out
+
+    def _parse_class_defs(self) -> list[dict[str, Any]]:
+        defined: list[dict[str, Any]] = []
+        for i in range(min(self.class_defs_size, 4000)):
+            off = self.class_defs_off + i * 32
+            if off + 32 > len(self.data):
+                break
+            cidx, _access, _super, _ifaces, _src, _ann, class_data_off, _sval = struct.unpack_from("<8I", self.data, off)
+            if not class_data_off or class_data_off >= len(self.data):
+                continue
+            p = class_data_off
+            sfields, p = _read_uleb128(self.data, p)
+            ifields, p = _read_uleb128(self.data, p)
+            dmethods, p = _read_uleb128(self.data, p)
+            vmethods, p = _read_uleb128(self.data, p)
+            # Skip encoded_field arrays
+            for _ in range(sfields + ifields):
+                _, p = _read_uleb128(self.data, p)
+                _, p = _read_uleb128(self.data, p)
+            # Parse direct & virtual methods
+            for count in (dmethods, vmethods):
+                mid = 0
+                for _ in range(count):
+                    diff, p = _read_uleb128(self.data, p)
+                    access_flags, p = _read_uleb128(self.data, p)
+                    code_off, p = _read_uleb128(self.data, p)
+                    mid += diff
+                    if code_off and code_off + 16 <= len(self.data) and mid < len(self.methods):
+                        regs_size, ins_size, _outs, _tries, _dbg, insns_size = struct.unpack_from("<HHHHII", self.data, code_off)
+                        insns_off = code_off + 16
+                        if insns_size > 0 and insns_off + insns_size * 2 <= len(self.data):
+                            m = self.methods[mid]
+                            defined.append(
+                                {
+                                    "method_idx": mid,
+                                    "address": f"0x{insns_off:x}",
+                                    "addr_int": insns_off,
+                                    "name": m["display_name"],
+                                    "full_name": f"{m['class_name']}.{m['name']}",
+                                    "smali_sig": m["smali_sig"],
+                                    "ret_type": m["ret_type"],
+                                    "params": m["params"],
+                                    "access_flags": access_flags,
+                                    "regs_size": regs_size,
+                                    "ins_size": ins_size,
+                                    "insns_off": insns_off,
+                                    "insns_size": insns_size,
+                                }
+                            )
+            if len(defined) >= 250:
+                break
+        return defined
+
+    def _resolve_ref(self, ref_kind: str, idx: int) -> str:
+        if ref_kind == "string":
+            if 0 <= idx < len(self.strings):
+                s = self.strings[idx].replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+                return f'"{s[:96]}"'
+            return f"string@{idx}"
+        if ref_kind == "type":
+            return self.types[idx] if 0 <= idx < len(self.types) else f"type@{idx}"
+        if ref_kind == "field":
+            return self.fields[idx] if 0 <= idx < len(self.fields) else f"field@{idx}"
+        if ref_kind == "method":
+            return self.methods[idx]["smali_sig"] if 0 <= idx < len(self.methods) else f"method@{idx}"
+        return f"0x{idx:x}"
+
+    def disassemble_method(self, method_info: dict[str, Any], max_insns: int = 300) -> list[dict[str, Any]]:
+        """Disassemble a DEX method's code_item into Smali instruction dicts."""
+        base_off = method_info["insns_off"]
+        n_units = method_info["insns_size"]
+        d = self.data
+        units = struct.unpack_from(f"<{n_units}H", d, base_off)
+        insns: list[dict[str, Any]] = []
+        pc = 0
+
+        while pc < n_units and len(insns) < max_insns:
+            u0 = units[pc]
+            op = u0 & 0xFF
+            hi = (u0 >> 8) & 0xFF
+
+            # Skip Dalvik pseudo-instruction payload tables (packed-switch/sparse-switch/fill-array-data)
+            if op == 0x00 and hi in (0x01, 0x02, 0x03):
+                if hi == 0x01 and pc + 1 < n_units:
+                    sz = units[pc + 1]
+                    pc += 4 + sz * 2
+                    continue
+                if hi == 0x02 and pc + 1 < n_units:
+                    sz = units[pc + 1]
+                    pc += 2 + sz * 4
+                    continue
+                if hi == 0x03 and pc + 3 < n_units:
+                    ew = units[pc + 1]
+                    cnt = units[pc + 2] | (units[pc + 3] << 16)
+                    pc += 4 + (cnt * ew + 1) // 2
+                    continue
+
+            mnem, fmt, ref_kind = DALVIK_OPCODES.get(op, (f"op_0x{op:02x}", "10x", ""))
+            sz_units = _FMT_UNITS.get(fmt, 1)
+            if pc + sz_units > n_units:
+                break
+
+            raw_bytes = d[base_off + pc * 2 : base_off + (pc + sz_units) * 2]
+            addr_int = base_off + pc * 2
+            next_addr = base_off + (pc + sz_units) * 2
+            op_str = ""
+            target_addr: int | None = None
+
+            if fmt == "10x":
+                op_str = ""
+            elif fmt == "12x":
+                op_str = f"v{hi & 0xF}, v{(hi >> 4) & 0xF}"
+            elif fmt == "11n":
+                imm = (hi >> 4) & 0xF
+                if imm >= 8:
+                    imm -= 16
+                op_str = f"v{hi & 0xF}, 0x{imm:x}" if imm >= 0 else f"v{hi & 0xF}, {imm}"
+            elif fmt == "11x":
+                op_str = f"v{hi}"
+            elif fmt == "10t":
+                delta = _s8(hi)
+                target_addr = base_off + (pc + delta) * 2
+                op_str = f":goto_{target_addr:x}"
+            elif fmt == "20t":
+                delta = _s16(units[pc + 1])
+                target_addr = base_off + (pc + delta) * 2
+                op_str = f":goto_{target_addr:x}"
+            elif fmt == "30t":
+                delta = _s32(units[pc + 1] | (units[pc + 2] << 16))
+                target_addr = base_off + (pc + delta) * 2
+                op_str = f":goto_{target_addr:x}"
+            elif fmt == "22x":
+                op_str = f"v{hi}, v{units[pc + 1]}"
+            elif fmt == "32x":
+                op_str = f"v{units[pc + 1]}, v{units[pc + 2]}"
+            elif fmt == "21s":
+                op_str = f"v{hi}, 0x{_s16(units[pc + 1]):x}"
+            elif fmt == "21h":
+                op_str = f"v{hi}, 0x{units[pc + 1]:x}0000"
+            elif fmt == "31i":
+                imm = _s32(units[pc + 1] | (units[pc + 2] << 16))
+                op_str = f"v{hi}, 0x{imm:x}"
+            elif fmt == "51l":
+                imm = units[pc + 1] | (units[pc + 2] << 16) | (units[pc + 3] << 32) | (units[pc + 4] << 48)
+                op_str = f"v{hi}, 0x{imm:x}L"
+            elif fmt == "21c":
+                op_str = f"v{hi}, {self._resolve_ref(ref_kind, units[pc + 1])}"
+            elif fmt == "31c":
+                idx = units[pc + 1] | (units[pc + 2] << 16)
+                op_str = f"v{hi}, {self._resolve_ref(ref_kind, idx)}"
+            elif fmt == "22c":
+                op_str = f"v{hi & 0xF}, v{(hi >> 4) & 0xF}, {self._resolve_ref(ref_kind, units[pc + 1])}"
+            elif fmt == "23x":
+                u1 = units[pc + 1]
+                op_str = f"v{hi}, v{u1 & 0xFF}, v{(u1 >> 8) & 0xFF}"
+            elif fmt == "22b":
+                u1 = units[pc + 1]
+                op_str = f"v{hi}, v{u1 & 0xFF}, 0x{_s8((u1 >> 8) & 0xFF):x}"
+            elif fmt == "22s":
+                op_str = f"v{hi & 0xF}, v{(hi >> 4) & 0xF}, 0x{_s16(units[pc + 1]):x}"
+            elif fmt == "21t":
+                delta = _s16(units[pc + 1])
+                target_addr = base_off + (pc + delta) * 2
+                op_str = f"v{hi}, :cond_{target_addr:x}"
+            elif fmt == "22t":
+                delta = _s16(units[pc + 1])
+                target_addr = base_off + (pc + delta) * 2
+                op_str = f"v{hi & 0xF}, v{(hi >> 4) & 0xF}, :cond_{target_addr:x}"
+            elif fmt == "31t":
+                delta = _s32(units[pc + 1] | (units[pc + 2] << 16))
+                op_str = f"v{hi}, :data_{base_off + (pc + delta) * 2:x}"
+            elif fmt == "35c":
+                cnt = (hi >> 4) & 0xF
+                g = hi & 0xF
+                idx = units[pc + 1]
+                u2 = units[pc + 2]
+                regs_all = [u2 & 0xF, (u2 >> 4) & 0xF, (u2 >> 8) & 0xF, (u2 >> 12) & 0xF, g]
+                rlist = ", ".join(f"v{r}" for r in regs_all[:cnt])
+                op_str = f"{{{rlist}}}, {self._resolve_ref(ref_kind, idx)}"
+            elif fmt == "3rc":
+                cnt = hi
+                idx = units[pc + 1]
+                start_r = units[pc + 2]
+                end_r = start_r + max(0, cnt - 1)
+                op_str = f"{{v{start_r} .. v{end_r}}}, {self._resolve_ref(ref_kind, idx)}"
+
+            # Classify control flow kind
+            if mnem.startswith("return") or mnem == "throw":
+                kind = "ret"
+            elif mnem.startswith("invoke"):
+                kind = "call"
+            elif mnem.startswith("goto"):
+                kind = "uncond_jmp"
+            elif mnem.startswith("if-"):
+                kind = "cond_jmp"
+            else:
+                kind = "normal"
+
+            insns.append(
+                {
+                    "address": f"0x{addr_int:08x}",
+                    "addr_int": addr_int,
+                    "next_addr": next_addr,
+                    "bytes": raw_bytes.hex(" "),
+                    "mnemonic": mnem,
+                    "op_str": op_str,
+                    "kind": kind,
+                    "target": f"0x{target_addr:x}" if target_addr is not None else None,
+                    "target_int": target_addr,
+                }
+            )
+            pc += sz_units
+
+        return insns
+
+
+# ---------------------------------------------------------------------------
+# Public Entry Points (used by inspector.py, cfg.py, decompiler.py)
+# ---------------------------------------------------------------------------
+def disassemble_dex_preview(path: str, max_instructions: int = 80) -> list[dict[str, str]]:
+    """Return Smali disassembly rows for Inspector -> Disasm."""
+    dex_bytes = load_dex_bytes(path)
+    if not dex_bytes:
+        return []
+    dex = DexFile(dex_bytes)
+    rows: list[dict[str, str]] = []
+    # Prefer non-framework app methods first
+    ordered = sorted(
+        dex.defined_methods,
+        key=lambda m: (1 if m["full_name"].startswith(("android.", "androidx.", "kotlin.", "java.")) else 0, -m["insns_size"]),
+    )
+    for m in ordered:
+        if len(rows) >= max_instructions:
+            break
+        rows.append(
+            {
+                "address": m["address"],
+                "bytes": "",
+                "mnemonic": ".method",
+                "op_str": m["smali_sig"],
+            }
+        )
+        for ins in dex.disassemble_method(m, max_insns=max_instructions - len(rows)):
+            rows.append(
+                {
+                    "address": ins["address"],
+                    "bytes": ins["bytes"],
+                    "mnemonic": ins["mnemonic"],
+                    "op_str": ins["op_str"],
+                }
+            )
+    return rows[:max_instructions]
+
+
+def analyze_dex_cfg(path: str, target_addr: int | None = None) -> dict[str, Any]:
+    """Build an IDA-style Dalvik Smali Control Flow Graph for a DEX/APK method."""
+    dex_bytes = load_dex_bytes(path)
+    if not dex_bytes:
+        return {"arch": "Dalvik/Smali", "functions": [], "blocks": [], "edges": [], "block_count": 0, "edge_count": 0}
+    dex = DexFile(dex_bytes)
+    methods = sorted(
+        dex.defined_methods,
+        key=lambda m: (1 if m["full_name"].startswith(("android.", "androidx.", "kotlin.", "java.")) else 0, m["addr_int"]),
+    )
+    functions = [{"address": m["address"], "name": m["name"], "full_name": m["full_name"]} for m in methods[:120]]
+    if not methods:
+        return {"arch": "Dalvik/Smali", "functions": [], "blocks": [], "edges": [], "block_count": 0, "edge_count": 0}
+
+    active = next((m for m in methods if target_addr is not None and m["addr_int"] == target_addr), methods[0])
+    insns = dex.disassemble_method(active, max_insns=250)
+    if not insns:
+        return {"arch": "Dalvik/Smali", "active_function": {"address": active["address"], "name": active["name"]}, "functions": functions, "blocks": [], "edges": [], "block_count": 0, "edge_count": 0}
+
+    by_addr = {i["addr_int"]: i for i in insns}
+    start_a = insns[0]["addr_int"]
+    leaders: set[int] = {start_a}
+    for ins in insns:
+        if ins["kind"] in ("cond_jmp", "uncond_jmp"):
+            if ins["target_int"] in by_addr:
+                leaders.add(ins["target_int"])
+            if ins["next_addr"] in by_addr:
+                leaders.add(ins["next_addr"])
+        elif ins["kind"] == "ret":
+            if ins["next_addr"] in by_addr:
+                leaders.add(ins["next_addr"])
+
+    sorted_leaders = sorted(leaders)
+    blocks_map: dict[int, dict[str, Any]] = {}
+    edges: list[dict[str, str]] = []
+
+    for leader in sorted_leaders:
+        blk_insns: list[dict[str, Any]] = []
+        cur = leader
+        while cur in by_addr:
+            if cur != leader and cur in leaders:
+                break
+            ins = by_addr[cur]
+            blk_insns.append(ins)
+            if ins["kind"] in ("ret", "uncond_jmp", "cond_jmp"):
+                break
+            cur = ins["next_addr"]
+        if not blk_insns:
+            continue
+        blocks_map[leader] = {
+            "id": f"blk_{leader:x}",
+            "address": f"0x{leader:x}",
+            "addr_int": leader,
+            "is_entry": leader == start_a,
+            "instructions": [
+                {"address": i["address"], "mnemonic": i["mnemonic"], "op_str": i["op_str"], "kind": i["kind"], "target": i["target"]}
+                for i in blk_insns
+            ],
+            "width": 350,
+            "height": 34 + len(blk_insns) * 18,
+            "x": 0,
+            "y": 0,
+        }
+        last = blk_insns[-1]
+        if last["kind"] == "uncond_jmp" and last["target_int"] in leaders:
+            edges.append({"from": f"blk_{leader:x}", "to": f"blk_{last['target_int']:x}", "type": "unconditional"})
+        elif last["kind"] == "cond_jmp":
+            if last["target_int"] in leaders:
+                edges.append({"from": f"blk_{leader:x}", "to": f"blk_{last['target_int']:x}", "type": "true"})
+            if last["next_addr"] in leaders:
+                edges.append({"from": f"blk_{leader:x}", "to": f"blk_{last['next_addr']:x}", "type": "false"})
+        elif last["kind"] != "ret" and last["next_addr"] in leaders:
+            edges.append({"from": f"blk_{leader:x}", "to": f"blk_{last['next_addr']:x}", "type": "unconditional"})
+
+    # Simple BFS layered layout
+    adj: dict[str, list[str]] = defaultdict(list)
+    for e in edges:
+        adj[e["from"]].append(e["to"])
+    layers: dict[str, int] = {f"blk_{start_a:x}": 0}
+    q: deque[str] = deque([f"blk_{start_a:x}"])
+    while q:
+        u = q.popleft()
+        for v in adj[u]:
+            if v not in layers:
+                layers[v] = layers[u] + 1
+                q.append(v)
+    for b in blocks_map.values():
+        if b["id"] not in layers:
+            layers[b["id"]] = max(layers.values(), default=0) + 1
+
+    by_layer: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for b in blocks_map.values():
+        by_layer[layers[b["id"]]].append(b)
+
+    cur_y = 24
+    for lv in sorted(by_layer):
+        row = sorted(by_layer[lv], key=lambda b: b["addr_int"])
+        row_w = sum(b["width"] for b in row) + max(0, len(row) - 1) * 34
+        cur_x = max(24, int((920 - row_w) / 2))
+        max_h = 0
+        for b in row:
+            b["x"] = cur_x
+            b["y"] = cur_y
+            cur_x += b["width"] + 34
+            max_h = max(max_h, b["height"])
+        cur_y += max_h + 52
+
+    blocks = sorted(blocks_map.values(), key=lambda b: (b["y"], b["x"]))
+    return {
+        "arch": "Dalvik/Smali",
+        "active_function": {"address": active["address"], "name": active["name"]},
+        "functions": functions,
+        "blocks": blocks,
+        "edges": edges,
+        "block_count": len(blocks),
+        "edge_count": len(edges),
+    }
+
+
+def decompile_dex_method(
+    path: str,
+    target_addr: int | None = None,
+    custom_names: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Lift a DEX/APK method from Dalvik bytecode into Java-like Pseudo-Code."""
+    cfg = analyze_dex_cfg(path, target_addr=target_addr)
+    renames = {k.lower(): v for k, v in (custom_names or {}).items()}
+    for f in cfg.get("functions", []):
+        if f["address"].lower() in renames:
+            f["name"] = renames[f["address"].lower()]
+    active_fn = cfg.get("active_function") or {"address": "0x0", "name": "method"}
+    if active_fn["address"].lower() in renames:
+        active_fn["name"] = renames[active_fn["address"].lower()]
+
+    dex_bytes = load_dex_bytes(path)
+    dex = DexFile(dex_bytes) if dex_bytes else None
+    m_meta = next((m for m in (dex.defined_methods if dex else []) if m["address"].lower() == active_fn["address"].lower()), None)
+
+    ret_java = _pretty_type(m_meta["ret_type"]) if m_meta else "void"
+    params_java = ", ".join(f"{_pretty_type(pt)} p{i}" for i, pt in enumerate(m_meta["params"])) if m_meta else ""
+
+    if_map = {
+        "if-eq": "==", "if-ne": "!=", "if-lt": "<", "if-ge": ">=", "if-gt": ">", "if-le": "<=",
+        "if-eqz": "== 0", "if-nez": "!= 0", "if-ltz": "< 0", "if-gez": ">= 0", "if-gtz": "> 0", "if-lez": "<= 0",
+    }
+    bin_map = {
+        "add": "+", "sub": "-", "mul": "*", "div": "/", "rem": "%",
+        "and": "&", "or": "|", "xor": "^", "shl": "<<", "shr": ">>", "ushr": ">>>",
+    }
+
+    blocks = sorted(cfg.get("blocks", []), key=lambda b: int(b["address"], 16))
+    jumped = {e["to"].lower() for e in cfg.get("edges", [])}
+    body: list[str] = []
+    asm_lines: list[dict[str, str]] = []
+    last_invoke_result = "last_result"
+
+    for blk in blocks:
+        ba = blk["address"].lower()
+        if not blk.get("is_entry") and ba in jumped:
+            body.append("")
+            body.append(f"loc_{ba.replace('0x', '')}:")
+        for ins in blk.get("instructions", []):
+            asm_lines.append({"address": ins["address"], "mnemonic": ins["mnemonic"], "op_str": ins["op_str"], "kind": ins["kind"]})
+            m = ins["mnemonic"]
+            op_s = ins["op_str"]
+
+            if m == "nop":
+                continue
+            if m == "return-void":
+                body.append("  return;")
+            elif m.startswith("return"):
+                body.append(f"  return {op_s};")
+            elif m == "throw":
+                body.append(f"  throw {op_s};")
+            elif m.startswith("goto"):
+                lbl = f"loc_{ins['target'].replace('0x', '')}" if ins.get("target") else op_s
+                body.append(f"  goto {lbl};")
+            elif m in if_map:
+                parts = [p.strip() for p in op_s.split(",")]
+                lbl = f"loc_{ins['target'].replace('0x', '')}" if ins.get("target") else parts[-1]
+                if len(parts) == 3:
+                    body.append(f"  if ({parts[0]} {if_map[m]} {parts[1]}) goto {lbl};")
+                else:
+                    body.append(f"  if ({parts[0]} {if_map[m]}) goto {lbl};")
+            elif m.startswith("const"):
+                dst, _, val = op_s.partition(",")
+                body.append(f"  {dst.strip()} = {val.strip()};")
+            elif m.startswith("move-result"):
+                body.append(f"  {op_s.strip()} = {last_invoke_result};")
+            elif m == "move-exception":
+                body.append(f"  {op_s.strip()} = caught_exception;")
+            elif m.startswith("move"):
+                dst, _, src = op_s.partition(",")
+                body.append(f"  {dst.strip()} = {src.strip()};")
+            elif m == "new-instance":
+                dst, _, typ = op_s.partition(",")
+                body.append(f"  {dst.strip()} = new {_pretty_type(typ.strip())}();")
+            elif m == "new-array":
+                parts = [p.strip() for p in op_s.split(",")]
+                if len(parts) == 3:
+                    body.append(f"  {parts[0]} = new {_pretty_type(parts[2])}[{parts[1]}];")
+            elif m == "array-length":
+                dst, _, arr = op_s.partition(",")
+                body.append(f"  {dst.strip()} = {arr.strip()}.length;")
+            elif m == "check-cast":
+                dst, _, typ = op_s.partition(",")
+                body.append(f"  {dst.strip()} = ({_pretty_type(typ.strip())}){dst.strip()};")
+            elif m.startswith("iget"):
+                parts = [p.strip() for p in op_s.split(",")]
+                if len(parts) == 3:
+                    fname = parts[2].split("->")[-1].split(":")[0]
+                    body.append(f"  {parts[0]} = {parts[1]}.{fname};")
+            elif m.startswith("iput"):
+                parts = [p.strip() for p in op_s.split(",")]
+                if len(parts) == 3:
+                    fname = parts[2].split("->")[-1].split(":")[0]
+                    body.append(f"  {parts[1]}.{fname} = {parts[0]};")
+            elif m.startswith("sget"):
+                dst, _, fld = op_s.partition(",")
+                cls_f = fld.strip().split("->")
+                cname = _pretty_type(cls_f[0]) if len(cls_f) > 1 else ""
+                fname = cls_f[-1].split(":")[0]
+                body.append(f"  {dst.strip()} = {cname}.{fname};")
+            elif m.startswith("sput"):
+                src, _, fld = op_s.partition(",")
+                cls_f = fld.strip().split("->")
+                cname = _pretty_type(cls_f[0]) if len(cls_f) > 1 else ""
+                fname = cls_f[-1].split(":")[0]
+                body.append(f"  {cname}.{fname} = {src.strip()};")
+            elif m.startswith("invoke"):
+                # "{v0, v1}, Lpkg/Cls;->meth(I)V"
+                brace_end = op_s.find("}")
+                regs_part = op_s[1:brace_end].strip() if op_s.startswith("{") and brace_end != -1 else ""
+                sig_part = op_s[brace_end + 1 :].lstrip(", ").strip() if brace_end != -1 else op_s
+                cls_m = sig_part.split("->")
+                cname = _pretty_type(cls_m[0]) if len(cls_m) > 1 else ""
+                mname = cls_m[-1].split("(")[0]
+                args = [a.strip() for a in regs_part.split(",") if a.strip()]
+                if m.startswith("invoke-static"):
+                    call_expr = f"{cname}.{mname}({', '.join(args)})"
+                elif args:
+                    call_expr = f"{args[0]}.{mname}({', '.join(args[1:])})"
+                else:
+                    call_expr = f"{cname}.{mname}()"
+                last_invoke_result = call_expr
+                if sig_part.endswith(")V"):
+                    body.append(f"  {call_expr};")
+                else:
+                    body.append(f"  // result = {call_expr};")
+            elif any(m.startswith(k + "-") for k in bin_map):
+                op_key = m.split("-", 1)[0]
+                sym = bin_map[op_key]
+                parts = [p.strip() for p in op_s.split(",")]
+                if len(parts) == 3:
+                    body.append(f"  {parts[0]} = {parts[1]} {sym} {parts[2]};")
+                elif len(parts) == 2:
+                    body.append(f"  {parts[0]} {sym}= {parts[1]};")
+            else:
+                body.append(f'  __asm("{m} {op_s}"); // {ins["address"]}')
+
+    header = [
+        f"// Dalvik Method: {m_meta['smali_sig'] if m_meta else active_fn['name']}",
+        f"// Offset: {active_fn['address']} | Blocks: {len(blocks)} | Smali insns: {len(asm_lines)}",
+        f"{ret_java} {active_fn['name']}({params_java}) {{",
+    ]
+    pseudo_code = "\n".join(header + (body or ["  // empty method"]) + ["}"])
+
+    return {
+        "arch": "Dalvik/Smali",
+        "bits": 32,
+        "calling_convention": "dalvik",
+        "active_function": active_fn,
+        "functions": cfg.get("functions", []),
+        "block_count": len(blocks),
+        "instruction_count": len(asm_lines),
+        "pseudo_code": pseudo_code,
+        "assembly": asm_lines,
+    }

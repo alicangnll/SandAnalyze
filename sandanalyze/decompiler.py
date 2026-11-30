@@ -435,6 +435,11 @@ def decompile_function(
     custom_names: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Decompile a function (or entry point) across any supported CPU into Pseudo-C."""
+    from sandanalyze.dex_analyzer import decompile_dex_method, load_dex_bytes
+
+    if load_dex_bytes(path) is not None:
+        return decompile_dex_method(path, target_addr=target_addr, custom_names=custom_names)
+
     cfg = analyze_cfg(path, target_addr=target_addr)
     renames = {k.lower(): v for k, v in (custom_names or {}).items()}
     for f in cfg.get("functions", []):

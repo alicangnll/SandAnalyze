@@ -542,9 +542,63 @@ def _run_qiling(config: dict[str, Any]) -> int:
                         print(f"[*] Switching emulation ABI to {chosen_lib['abi']} ({'64-bit' if is_64 else '32-bit'})", flush=True)
 
                 if chosen_lib is None:
+                    # Deep Dalvik DEX behavioral & API call analysis so Sandbox APIs/Alerts/IOCs tabs are populated
+                    try:
+                        from sandanalyze.dex_analyzer import DexFile, load_dex_bytes
+
+                        dex_bytes = load_dex_bytes(src)
+                        if dex_bytes:
+                            dex = DexFile(dex_bytes)
+                            print(
+                                f"[+] Parsed classes.dex | Methods={len(dex.defined_methods)} | "
+                                f"MethodRefs={len(dex.methods)} | Strings={len(dex.strings)}",
+                                flush=True,
+                            )
+                            sensitive_markers = [
+                                ("Runtime;->exec", "process_exec", "high"),
+                                ("ProcessBuilder", "process_exec", "high"),
+                                ("DexClassLoader", "dynamic_code_load", "high"),
+                                ("PathClassLoader", "dynamic_code_load", "medium"),
+                                ("SmsManager;->send", "sms_send", "high"),
+                                ("Cipher;->getInstance", "crypto_usage", "info"),
+                                ("HttpURLConnection", "network_http", "medium"),
+                                ("okhttp3", "network_http", "medium"),
+                                ("TelephonyManager", "device_fingerprint", "medium"),
+                                ("getDeviceId", "device_fingerprint", "medium"),
+                                ("java/lang/reflect/Method;->invoke", "reflection", "medium"),
+                                ("android/content/Intent;", "android_intent", "info"),
+                                ("android/app/Activity;->onCreate", "activity_lifecycle", "info"),
+                            ]
+                            seen_refs: set[str] = set()
+                            for mref in dex.methods:
+                                sig = mref["smali_sig"]
+                                for needle, tag, sev in sensitive_markers:
+                                    if needle in sig and sig not in seen_refs:
+                                        seen_refs.add(sig)
+                                        report["apis"].append({
+                                            "api": sig,
+                                            "args": {"category": tag},
+                                            "ret_val": mref["ret_type"],
+                                            "pc": "classes.dex",
+                                            "context": "dalvik_dex",
+                                        })
+                                        if sev in ("high", "medium"):
+                                            report["alerts"].append({"severity": sev, "type": tag, "detail": sig})
+                                        print(f"[=] DEX API [{tag}]: {sig}", flush=True)
+                                        break
+                            # Log top app methods discovered
+                            app_methods = [
+                                m for m in dex.defined_methods
+                                if not m["full_name"].startswith(("android.", "androidx.", "kotlin.", "java."))
+                            ][:15]
+                            for am in app_methods:
+                                print(f"[+] App Method: {am['smali_sig']} @ {am['address']}", flush=True)
+                    except Exception as dex_exc:
+                        print(f"[!] DEX analysis note: {dex_exc}", flush=True)
+
                     print(
-                        "[*] Pure Dalvik/DEX APK (no ARM/ARM64 native .so libraries found). "
-                        "Static APK manifest, permissions, DEX strings & IOC analysis complete.",
+                        "[*] Pure Dalvik/DEX APK (no native ARM/ARM64 .so). Note: Qiling emulates native ELF binaries, "
+                        "not Android ART/GUI apps. Use Inspector (Smali), Graph (CFG), and Pseudo-Code to inspect methods.",
                         flush=True,
                     )
                     report["summary"]["exit_code"] = 0

@@ -488,6 +488,12 @@ def _build_function_cfg(
 def analyze_cfg(path: str, target_addr: int | None = None) -> dict[str, Any]:
     if not os.path.isfile(path):
         raise FileNotFoundError(f"File not found: {path}")
+
+    from sandanalyze.dex_analyzer import analyze_dex_cfg, load_dex_bytes
+
+    if load_dex_bytes(path) is not None:
+        return analyze_dex_cfg(path, target_addr=target_addr)
+
     if capstone is None:
         return {
             "filename": os.path.basename(path),

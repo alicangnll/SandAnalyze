@@ -40,7 +40,9 @@ done
 
 for lib in "${DYLIBS[@]}"; do
   base="$(basename "$lib")"
-  if [ -f "$lib" ]; then
+  if [ -f "$DEST/$base" ]; then
+    echo "[=] Already present: $DEST/$base (skipping)"
+  elif [ -f "$lib" ]; then
     echo "[+] Copying $lib -> $DEST/$base"
     cp "$lib" "$DEST/"
   elif [ -n "$DSC" ] && command -v ipsw >/dev/null 2>&1; then

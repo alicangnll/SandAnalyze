@@ -58,14 +58,14 @@ function escapeHtml(str) {
 /* Theme-Matched Multi-Architecture Assembly & Pseudo-C Syntax Highlighters */
 function asmMnemonicClass(mnemonic) {
   const m = (mnemonic || "").trim().toLowerCase().replace(/^(?:rep[enz]*|lock)\s+/, "");
-  if (/^(call|lcall|bl|blx|blr|jal|jalr|bal|c\.jalr?|bla|bctrl|syscall|int|svc|ecall|sc)$/.test(m)) return "asm-mnem-call";
-  if (/^(ret[a-z]*|iret[dq]?|bx|hlt|ud2|brk|ebreak|c\.ebreak|trap)$/.test(m)) return "asm-mnem-ret";
-  if (/^(j[a-z]+|c\.jr?|loop[a-z]*|b(\.[a-z]+)?|br|ba|bc|bclr|cbz|cbnz|tbz|tbnz|beq[lz]?|bne[lz]?|blt[uz]?l?|bge[uz]?l?|bgt[uz]?l?|ble[uz]?l?|bdnz|bdz|c\.beqz|c\.bnez)$/.test(m)) return "asm-mnem-jmp";
-  if (/^(cmp[a-z]*|test|tst|cmn|ucomis[sd]|comis[sd]|fcmp|slt[iu]*|set[a-z]+|cmov[a-z]+|csel|cset|csinc)$/.test(m)) return "asm-mnem-cmp";
-  if (/^(push[a-z]*|pop[a-z]*|enter|leave|stp|ldp|stm[a-z]*|ldm[a-z]*)$/.test(m)) return "asm-mnem-stack";
+  if (/^(\.method|invoke-[a-z/]+|call|lcall|bl|blx|blr|jal|jalr|bal|c\.jalr?|bla|bctrl|syscall|int|svc|ecall|sc)$/.test(m)) return "asm-mnem-call";
+  if (/^(return(?:-[a-z]+)?|throw|ret[a-z]*|iret[dq]?|bx|hlt|ud2|brk|ebreak|c\.ebreak|trap)$/.test(m)) return "asm-mnem-ret";
+  if (/^(goto(?:\/\d+)?|if-[a-z]+|j[a-z]+|c\.jr?|loop[a-z]*|b(\.[a-z]+)?|br|ba|bc|bclr|cbz|cbnz|tbz|tbnz|beq[lz]?|bne[lz]?|blt[uz]?l?|bge[uz]?l?|bgt[uz]?l?|ble[uz]?l?|bdnz|bdz|c\.beqz|c\.bnez)$/.test(m)) return "asm-mnem-jmp";
+  if (/^(cmp[a-z-]*|test|tst|cmn|ucomis[sd]|comis[sd]|fcmp|slt[iu]*|set[a-z]+|cmov[a-z]+|csel|cset|csinc|instance-of|check-cast)$/.test(m)) return "asm-mnem-cmp";
+  if (/^(push[a-z]*|pop[a-z]*|enter|leave|stp|ldp|stm[a-z]*|ldm[a-z]*|monitor-[a-z]+)$/.test(m)) return "asm-mnem-stack";
   if (/^([v]?[a-z]+(?:ss|sd|ps|pd)|f(?:add|sub|mul|div|mov|cvt[a-z]*)|cvt[a-z0-9]+|p(?:xor|add|sub|mov)[a-z]*|mov(?:aps|ups|dqa|dqu))$/.test(m)) return "asm-mnem-simd";
-  if (/^(ldr[a-z]*|str[a-z]*|lw[zu]?|lh[zu]?|lb[zu]?|ld|sw|sh|sb|sd|stw|sth|stb|std|c\.l[wd]|c\.s[wd]|lea|adrp?|lui|lis|auipc)$/.test(m)) return "asm-mnem-mem";
-  if (/^(mov[a-z]*|mv|c\.mv|li|c\.li|la|move|mr|xchg)$/.test(m)) return "asm-mnem-mov";
+  if (/^([isa](?:get|put)(?:-[a-z]+)?|new-(?:instance|array)|array-length|ldr[a-z]*|str[a-z]*|lw[zu]?|lh[zu]?|lb[zu]?|ld|sw|sh|sb|sd|stw|sth|stb|std|c\.l[wd]|c\.s[wd]|lea|adrp?|lui|lis|auipc)$/.test(m)) return "asm-mnem-mem";
+  if (/^(const(?:-[a-z]+)?(?:\/\w+)?|move(?:-[a-z]+)?(?:\/\w+)?|mov[a-z]*|mv|c\.mv|li|c\.li|la|move|mr|xchg)$/.test(m)) return "asm-mnem-mov";
   return "asm-mnem-arith";
 }
 
@@ -76,7 +76,7 @@ function highlightAsmMnemonic(mnemonic) {
 function highlightAsmOperands(opStr) {
   const raw = String(opStr ?? "");
   if (!raw) return "";
-  const tokenRe = /\b(?:byte|word|dword|qword|xmmword|ymmword|zmmword|oword|tbyte)\s+ptr\b|\b(?:lsl|lsr|asr|ror|uxtb|uxth|uxtw|uxtx|sxtb|sxth|sxtw|sxtx)\b|(?:#?-?0x[0-9a-fA-F]+\b)|(?:#-?\d+\b)|(?:\$(?:zero|at|gp|sp|fp|ra|v[01]|a[0-3]|t[0-9]|s[0-8]|k[01]|f(?:[0-2]?\d|3[01])|[0-2]?\d|3[01])\b)|[\[\]{}()]|[,+\-*:!]|\b(?:r(?:[0-9]|[12]\d|3[01])[dwb]?|e?[abcd]x|e?[sd]i|e?[sb]p|e?ip|r[abcd]x|r[sd]i|r[sb]p|rip|[abcd][hl]|[cdefgs]s|xmm\d+|ymm\d+|zmm\d+|st\d?|cr[0-7]|ctr|xer|x(?:[0-2]?\d|30)|w(?:[0-2]?\d|30)|v(?:[0-2]?\d|3[01])(?:\.\d+[bhsd])?|[qds](?:[0-2]?\d|3[01])|a[0-7]|t[0-6]|s(?:1[01]|[0-9])|zero|gp|tp|sp|lr|pc|fp|ra|cpsr|spsr|xzr|wzr)\b|\b(?:-?\d+)\b/gi;
+  const tokenRe = /"(?:\\.|[^"\\])*"|:[a-z]+_[0-9a-fA-F]+|L[A-Za-z0-9_/$]+;(?:->[A-Za-z0-9_<>:$()/\[;]+)?|\b(?:byte|word|dword|qword|xmmword|ymmword|zmmword|oword|tbyte)\s+ptr\b|\b(?:lsl|lsr|asr|ror|uxtb|uxth|uxtw|uxtx|sxtb|sxth|sxtw|sxtx)\b|(?:#?-?0x[0-9a-fA-F]+L?\b)|(?:#-?\d+\b)|(?:\$(?:zero|at|gp|sp|fp|ra|v[01]|a[0-3]|t[0-9]|s[0-8]|k[01]|f(?:[0-2]?\d|3[01])|[0-2]?\d|3[01])\b)|[\[\]{}()]|[,+\-*:!]|\b(?:r(?:[0-9]|[12]\d|3[01])[dwb]?|e?[abcd]x|e?[sd]i|e?[sb]p|e?ip|r[abcd]x|r[sd]i|r[sb]p|rip|[abcd][hl]|[cdefgs]s|xmm\d+|ymm\d+|zmm\d+|st\d?|cr[0-7]|ctr|xer|x(?:[0-2]?\d|30)|w(?:[0-2]?\d|30)|v(?:[0-2]?\d|3[01])(?:\.\d+[bhsd])?|p(?:1?\d)|[qds](?:[0-2]?\d|3[01])|a[0-7]|t[0-6]|s(?:1[01]|[0-9])|zero|gp|tp|sp|lr|pc|fp|ra|cpsr|spsr|xzr|wzr)\b|\b(?:-?\d+)\b/gi;
   let out = "";
   let last = 0;
   let m;
@@ -84,7 +84,13 @@ function highlightAsmOperands(opStr) {
     if (m.index > last) out += escapeHtml(raw.slice(last, m.index));
     const tok = m[0];
     const low = tok.toLowerCase();
-    if (/ptr$/i.test(tok) || /^(?:lsl|lsr|asr|ror|uxtb|uxth|uxtw|uxtx|sxtb|sxth|sxtw|sxtx)$/.test(low)) {
+    if (tok.startsWith('"')) {
+      out += `<span class="c-str">${escapeHtml(tok)}</span>`;
+    } else if (tok.startsWith(":")) {
+      out += `<span class="c-lbl">${escapeHtml(tok)}</span>`;
+    } else if (/^L[A-Za-z0-9_/$]+;/.test(tok)) {
+      out += `<span class="c-fn">${escapeHtml(tok)}</span>`;
+    } else if (/ptr$/i.test(tok) || /^(?:lsl|lsr|asr|ror|uxtb|uxth|uxtw|uxtx|sxtb|sxth|sxtw|sxtx)$/.test(low)) {
       out += `<span class="asm-size">${escapeHtml(tok)}</span>`;
     } else if (/^#?-?0x|^#-?\d|^-?\d+$/.test(tok)) {
       out += `<span class="asm-imm">${escapeHtml(tok)}</span>`;

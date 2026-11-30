@@ -1596,18 +1596,27 @@ def _parse_apk(path: str, data: bytes) -> dict[str, Any]:
 
     dedup_strings = list(dict.fromkeys(strings_out))[:300]
 
+    smali_disasm: list[dict[str, str]] = []
+    try:
+        from sandanalyze.dex_analyzer import disassemble_dex_preview
+
+        smali_disasm = disassemble_dex_preview(path, max_instructions=90)
+    except Exception:
+        pass
+
     return {
         "format": "APK (Android)",
         "platform_hint": "android",
         "arch": arch,
         "bits": bits,
-        "entry_point": "AndroidManifest.xml",
+        "entry_point": "classes.dex",
         "signature": sig_info,
         "signatures": sigs,
         "sections": sections[:60],
         "imports": imports,
         "extractables": extractables[:80],
         "strings": dedup_strings,
+        "disassembly": smali_disasm,
         "apk_info": {
             "dex_files": dex_files,
             "native_libs": native_libs,
@@ -1725,6 +1734,25 @@ def inspect_binary(path: str) -> dict[str, Any]:
         b"\xca\xfe\xba\xbe",
     ):
         result.update(_parse_macho(data))
+    elif data[:4] == b"dex\n":
+        try:
+            from sandanalyze.dex_analyzer import DexFile, disassemble_dex_preview
+
+            dex = DexFile(data)
+            result.update(
+                {
+                    "format": "DEX (Dalvik)",
+                    "platform_hint": "android",
+                    "arch": "Dalvik/Smali",
+                    "bits": 32,
+                    "entry_point": dex.defined_methods[0]["address"] if dex.defined_methods else "0x0",
+                    "strings": dex.strings[:300],
+                    "disassembly": disassemble_dex_preview(path, max_instructions=90),
+                    "signatures": [{"category": "Bytecode", "name": "Android DEX", "detail": f"{len(dex.defined_methods)} methods, {len(dex.strings)} strings"}],
+                }
+            )
+        except Exception as exc:
+            result["parse_warning"] = f"DEX parse warning: {exc}"
     elif data[:4] == b"PK\x03\x04":
         try:
             with zipfile.ZipFile(path, "r") as zf:
