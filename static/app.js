@@ -350,7 +350,7 @@ function highlightAsmOperands(opStr) {
 
 function highlightPseudoC(code) {
   const lines = String(code || "").split("\n");
-  const tokRe = /(\/\/.*$|\/\*[\s\S]*?\*\/|L?"(?:\\.|[^"\\])*"|\b(?:if|else|goto|return|while|for|do|switch|case|break|continue|sizeof|__asm)\b|\b(?:__cdecl|__stdcall|__fastcall|__thiscall|__sysv_abi|__aapcs64|__aapcs|__mips_o32|__mips_n64|__riscv|__ppc_sysv)\b|\b(?:void|int8_t|int16_t|int32_t|int64_t|uint8_t|uint16_t|uint32_t|uint64_t|uintptr_t|size_t|__m128|char|short|int|long|float|double|unsigned|signed|bool)\b|\bloc_[0-9a-fA-F]+:|\b(?:var|arg|stack)_[0-9a-fA-F]+\b|\b(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:ULL|UL|LL|U)?)\b|\b([A-Za-z_][A-Za-z0-9_]*)(?=\s*\()|(?:<<=|>>=|==|!=|<=|>=|\+=|-=|\*=|\/=|&=|\|=|\^=|<<|>>|&&|\|\||->|\+\+|--))/g;
+  const tokRe = /(\/\/.*$|\/\*[\s\S]*?\*\/|L?"(?:\\.|[^"\\])*"|\b(?:if|else|goto|return|while|for|do|switch|case|break|continue|sizeof|__asm)\b|\b(?:__cdecl|__stdcall|__fastcall|__thiscall|__sysv_abi|__aapcs64|__aapcs|__mips_o32|__mips_n64|__riscv|__ppc_sysv)\b|\b(?:void|int8_t|int16_t|int32_t|int64_t|uint8_t|uint16_t|uint32_t|uint64_t|uintptr_t|size_t|__m128|char|short|int|long|float|double|unsigned|signed|bool)\b|\b(?:loc|L)_[0-9a-fA-F]+:?|\b(?:var|arg|stack)_[0-9a-fA-F]+\b|\b(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:ULL|UL|LL|U)?)\b|\b([A-Za-z_][A-Za-z0-9_]*)(?=\s*\()|(?:<<=|>>=|==|!=|<=|>=|\+=|-=|\*=|\/=|&=|\|=|\^=|<<|>>|&&|\|\||->|\+\+|--))/g;
   return lines
     .map((line, i) => {
       let html = "";
@@ -364,7 +364,7 @@ function highlightPseudoC(code) {
           html += `<span class="c-cmt">${escapeHtml(tok)}</span>`;
         } else if (tok.startsWith('"') || tok.startsWith('L"')) {
           html += `<span class="c-str">${escapeHtml(tok)}</span>`;
-        } else if (/^loc_[0-9a-fA-F]+:$/.test(tok)) {
+        } else if (/^(?:loc|L)_[0-9a-fA-F]+:?$/.test(tok)) {
           html += `<span class="c-lbl">${escapeHtml(tok)}</span>`;
         } else if (/^__(?:cdecl|stdcall|fastcall|thiscall|sysv_abi|aapcs64|aapcs|mips_o32|mips_n64|riscv|ppc_sysv)$/.test(tok)) {
           html += `<span class="c-cc">${escapeHtml(tok)}</span>`;
@@ -4058,7 +4058,15 @@ function initTabCompletions() {
         tok,
         cat: t("ref.cat_branch_label", "Branch Label"),
         desc: t("ref.branch_label", "Target label for a conditional or unconditional jump."),
-        ex: `if (cond) goto ${clean};\n${clean}:\n    return 0;`,
+        ex: `if (x == 0) goto ${clean};\n${clean}:\n    printf("here");`,
+      };
+    }
+    if (/^sub_[0-9a-f]+$|^entry_point$/i.test(tok)) {
+      return {
+        tok,
+        cat: "Function",
+        desc: t("ref.call", "Saves the return address on the stack and jumps into a function."),
+        ex: `int ${tok}() {\n    return 0;\n}\nint main() { ${tok}(); }`,
       };
     }
     if (/^#?-?0x[0-9a-f]+L?$/i.test(tok)) {
