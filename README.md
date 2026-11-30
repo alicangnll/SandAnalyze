@@ -1,89 +1,99 @@
-# 🚀 SandAnalyze — Multi-Platform Malware Analysis & Qiling Sandbox WebUI
+# SandAnalyze — Multi-Platform Malware Analysis Workbench
 
-## ❓ What is This? / Bu Nedir?
-
-### ENGLISH
-**SandAnalyze** is a unified web-based binary inspection and dynamic sandbox emulation application powered by **Flask**, **Capstone**, **pefile**, **Qiling Framework**, and **Mandiant Speakeasy**. It lets you statically inspect and dynamically emulate Windows (EXE/DLL/SYS), Linux, macOS, Android, iOS, and FreeBSD binaries as well as raw shellcode from a single workbench with structured JSON behavioral reports and optional **GDB** / **QDB** debugging.
-
-### TURKISH
-**SandAnalyze**, **Flask**, **Capstone**, **pefile**, **Qiling Framework** ve **Mandiant Speakeasy** tabanlı, tek bir Web arayüzü üzerinden Windows (EXE/DLL/SYS), Linux, macOS, Android, iOS ve FreeBSD ikili dosyalarını (ve ham shellcode'ları) hem statik olarak inceleyebileceğiniz hem de yapılandırılmış JSON davranış raporları ve **GDB / QDB** desteğiyle dinamik olarak emüle edebileceğiniz bir analiz aracıdır.
-
----
-
-## ✨ Features / Özellikler
-
-- **Static Binary Inspector / Statik İnceleyici**: Inspect PE, ELF, Mach-O, and raw `.bin` files with MD5/SHA1/SHA256 hashes, Shannon entropy, section tables, PE imports, Capstone disassembly, searchable strings, and hex dump.
-- **Dual-Engine Emulation / Çift Motorlu Emülasyon**:
-  - **Mandiant Speakeasy (Windows EXE / DLL / SYS / Shellcode)** — Emulates Windows binaries and all DLL exports / TLS / DriverEntry without requiring real Windows DLLs, capturing API calls, file/registry/network activity, and dynamic strings.
-  - **Qiling Framework (Multi-OS)** — Windows PE (with `QL_INTERCEPT` API telemetry & `GDB`/`QDB`), Windows Disk (`\\.\PHYSICALDRIVE` + `FakeDrive`), Android (`ARM`/`ARM64`), iOS (`ARM64`), macOS (`x86_64`), Linux (`x86`/`x86_64`/`ARM` with `ql.patch` & `ql.save()`/`restore()` snapshots), FreeBSD (`x86_64`), and multi-OS shellcode.
-- **Interactive QDB Debugger & Session Recording / İnteraktif QDB & Oturum Kaydı**: Dedicated **QDB** tab with PTY-backed interactive terminal, quick debugger buttons (`r`, `s`, `n`, `c`, `m`, `d`, `Ctrl+C`), command history, and automatic dual recording of every session into both **asciinema v2 (`.cast`)** (with built-in WebUI player + download) and plain-text **`.log`** under `sessions/`.
-- **Structured Behavioral Reports / Yapılandırılmış Raporlar**: Every job generates a normalized JSON report viewable in the WebUI (API Calls, File/Registry/Network Activity, Memory Maps, Raw JSON) with one-click JSON export.
-- **Shellcode Lab**: Instant Capstone disassembly preview and emulation via Speakeasy or Qiling.
-- **Sample Manager**: Drag-and-drop binary uploads stored in `uploads/`.
-
----
-
-## 📦 Installation & Usage / Kurulum ve Kullanım
+## What is This? / Bu Nedir?
 
 ### ENGLISH
-1. *(Optional, for Windows PE emulation)* Either run `dllscollector.bat` as Administrator on a Windows machine and copy the generated `examples/rootfs/x8664_windows` and `examples/rootfs/x86_windows` folders here, **or** build a working rootfs without Windows using `./examples/scripts/setup_windows_rootfs.sh` (minimal registry hives + Wine PE DLLs).
-2. *(Optional, for macOS emulation)* Run `./dylibcollector_macos.sh` on macOS.
-3. Install Python dependencies:
-   ```bash
-   pip3 install -r requirements.txt
-   ```
-   *(Static inspection and Capstone disassembly work even without `qiling` or `pefile` installed.)*
-4. Start the WebUI server:
-   ```bash
-   python3 app.py
-   ```
-   Open **http://127.0.0.1:5050** in your browser. Use `--host` and `--port` (or `HOST` / `PORT` env vars) to customize the bind address.
+**SandAnalyze** is a web-based reverse-engineering and dynamic malware analysis workbench powered by **Flask**, **Capstone**, **pefile**, **Qiling Framework**, and **Mandiant Speakeasy**. It combines static binary inspection, an IDA-style interactive Control Flow Graph (CFG), multi-OS sandbox emulation with structured JSON behavioral reports, an interactive PTY **QDB** debugger with asciinema recording, an **MCP (Model Context Protocol)** server, and an MCP-connected **AI Assistant** inside a draggable multi-window desktop UI.
 
 ### TURKISH
-1. *(İsteğe bağlı — Windows PE emülasyonu için)* Ya bir Windows bilgisayarda `dllscollector.bat` dosyasını Yönetici olarak çalıştırıp oluşan `examples/rootfs/x8664_windows` ile `examples/rootfs/x86_windows` klasörlerini projeye kopyalayın, **ya da** Windows'a erişiminiz yoksa `./examples/scripts/setup_windows_rootfs.sh` betiğiyle hazır bir rootfs oluşturun (minimal registry hive'ları + Wine PE DLL'leri).
-2. *(İsteğe bağlı — macOS emülasyonu için)* macOS üzerinde `./dylibcollector_macos.sh` betiğini çalıştırın.
-3. Python bağımlılıklarını kurun:
-   ```bash
-   pip3 install -r requirements.txt
-   ```
-   *(Statik analiz ve Capstone disassembly, `qiling` veya `pefile` kurulu olmasa da çalışır.)*
-4. WebUI uygulamasını başlatın:
-   ```bash
-   python3 app.py
-   ```
-   Tarayıcıda **http://127.0.0.1:5050** adresine gidin. Farklı host/port için `--host` ve `--port` parametrelerini kullanabilirsiniz.
+**SandAnalyze**, **Flask**, **Capstone**, **pefile**, **Qiling Framework** ve **Mandiant Speakeasy** tabanlı bir web tersine mühendislik ve dinamik zararlı yazılım analiz platformudur. Statik binary inceleme, IDA tarzı interaktif Control Flow Graph (CFG), yapılandırılmış JSON raporlu çoklu işletim sistemi sandbox emülasyonu, asciinema kayıtlı interaktif **QDB** hata ayıklayıcı, **MCP (Model Context Protocol)** sunucusu ve MCP bağlantılı **AI Assistant** modüllerini sürüklenebilir çoklu pencere arayüzünde birleştirir.
 
 ---
 
-## 🗂 Project Structure / Proje Yapısı
+## Features / Özellikler
 
-- `app.py` — Flask WebUI server and REST API
-- `sandanalyze/inspector.py` — Static binary analyzer (PE/ELF/Mach-O headers, entropy, strings, hex dump, Capstone disassembly)
-- `sandanalyze/engine.py` — Background job manager & environment diagnostics
-- `sandanalyze/worker.py` — Isolated Qiling emulation worker (Windows, Android, iOS, Linux, FreeBSD, Shellcode)
-- `templates/index.html`, `static/style.css`, `static/app.js` — WebUI frontend
-- `uploads/` — User-uploaded binaries for inspection and emulation
+- **Multi-Window Workbench / Çoklu Pencere Arayüzü**: Every module (`Inspector`, `Graph`, `Sandbox`, `QDB`, `Shellcode`, `AI Assistant`, `Env`) runs as a movable, resizable, snappable window (`TL`, `TR`, `BL`, `BR`, `L`, `R`, `Max`) with `Split`, `2x2`, and `Cascade` layout presets saved in `localStorage`. Selecting a binary once in the left sidebar automatically syncs it across all windows.
+- **Static Binary Inspector / Statik İnceleyici**: PE, ELF, Mach-O, and raw `.bin` analysis with MD5/SHA1/SHA256 hashes, Shannon entropy, section tables, PE imports, Capstone disassembly, searchable strings, and hex dump.
+- **Control Flow Graph (`Graph`)**: IDA-style interactive CFG with automatic function discovery (`entry_point`, `sub_*`), pan & zoom, color-coded edges (`True` green, `False` red, `Jump` blue, loop back-edges), and clickable `call` navigation.
+- **Dual-Engine Emulation / Çift Motorlu Sandbox**:
+  - **Mandiant Speakeasy**: Emulates Windows `.exe`, `.dll` (all exports, `DllMain`, TLS), `.sys` drivers, and Windows shellcode without requiring Windows DLLs.
+  - **Qiling Framework**: Emulates Windows PE (`x86`/`x86_64`), Windows Disk (`\\.\PHYSICALDRIVE` + `FakeDrive`), Android (`ARM`/`ARM64`), iOS (`ARM64`), macOS (`x86_64`), Linux (`x86`/`x86_64`/`ARM` with `ql.patch` & `ql.save()`/`restore()`), FreeBSD (`x86_64`), and multi-OS shellcode.
+  - **Structured JSON Reports**: Every run produces a normalized report (`reports/<job_id>.json`) with API calls, file/registry/network activity, dynamic strings, and memory maps, viewable in the UI and exportable as JSON.
+- **Interactive QDB & Dual Session Recording / İnteraktif QDB & Oturum Kaydı**:
+  - PTY-backed live QDB terminal with quick command buttons (`r`, `s`, `n`, `c`, `m`, `d`, `q`, `Ctrl+C`) and command history.
+  - Every session is automatically saved under `sessions/<id>/` in both **asciinema v2 (`.cast`)** (with a built-in WebUI player + download) and plain-text **`.log`** format.
+- **MCP Server & AI Assistant / MCP Sunucusu ve AI Asistan**:
+  - Built-in **MCP JSON-RPC 2.0** server (`POST /mcp` and stdio `python3 -m sandanalyze.mcp_server`) exposing 12 tools (`list_binaries`, `inspect_binary`, `get_cfg`, `disassemble_shellcode`, `run_sandbox`, `get_job_report`, `list_jobs`, `qdb_start_session`, `qdb_send_command`, `qdb_get_output`, `qdb_list_sessions`, `qdb_stop_session`).
+  - Supports **ChatGPT (OpenAI)**, **Claude (Anthropic)**, **GLM (Z.AI)**, **DeepSeek**, **Gemini (Google)**, **OpenRouter**, **Ollama (Local)**, and unlimited custom providers (`AI_PROVIDER_<NAME>_*`) configured strictly via `.env` (no tokens are ever sent to or shown in the browser).
+
+---
+
+## Installation & Usage / Kurulum ve Kullanım
+
+### 1. Dependencies / Bağımlılıklar
+```bash
+pip3 install -r requirements.txt
+```
+*(Static inspection, Capstone disassembly, CFG graph, and MCP work even if `qiling` or `speakeasy` are not installed.)*
+
+### 2. Optional Rootfs Setup / İsteğe Bağlı Rootfs Kurulumu
+- **Windows DLLs (for Qiling Windows PE emulation)**: Run `dllscollector.bat` as Administrator on a Windows machine and copy `examples/rootfs/x8664_windows` and `examples/rootfs/x86_windows` into this repository. *(Not required when using Mandiant Speakeasy.)*
+- **macOS Dylibs**: Run `./dylibcollector_macos.sh` on macOS.
+
+### 3. AI Provider Configuration (`.env`)
+Copy `.env.example` to `.env` and fill in only the providers you want to use:
+```bash
+cp .env.example .env
+```
+All keys, models, and custom base URLs live strictly in `.env` (gitignored). You can also add arbitrary OpenAI/Anthropic/Gemini-compatible gateways using:
+```env
+AI_PROVIDER_CUSTOM_LABEL=My Gateway
+AI_PROVIDER_CUSTOM_BASE_URL=https://your-endpoint/v1
+AI_PROVIDER_CUSTOM_API_KEY=your-key
+AI_PROVIDER_CUSTOM_MODEL=your-model
+AI_PROVIDER_CUSTOM_PROTOCOL=openai
+```
+
+### 4. Start the WebUI / Uygulamayı Başlatma
+```bash
+python3 app.py
+```
+Open **http://127.0.0.1:5050** in your browser. Use `--host` and `--port` (or `HOST` / `PORT` env vars) to customize the bind address.
+
+### 5. External MCP Clients (Optional)
+Connect external MCP clients (Claude Desktop, Cursor, etc.) either via HTTP `POST http://127.0.0.1:5050/mcp` or stdio:
+```bash
+python3 -m sandanalyze.mcp_server
+```
+
+---
+
+## Project Structure / Proje Yapısı
+
+- `app.py` — Flask WebUI server, REST API, and `/mcp` JSON-RPC 2.0 endpoint
+- `sandanalyze/inspector.py` — Static binary parser (PE/ELF/Mach-O), hashes, entropy, strings, hex dump, Capstone disassembly
+- `sandanalyze/cfg.py` — Function discovery and layered Control Flow Graph builder
+- `sandanalyze/engine.py` — Dual-engine sandbox job manager & environment diagnostics
+- `sandanalyze/worker.py` — Isolated Qiling & Speakeasy worker with unified behavioral JSON reporting
+- `sandanalyze/qdb_manager.py` — PTY-backed interactive QDB manager with `.cast` (asciinema v2) and `.log` recording
+- `sandanalyze/mcp_server.py` — MCP JSON-RPC 2.0 server (HTTP + stdio)
+- `sandanalyze/ai_agent.py` — Multi-provider MCP tool-calling agent (`.env`-only credentials)
+- `templates/index.html`, `static/style.css`, `static/app.js` — Multi-window workbench frontend
+- `.env.example` — Template for AI provider credentials and custom endpoints
+- `uploads/`, `reports/`, `sessions/` — Runtime directories (gitignored)
 - `examples/rootfs/` — Qiling rootfs environments
 
 ---
 
-## ⚠️ Troubleshooting / Notlar
-
-**`QlErrorFileNotFound: Windows registry directory not found`**
-
-The Windows rootfs has no registry hives yet. Build one without a Windows machine:
-```bash
-./examples/scripts/setup_windows_rootfs.sh
-```
-This generates minimal registry hives (`Windows/registry/{SYSTEM,SOFTWARE,SAM,SECURITY,HARDWARE,NTUSER.DAT}`) and installs Wine's PE-format system DLLs into `Windows/System32` for both rootfs. For full-fidelity hives collected from a real system, run `dllscollector.bat` on a Windows machine (as Administrator) and copy the generated folders over this setup instead.
+## Troubleshooting / Notlar
 
 **`UC_ERR_FETCH_UNMAPPED`, `UC_ERR_WRITE_UNMAPPED` and related Qiling errors**
 
 These are typically expected emulation limitations rather than bugs:
-1. **Unimplemented Windows API or syscall**: Some OS APIs/syscalls may not yet be implemented in Qiling.
-2. **Environment-specific requirements**: Target firmware or binaries may expect specific interfaces or values (use the **Linux Patch** option in the Sandbox tab for `ql.patch`).
-3. **Missing DLLs / libraries**: Ensure `dllscollector.bat` (Windows) or `dylibcollector_macos.sh` (macOS) has been run and turn on `DEBUG` / `DISASM` verbosity or `QDB` / `GDB` mode to pinpoint missing dependencies.
+1. **Unimplemented Windows API or syscall**: Try the **Mandiant Speakeasy** profile for Windows binaries or enable `QDB` / `DEBUG` verbosity to pinpoint the missing API.
+2. **Environment-specific requirements**: Use the **Linux Patch** option (`ql.patch`) or custom `argv` arguments in the Sandbox window.
+3. **Missing DLLs / libraries**: Ensure `dllscollector.bat` (Windows) or `dylibcollector_macos.sh` (macOS) has been run.
 
 ---
 
-**Powered by [Qiling Framework](https://docs.qiling.io/en/latest)**
+**Powered by [Qiling Framework](https://docs.qiling.io/en/latest) & [Mandiant Speakeasy](https://github.com/mandiant/speakeasy)**
