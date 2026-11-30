@@ -1,5 +1,6 @@
 services:
   sandanalyze:
+    platform: linux/amd64
     build:
       context: .
       dockerfile: Dockerfile
