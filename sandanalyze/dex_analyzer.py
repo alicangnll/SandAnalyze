@@ -740,7 +740,7 @@ def analyze_dex_cfg(path: str, target_addr: int | None = None) -> dict[str, Any]
                 {"address": i["address"], "mnemonic": i["mnemonic"], "op_str": i["op_str"], "kind": i["kind"], "target": i["target"]}
                 for i in blk_insns
             ],
-            "width": 350,
+            "width": 460,
             "height": 34 + len(blk_insns) * 18,
             "x": 0,
             "y": 0,
