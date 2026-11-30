@@ -383,12 +383,19 @@ def _structure_java_body(body_lines: list[str], label_prefix: str = "L_") -> tup
         final_refs = count_refs(lines)
         cleaned: list[str] = []
         surviving: list[dict[str, Any]] = []
+        skip_dead_term = False
         for ln in lines:
             ml = re_lbl.match(ln)
             if ml:
                 lbl = ml.group(1)
                 if final_refs.get(lbl, 0) == 0:
+                    # If previous statement was already an unconditional return/throw/goto,
+                    # the body of this unreferenced label is unreachable dead code!
+                    prev_code = next((x.strip() for x in reversed(cleaned) if x.strip() and not x.strip().startswith("//")), "")
+                    if prev_code.startswith(("return", "throw ", "goto ")):
+                        skip_dead_term = True
                     continue
+                skip_dead_term = False
                 surviving.append(
                     {
                         "name": lbl,
@@ -396,8 +403,57 @@ def _structure_java_body(body_lines: list[str], label_prefix: str = "L_") -> tup
                         "is_loop": False,
                     }
                 )
+                cleaned.append(ln)
+                continue
+            if skip_dead_term:
+                st = ln.strip()
+                if not st:
+                    continue
+                if st.startswith(("return", "throw ")) and st.endswith(";"):
+                    continue
+                skip_dead_term = False
             cleaned.append(ln)
         lines = cleaned
+
+    # Pass 4: Peephole cleanups:
+    #  - `v0 = expr; return v0;` -> `return expr;`
+    #  - `v0 = expr; dst = v0;` (when dst is field/static) -> `dst = expr;`
+    #  - `v0 = expr; v0 = v0.method(...)` -> `v0 = expr.method(...)`
+    re_assign = re.compile(r"^(\s*)(v\d+)\s*=\s*(.+);$")
+    for _ in range(3):
+        out_p: list[str] = []
+        i = 0
+        changed = False
+        while i < len(lines):
+            m1 = re_assign.match(lines[i])
+            if m1 and i + 1 < len(lines):
+                ind, reg, rhs = m1.group(1), m1.group(2), m1.group(3).strip()
+                nxt = lines[i + 1]
+                nxt_s = nxt.strip()
+                # `v0 = expr; return v0;` -> `return expr;`
+                if nxt_s == f"return {reg};" and nxt.startswith(ind):
+                    out_p.append(f"{ind}return {rhs};")
+                    i += 2
+                    changed = True
+                    continue
+                # `v0 = expr; return v0.foo(...);` -> `return expr.foo(...);`
+                if nxt_s.startswith(f"return {reg}.") and nxt.startswith(ind) and len(rhs) <= 45 and not rhs.startswith("("):
+                    out_p.append(f"{ind}return {rhs}{nxt_s[len(f'return {reg}'):]}")
+                    i += 2
+                    changed = True
+                    continue
+                # `v0 = expr; v0 = v0.foo(...);` -> `v0 = expr.foo(...);`
+                m2 = re_assign.match(nxt)
+                if m2 and m2.group(2) == reg and m2.group(3).startswith(f"{reg}.") and len(rhs) <= 45 and not rhs.startswith("("):
+                    out_p.append(f"{ind}{reg} = {rhs}{m2.group(3)[len(reg):]};")
+                    i += 2
+                    changed = True
+                    continue
+            out_p.append(lines[i])
+            i += 1
+        lines = out_p
+        if not changed:
+            break
 
     return lines, surviving
 
@@ -492,7 +548,15 @@ def _decompile_method_java(
                 body.append("        return;")
             continue
         if op.startswith("return"):
-            body.append(f"        return {rval(op_s)};")
+            rv = rval(op_s)
+            if rv == "0" and m["ret_type"].startswith(("L", "[")):
+                rv = "null"
+            elif m["ret_type"] == "Z":
+                if rv == "0":
+                    rv = "false"
+                elif rv in ("1", "0x1"):
+                    rv = "true"
+            body.append(f"        return {rv};")
             continue
         if op == "throw":
             body.append(f"        throw {rval(op_s)};")
@@ -515,12 +579,27 @@ def _decompile_method_java(
             v = val.strip()
             if op == "const-class":
                 v = f"{_full_java_type(v, imports)}.class"
-            elif v == "0x0":
-                v = "0"
+            elif re.match(r"^-?0x[0-9a-fA-F]+$", v):
+                iv = int(v, 16)
+                if -256 <= iv <= 255:
+                    v = str(iv)
             const_expr[dst_k] = v
-            # Emit explicit assignment only if not immediately consumed by a single next instruction
-            next_op = insns[idx + 1]["mnemonic"] if idx + 1 < len(insns) else ""
-            if not next_op.startswith(("invoke", "sput", "iput", "aput", "return", "if-", "new-array", "const")):
+            # Only suppress emitting `dst = v;` if the VERY NEXT instruction directly consumes `dst_k`
+            # and `dst_k` is not read again after that (prevents deleting live init like `v0 = 0;`).
+            next_ins = insns[idx + 1] if idx + 1 < len(insns) else None
+            next_op = next_ins["mnemonic"] if next_ins else ""
+            next_ops = next_ins["op_str"] if next_ins else ""
+            next_uses_dst = bool(re.search(rf"\b{re.escape(dst_k)}\b", next_ops))
+            later_uses = any(
+                re.search(rf"\b{re.escape(dst_k)}\b", x["op_str"])
+                for x in insns[idx + 2 : idx + 10]
+            )
+            single_use_consumer = (
+                next_uses_dst
+                and not later_uses
+                and next_op.startswith(("invoke", "sput", "iput", "aput", "return", "if-", "new-array"))
+            )
+            if not single_use_consumer:
                 body.append(f"        {rname(dst_k)} = {v};")
             continue
         if op == "new-instance":

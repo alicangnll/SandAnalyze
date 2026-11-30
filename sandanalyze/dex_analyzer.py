@@ -712,19 +712,51 @@ def disassemble_dex_preview(path: str, max_instructions: int = 80) -> list[dict[
     return rows[:max_instructions]
 
 
+def _get_apk_manifest_package(path: str) -> str:
+    """Fast helper to read the AndroidManifest.xml package name for prioritizing app methods."""
+    try:
+        with open(path, "rb") as f:
+            if f.read(4) != b"PK\x03\x04":
+                return ""
+        with zipfile.ZipFile(path, "r") as zf:
+            if "AndroidManifest.xml" not in zf.namelist():
+                return ""
+            from sandanalyze.apk_decompiler import decode_axml
+            import re as _re
+            xml = decode_axml(zf.read("AndroidManifest.xml"))
+            m = _re.search(r'\bpackage="([^"]+)"', xml)
+            return m.group(1) if m else ""
+    except Exception:
+        return ""
+
+
 def analyze_dex_cfg(path: str, target_addr: int | None = None) -> dict[str, Any]:
     """Build an IDA-style Dalvik Smali Control Flow Graph across all DEX files in an APK."""
     dex_list = _load_multi_dex(path)
     if not dex_list:
         return {"arch": "Dalvik/Smali", "functions": [], "blocks": [], "edges": [], "block_count": 0, "edge_count": 0}
 
+    app_pkg = _get_apk_manifest_package(path)
+    app_pkg_prefix = f"{app_pkg}." if app_pkg else ""
+
     all_pairs = [(dex, m) for _, _, dex in dex_list for m in dex.defined_methods]
     all_pairs.sort(
-        key=lambda dm: (1 if dm[1]["full_name"].startswith(("android.", "androidx.", "kotlin.", "java.")) else 0, dm[1]["addr_int"])
+        key=lambda dm: (
+            0 if (app_pkg_prefix and dm[1]["full_name"].startswith(app_pkg_prefix)) else (
+                2 if dm[1]["full_name"].startswith(("android.", "androidx.", "kotlin.", "kotlinx.", "java.", "com.google.")) else 1
+            ),
+            dm[1]["full_name"],
+        )
     )
     functions = [
-        {"address": m["address"], "name": m["name"], "full_name": m["full_name"], "dex": m.get("dex_name", "classes.dex")}
-        for _, m in all_pairs[:200]
+        {
+            "address": m["address"],
+            "name": m["full_name"],
+            "short_name": m["name"],
+            "full_name": m["full_name"],
+            "dex": m.get("dex_name", "classes.dex"),
+        }
+        for _, m in all_pairs[:25000]
     ]
     if not all_pairs:
         return {"arch": "Dalvik/Smali", "functions": [], "blocks": [], "edges": [], "block_count": 0, "edge_count": 0}
@@ -929,7 +961,13 @@ def decompile_dex_method(
             if m == "return-void":
                 body.append("  return;")
             elif m.startswith("return"):
-                body.append(f"  return {rval(op_s)};")
+                rv = rval(op_s)
+                if m_meta:
+                    if rv == "0" and m_meta["ret_type"].startswith(("L", "[")):
+                        rv = "null"
+                    elif m_meta["ret_type"] == "Z":
+                        rv = "false" if rv == "0" else ("true" if rv in ("1", "0x1") else rv)
+                body.append(f"  return {rv};")
             elif m == "throw":
                 body.append(f"  throw {rval(op_s)};")
             elif m.startswith("goto"):
@@ -943,12 +981,24 @@ def decompile_dex_method(
                 else:
                     body.append(f"  if ({rval(parts[0])} {if_map[m]}) goto {lbl};")
             elif m.startswith("const"):
+                import re as _re
                 dst, _, val = op_s.partition(",")
                 dk = dst.strip()
-                v = f"{_pretty_type(val.strip())}.class" if m == "const-class" else ("0" if val.strip() == "0x0" else val.strip())
+                raw_v = val.strip()
+                if m == "const-class":
+                    v = f"{_pretty_type(raw_v)}.class"
+                elif _re.match(r"^-?0x[0-9a-fA-F]+$", raw_v) and -256 <= int(raw_v, 16) <= 255:
+                    v = str(int(raw_v, 16))
+                else:
+                    v = raw_v
                 const_expr[dk] = v
-                next_op = insns[idx + 1]["mnemonic"] if idx + 1 < len(insns) else ""
-                if not next_op.startswith(("invoke", "sput", "iput", "aput", "return", "if-", "new-array", "const")):
+                next_ins = insns[idx + 1] if idx + 1 < len(insns) else None
+                next_op = next_ins["mnemonic"] if next_ins else ""
+                next_ops = next_ins["op_str"] if next_ins else ""
+                next_uses = bool(_re.search(rf"\b{_re.escape(dk)}\b", next_ops))
+                later_uses = any(_re.search(rf"\b{_re.escape(dk)}\b", x["op_str"]) for x in insns[idx + 2 : idx + 10])
+                single_use = next_uses and not later_uses and next_op.startswith(("invoke", "sput", "iput", "aput", "return", "if-", "new-array"))
+                if not single_use:
                     body.append(f"  {rname(dk)} = {v};")
             elif m == "new-instance":
                 dst, _, typ = op_s.partition(",")

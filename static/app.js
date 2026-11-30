@@ -2714,20 +2714,34 @@ async function loadCfg(filename, addr = null) {
 function renderCfgFunctions() {
   const fns = state.cfgData?.functions || [];
   const activeAddr = state.cfgData?.active_function?.address;
-  const q = ($("#graph-fn-search").value || "").toLowerCase();
-  const filtered = q ? fns.filter((f) => f.name.toLowerCase().includes(q) || f.address.toLowerCase().includes(q)) : fns;
+  const q = ($("#graph-fn-search").value || "").trim().toLowerCase();
+  const filtered = q
+    ? fns.filter(
+        (f) =>
+          (f.full_name || f.name || "").toLowerCase().includes(q) ||
+          (f.name || "").toLowerCase().includes(q) ||
+          (f.address || "").toLowerCase().includes(q) ||
+          (f.dex || "").toLowerCase().includes(q)
+      )
+    : fns;
   $("#graph-fn-count").textContent = String(filtered.length);
+  const MAX_VISIBLE = 400;
+  const visible = filtered.slice(0, MAX_VISIBLE);
 
-  $("#graph-fn-list").innerHTML = filtered.length
-    ? filtered
-        .map(
-          (f) => `
-          <div class="fn-row ${f.address === activeAddr ? "active" : ""}" data-addr="${escapeHtml(f.address)}">
-            <span>${escapeHtml(f.name)}</span>
+  $("#graph-fn-list").innerHTML = visible.length
+    ? visible
+        .map((f) => {
+          const disp = f.full_name || f.name;
+          return `
+          <div class="fn-row ${f.address === activeAddr ? "active" : ""}" data-addr="${escapeHtml(f.address)}" title="${escapeHtml(disp)}">
+            <span>${escapeHtml(disp)}</span>
             <span class="fn-addr">${escapeHtml(f.address)}</span>
-          </div>`
-        )
-        .join("")
+          </div>`;
+        })
+        .join("") +
+      (filtered.length > MAX_VISIBLE
+        ? `<div class="empty-line" style="font-size:11px;opacity:.75;">Showing ${MAX_VISIBLE} / ${filtered.length} — use search to filter all</div>`
+        : "")
     : `<div class="empty-line">${escapeHtml(t("dyn.no_functions", "No functions found."))}</div>`;
 
   $$(".fn-row").forEach((row) =>
@@ -3436,18 +3450,31 @@ function renderDecFunctions() {
   const labels = state.decData?.labels || [];
   const activeAddr = state.decData?.active_function?.address;
   const isAll = !!state.decData?.is_all;
-  const q = ($("#dec-fn-search").value || "").toLowerCase();
-  const filtered = q ? fns.filter((f) => f.name.toLowerCase().includes(q) || f.address.toLowerCase().includes(q)) : fns;
+  const q = ($("#dec-fn-search").value || "").trim().toLowerCase();
+  const filtered = q
+    ? fns.filter(
+        (f) =>
+          (f.full_name || f.name || "").toLowerCase().includes(q) ||
+          (f.name || "").toLowerCase().includes(q) ||
+          (f.address || "").toLowerCase().includes(q) ||
+          (f.dex || "").toLowerCase().includes(q)
+      )
+    : fns;
   const filteredLocs = q ? labels.filter((l) => l.name.toLowerCase().includes(q) || l.address.toLowerCase().includes(q)) : labels;
   $("#dec-fn-count").textContent = `${filtered.length}${filteredLocs.length ? ` · ${filteredLocs.length} loc` : ""}`;
 
+  // Virtualize large function lists (e.g. 12,000+ DEX methods) to keep sidebar instant while searching all
+  const MAX_VISIBLE = 400;
+  const visible = filtered.slice(0, MAX_VISIBLE);
+
   const rowsHtml = [];
-  if (filtered.length) {
-    for (const f of filtered) {
+  if (visible.length) {
+    for (const f of visible) {
       const isActive = !isAll && f.address === activeAddr;
+      const dispName = f.full_name || f.name;
       rowsHtml.push(`
-        <div class="fn-row dec-fn-row ${isActive ? "active" : ""}" data-addr="${escapeHtml(f.address)}">
-          <span>${escapeHtml(f.name)}</span>
+        <div class="fn-row dec-fn-row ${isActive ? "active" : ""}" data-addr="${escapeHtml(f.address)}" title="${escapeHtml(dispName)}">
+          <span>${escapeHtml(dispName)}</span>
           <span class="fn-addr">${escapeHtml(f.address)}</span>
         </div>`);
       if (isActive && filteredLocs.length) {
@@ -3459,6 +3486,11 @@ function renderDecFunctions() {
             </div>`);
         }
       }
+    }
+    if (filtered.length > MAX_VISIBLE) {
+      rowsHtml.push(
+        `<div class="empty-line" style="font-size:11px;opacity:.75;">Showing ${MAX_VISIBLE} / ${filtered.length} — use search to filter all</div>`
+      );
     }
     if (isAll && filteredLocs.length) {
       for (const l of filteredLocs.slice(0, 120)) {
