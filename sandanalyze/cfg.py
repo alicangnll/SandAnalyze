@@ -32,21 +32,68 @@ X86_COND_JMPS = {
 
 ARM_UNCOND_JMPS = {"b", "br"}
 ARM_CALLS = {"bl", "blx", "blr"}
-ARM_RETS = {"ret", "bx"}
+ARM_RETS = {"ret", "retab", "retaa", "bx"}
+
+MIPS_UNCOND_JMPS = {"j", "b", "jr"}
+MIPS_CALLS = {"jal", "jalr", "bal", "jalx"}
+MIPS_COND_JMPS = {
+    "beq", "bne", "blez", "bgtz", "bltz", "bgez", "beqz", "bnez",
+    "beql", "bnel", "blezl", "bgtzl", "bltzl", "bgezl", "bc1t", "bc1f",
+}
+
+RISCV_UNCOND_JMPS = {"j", "jr", "c.j", "c.jr"}
+RISCV_CALLS = {"jal", "jalr", "call", "c.jal", "c.jalr"}
+RISCV_RETS = {"ret", "ebreak", "c.ebreak"}
+RISCV_COND_JMPS = {
+    "beq", "bne", "blt", "bge", "bltu", "bgeu", "beqz", "bnez",
+    "blez", "bgez", "bltz", "bgtz", "bgt", "ble", "bgtu", "bleu",
+    "c.beqz", "c.bnez",
+}
+
+PPC_UNCOND_JMPS = {"b", "ba", "bctr"}
+PPC_CALLS = {"bl", "bla", "bctrl", "blrl"}
+PPC_RETS = {"blr"}
+PPC_COND_JMPS = {
+    "beq", "bne", "blt", "bgt", "ble", "bge", "bso", "bns",
+    "bdnz", "bdz", "bc", "bclr",
+}
+
+SPARC_UNCOND_JMPS = {"ba", "b", "jmp"}
+SPARC_CALLS = {"call"}
+SPARC_RETS = {"ret", "retl"}
 
 
-def _get_capstone(arch: str):
+def _get_capstone(arch: str, endian: str = "little"):
     if capstone is None:
         return None
     a = arch.lower()
+    end_flag = capstone.CS_MODE_BIG_ENDIAN if endian == "big" else capstone.CS_MODE_LITTLE_ENDIAN
     if a in ("x86", "i386", "32"):
         return capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
     if a in ("x86_64", "amd64", "64"):
         return capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
     if a in ("arm64", "aarch64"):
-        return capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
+        return capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM | end_flag)
     if a == "arm":
-        return capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM)
+        return capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM | end_flag)
+    if a in ("thumb", "arm_thumb"):
+        return capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB | end_flag)
+    if a in ("mips64", "mips64el"):
+        return capstone.Cs(capstone.CS_ARCH_MIPS, capstone.CS_MODE_MIPS64 | end_flag)
+    if a in ("mips", "mips32", "mipsel", "mips32el"):
+        return capstone.Cs(capstone.CS_ARCH_MIPS, capstone.CS_MODE_MIPS32 | end_flag)
+    if a in ("powerpc", "ppc", "ppc32"):
+        return capstone.Cs(capstone.CS_ARCH_PPC, capstone.CS_MODE_32 | end_flag)
+    if a in ("powerpc64", "ppc64", "ppc64le"):
+        return capstone.Cs(capstone.CS_ARCH_PPC, capstone.CS_MODE_64 | end_flag)
+    if a in ("risc-v", "riscv", "riscv64", "rv64") and hasattr(capstone, "CS_ARCH_RISCV"):
+        c_flag = getattr(capstone, "CS_MODE_RISCVC", 0)
+        return capstone.Cs(capstone.CS_ARCH_RISCV, capstone.CS_MODE_RISCV64 | c_flag)
+    if a in ("riscv32", "rv32") and hasattr(capstone, "CS_ARCH_RISCV"):
+        c_flag = getattr(capstone, "CS_MODE_RISCVC", 0)
+        return capstone.Cs(capstone.CS_ARCH_RISCV, capstone.CS_MODE_RISCV32 | c_flag)
+    if a in ("sparc", "sparc64") and hasattr(capstone, "CS_ARCH_SPARC"):
+        return capstone.Cs(capstone.CS_ARCH_SPARC, capstone.CS_MODE_BIG_ENDIAN)
     return capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
 
 
@@ -143,17 +190,63 @@ def _parse_imm_target(op_str: str) -> int | None:
     return None
 
 
-def _classify_insn(mnemonic: str, arch: str) -> str:
+def _classify_insn(mnemonic: str, arch: str, op_str: str = "") -> str:
     m = mnemonic.lower()
-    is_arm = arch.lower().startswith("arm")
-    if is_arm:
-        if m in ARM_RETS:
+    a = arch.lower()
+    ops_l = op_str.lower()
+
+    if a.startswith("arm") or a == "thumb":
+        if m in ARM_RETS or (m in ("pop", "ldmfd", "ldmia") and "pc" in ops_l):
             return "ret"
         if m in ARM_CALLS:
             return "call"
         if m in ARM_UNCOND_JMPS:
             return "uncond_jmp"
         if m.startswith("b.") or m in ("cbz", "cbnz", "tbz", "tbnz", "beq", "bne", "blt", "bgt", "ble", "bge", "blo", "bhi", "bls", "bhs"):
+            return "cond_jmp"
+        return "normal"
+
+    if a.startswith("mips"):
+        if m == "jr" and ("$ra" in ops_l or "$31" in ops_l):
+            return "ret"
+        if m in MIPS_CALLS:
+            return "call"
+        if m in MIPS_UNCOND_JMPS:
+            return "uncond_jmp"
+        if m in MIPS_COND_JMPS:
+            return "cond_jmp"
+        return "normal"
+
+    if "risc" in a or a.startswith("rv"):
+        if m in RISCV_RETS or (m in ("jr", "c.jr", "jalr") and "ra" in ops_l and "zero" in ops_l):
+            return "ret"
+        if m in RISCV_CALLS:
+            return "call"
+        if m in RISCV_UNCOND_JMPS:
+            return "uncond_jmp"
+        if m in RISCV_COND_JMPS:
+            return "cond_jmp"
+        return "normal"
+
+    if a.startswith("ppc") or a.startswith("powerpc"):
+        if m in PPC_RETS:
+            return "ret"
+        if m in PPC_CALLS:
+            return "call"
+        if m in PPC_UNCOND_JMPS:
+            return "uncond_jmp"
+        if m in PPC_COND_JMPS:
+            return "cond_jmp"
+        return "normal"
+
+    if a.startswith("sparc"):
+        if m in SPARC_RETS:
+            return "ret"
+        if m in SPARC_CALLS:
+            return "call"
+        if m in SPARC_UNCOND_JMPS:
+            return "uncond_jmp"
+        if m.startswith("b") and len(m) >= 2:
             return "cond_jmp"
         return "normal"
 
@@ -184,7 +277,7 @@ def _discover_functions(
     # Scan up to first 64KB of code section for direct call targets
     scan_bytes = code[:65536]
     for insn in md.disasm(scan_bytes, base_va):
-        kind = _classify_insn(insn.mnemonic, arch)
+        kind = _classify_insn(insn.mnemonic, arch, insn.op_str)
         if kind == "call":
             tgt = _parse_imm_target(insn.op_str)
             if tgt is not None and base_va <= tgt < end_va and tgt not in found:
@@ -232,7 +325,7 @@ def _build_function_cfg(
             if insn.address in insns_by_addr:
                 break
 
-            kind = _classify_insn(insn.mnemonic, arch)
+            kind = _classify_insn(insn.mnemonic, arch, insn.op_str)
             target = _parse_imm_target(insn.op_str) if kind in ("cond_jmp", "uncond_jmp", "call") else None
             next_addr = insn.address + insn.size
 

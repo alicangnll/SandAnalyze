@@ -1609,6 +1609,72 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   background: rgba(251, 191, 36, 0.72);
 }
 
+/* Memory Map Charts (Matte Dark Theme) */
+.memmap-svg {
+  width: 100%;
+  height: 112px;
+  display: block;
+  background: #0b0b0e;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+}
+
+.memmap-seg {
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+.memmap-seg:hover {
+  opacity: 1 !important;
+  stroke-opacity: 1 !important;
+}
+
+.memmap-cmp-row {
+  display: grid;
+  grid-template-columns: 110px 1fr 140px;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 12px;
+  font-family: var(--mono);
+  font-size: 11px;
+  border-bottom: 1px solid #18181d;
+}
+
+.memmap-cmp-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.memmap-bar-track {
+  height: 5px;
+  background: var(--surface-2);
+  border-radius: 1px;
+  overflow: hidden;
+}
+
+.memmap-bar-virt {
+  height: 100%;
+  background: #a1a1aa;
+}
+
+.memmap-bar-raw {
+  height: 100%;
+  background: #52525b;
+}
+
+.perm-tag {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+}
+.perm-tag.perm-rx  { color: #93b4d8; border-color: rgba(147, 180, 216, 0.35); }
+.perm-tag.perm-rw  { color: #c7b599; border-color: rgba(199, 181, 153, 0.35); }
+.perm-tag.perm-rwx { color: #d98282; border-color: rgba(217, 130, 130, 0.45); background: rgba(217, 130, 130, 0.08); }
+
 .tools-form {
   padding: 10px 12px;
   display: flex;
@@ -1642,20 +1708,24 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   word-break: break-all;
 }
 
-/* Theme-Matched Assembly & Pseudo-C Syntax Highlighting */
-.asm-mnem-call { color: #e2b86b; font-weight: 600; }
-.asm-mnem-jmp  { color: #93b4d8; font-weight: 600; }
-.asm-mnem-ret  { color: #d98282; font-weight: 600; }
-.asm-mnem-cmp  { color: #b5a6d6; font-weight: 600; }
+/* Theme-Matched Multi-Arch Assembly & Pseudo-C Syntax Highlighting */
+.asm-mnem-call  { color: #e2b86b; font-weight: 600; }
+.asm-mnem-jmp   { color: #93b4d8; font-weight: 600; }
+.asm-mnem-ret   { color: #d98282; font-weight: 600; }
+.asm-mnem-cmp   { color: #b5a6d6; font-weight: 600; }
 .asm-mnem-stack { color: #8cb89f; font-weight: 600; }
+.asm-mnem-mem   { color: #c7b599; font-weight: 600; }
+.asm-mnem-simd  { color: #8fb8c4; font-weight: 600; }
 .asm-mnem-arith { color: #d4d4d8; font-weight: 600; }
-.asm-mnem-mov  { color: #e4e4e7; font-weight: 600; }
+.asm-mnem-mov   { color: #e4e4e7; font-weight: 600; }
 
-.asm-reg  { color: #a5b8d0; }
-.asm-imm  { color: #9fc4a8; }
-.asm-mem  { color: #c7b599; }
-.asm-size { color: #71717a; }
-.asm-punct { color: #5c5c66; }
+.asm-reg      { color: #a5b8d0; }
+.asm-reg-sp   { color: #d1a384; }
+.asm-reg-simd { color: #8fb8c4; }
+.asm-imm      { color: #9fc4a8; }
+.asm-mem      { color: #c7b599; }
+.asm-size     { color: #71717a; font-style: italic; }
+.asm-punct    { color: #5c5c66; }
 
 /* Decompiler (Pseudo-Code) Window */
 .dec-main-pane {
@@ -1729,13 +1799,15 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
 
 /* Pseudo-C Matte Dark Tokens */
 .c-kw   { color: #b5a6d6; font-weight: 500; }
+.c-cc   { color: #71717a; font-style: italic; }
 .c-type { color: #93b4d8; }
 .c-fn   { color: #e2b86b; }
 .c-num  { color: #9fc4a8; }
 .c-str  { color: #c7b599; }
 .c-cmt  { color: #5c5c66; font-style: italic; }
 .c-lbl  { color: #d98282; font-weight: 500; }
-.c-var  { color: #d4d4d8; }
+.c-var  { color: #a5b8d0; }
+.c-op   { color: #8b8b96; }
 
 /* Toast */
 .toast {

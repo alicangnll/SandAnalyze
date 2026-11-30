@@ -240,22 +240,26 @@
 
               <!-- MEMORY MAP -->
               <div class="subview" id="subtab-memmap">
-                <div class="table-scroll">
-                  <table class="grid-table mono">
-                    <thead>
-                      <tr>
-                        <th>Region</th>
-                        <th>VA Start</th>
-                        <th>VA End</th>
-                        <th>RVA</th>
-                        <th>Virtual Size</th>
-                        <th>Raw Offset</th>
-                        <th>Raw Size</th>
-                        <th>Perms</th>
-                      </tr>
-                    </thead>
-                    <tbody id="insp-memmap-body"></tbody>
-                  </table>
+                <div class="activity-scroll">
+                  <div id="insp-memmap-charts"></div>
+                  <div class="activity-block">
+                    <div class="pane-head">Virtual Memory Regions</div>
+                    <table class="grid-table mono">
+                      <thead>
+                        <tr>
+                          <th>Region</th>
+                          <th>VA Start</th>
+                          <th>VA End</th>
+                          <th>RVA</th>
+                          <th>Virtual Size</th>
+                          <th>Raw Offset</th>
+                          <th>Raw Size</th>
+                          <th>Perms</th>
+                        </tr>
+                      </thead>
+                      <tbody id="insp-memmap-body"></tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
 

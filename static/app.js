@@ -51,15 +51,17 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
-/* Theme-Matched Assembly & Pseudo-C Syntax Highlighters */
+/* Theme-Matched Multi-Architecture Assembly & Pseudo-C Syntax Highlighters */
 function asmMnemonicClass(mnemonic) {
-  const m = (mnemonic || "").toLowerCase();
-  if (/^(call|lcall|bl|blx|blr|syscall|int|svc)$/.test(m)) return "asm-mnem-call";
-  if (/^(ret|retn|retf|iret|iretd|iretq|bx|hlt|ud2)$/.test(m)) return "asm-mnem-ret";
-  if (/^(j[a-z]+|loop[a-z]*|b(\.[a-z]+)?|br|cbz|cbnz|tbz|tbnz)$/.test(m)) return "asm-mnem-jmp";
-  if (/^(cmp|test|tst|cmn|ucomisd|comisd|set[a-z]+|cmov[a-z]+)$/.test(m)) return "asm-mnem-cmp";
-  if (/^(push|pop|pusha|popa|pushf|popf|enter|leave|stp|ldp)$/.test(m)) return "asm-mnem-stack";
-  if (/^(mov[a-z]*|lea|xchg|ldr[a-z]*|str[a-z]*|adrp?)$/.test(m)) return "asm-mnem-mov";
+  const m = (mnemonic || "").trim().toLowerCase().replace(/^(?:rep[enz]*|lock)\s+/, "");
+  if (/^(call|lcall|bl|blx|blr|jal|jalr|bal|c\.jalr?|bla|bctrl|syscall|int|svc|ecall|sc)$/.test(m)) return "asm-mnem-call";
+  if (/^(ret[a-z]*|iret[dq]?|bx|hlt|ud2|brk|ebreak|c\.ebreak|trap)$/.test(m)) return "asm-mnem-ret";
+  if (/^(j[a-z]+|c\.jr?|loop[a-z]*|b(\.[a-z]+)?|br|ba|bc|bclr|cbz|cbnz|tbz|tbnz|beq[lz]?|bne[lz]?|blt[uz]?l?|bge[uz]?l?|bgt[uz]?l?|ble[uz]?l?|bdnz|bdz|c\.beqz|c\.bnez)$/.test(m)) return "asm-mnem-jmp";
+  if (/^(cmp[a-z]*|test|tst|cmn|ucomis[sd]|comis[sd]|fcmp|slt[iu]*|set[a-z]+|cmov[a-z]+|csel|cset|csinc)$/.test(m)) return "asm-mnem-cmp";
+  if (/^(push[a-z]*|pop[a-z]*|enter|leave|stp|ldp|stm[a-z]*|ldm[a-z]*)$/.test(m)) return "asm-mnem-stack";
+  if (/^([v]?[a-z]+(?:ss|sd|ps|pd)|f(?:add|sub|mul|div|mov|cvt[a-z]*)|cvt[a-z0-9]+|p(?:xor|add|sub|mov)[a-z]*|mov(?:aps|ups|dqa|dqu))$/.test(m)) return "asm-mnem-simd";
+  if (/^(ldr[a-z]*|str[a-z]*|lw[zu]?|lh[zu]?|lb[zu]?|ld|sw|sh|sb|sd|stw|sth|stb|std|c\.l[wd]|c\.s[wd]|lea|adrp?|lui|lis|auipc)$/.test(m)) return "asm-mnem-mem";
+  if (/^(mov[a-z]*|mv|c\.mv|li|c\.li|la|move|mr|xchg)$/.test(m)) return "asm-mnem-mov";
   return "asm-mnem-arith";
 }
 
@@ -70,21 +72,26 @@ function highlightAsmMnemonic(mnemonic) {
 function highlightAsmOperands(opStr) {
   const raw = String(opStr ?? "");
   if (!raw) return "";
-  const tokenRe = /\b(?:byte|word|dword|qword|xmmword|ymmword|tbyte)\s+ptr\b|(?:#?-?0x[0-9a-fA-F]+\b)|(?:#-?\d+\b)|[\[\],+\-*:]|\b(?:r(?:[0-9]|1[0-5])[dwb]?|e?[abcd]x|e?[sd]i|e?[sb]p|e?ip|r[abcd]x|r[sd]i|r[sb]p|rip|[abcd][hl]|[cdefgs]s|xmm\d+|ymm\d+|zmm\d+|st\d?|x(?:[0-2]?\d|30)|w(?:[0-2]?\d|30)|sp|lr|pc|fp|xzr|wzr)\b/gi;
+  const tokenRe = /\b(?:byte|word|dword|qword|xmmword|ymmword|zmmword|oword|tbyte)\s+ptr\b|\b(?:lsl|lsr|asr|ror|uxtb|uxth|uxtw|uxtx|sxtb|sxth|sxtw|sxtx)\b|(?:#?-?0x[0-9a-fA-F]+\b)|(?:#-?\d+\b)|(?:\$(?:zero|at|gp|sp|fp|ra|v[01]|a[0-3]|t[0-9]|s[0-8]|k[01]|f(?:[0-2]?\d|3[01])|[0-2]?\d|3[01])\b)|[\[\]{}()]|[,+\-*:!]|\b(?:r(?:[0-9]|[12]\d|3[01])[dwb]?|e?[abcd]x|e?[sd]i|e?[sb]p|e?ip|r[abcd]x|r[sd]i|r[sb]p|rip|[abcd][hl]|[cdefgs]s|xmm\d+|ymm\d+|zmm\d+|st\d?|cr[0-7]|ctr|xer|x(?:[0-2]?\d|30)|w(?:[0-2]?\d|30)|v(?:[0-2]?\d|3[01])(?:\.\d+[bhsd])?|[qds](?:[0-2]?\d|3[01])|a[0-7]|t[0-6]|s(?:1[01]|[0-9])|zero|gp|tp|sp|lr|pc|fp|ra|cpsr|spsr|xzr|wzr)\b|\b(?:-?\d+)\b/gi;
   let out = "";
   let last = 0;
   let m;
   while ((m = tokenRe.exec(raw)) !== null) {
     if (m.index > last) out += escapeHtml(raw.slice(last, m.index));
     const tok = m[0];
-    if (/ptr$/i.test(tok)) {
+    const low = tok.toLowerCase();
+    if (/ptr$/i.test(tok) || /^(?:lsl|lsr|asr|ror|uxtb|uxth|uxtw|uxtx|sxtb|sxth|sxtw|sxtx)$/.test(low)) {
       out += `<span class="asm-size">${escapeHtml(tok)}</span>`;
-    } else if (/^#?-?0x|^#-?\d/.test(tok)) {
+    } else if (/^#?-?0x|^#-?\d|^-?\d+$/.test(tok)) {
       out += `<span class="asm-imm">${escapeHtml(tok)}</span>`;
-    } else if (/^[\[\]]$/.test(tok)) {
+    } else if (/^[\[\]{}()]$/.test(tok)) {
       out += `<span class="asm-mem">${escapeHtml(tok)}</span>`;
-    } else if (/^[,+\-*:]$/.test(tok)) {
+    } else if (/^[,+\-*:!]$/.test(tok)) {
       out += `<span class="asm-punct">${escapeHtml(tok)}</span>`;
+    } else if (/^(?:rsp|rbp|esp|ebp|rip|eip|sp|fp|lr|pc|ra|\$sp|\$fp|\$ra|\$gp|[cdefgs]s|cpsr|spsr|ctr|xer)$/.test(low)) {
+      out += `<span class="asm-reg-sp">${escapeHtml(tok)}</span>`;
+    } else if (/^(?:xmm|ymm|zmm|st\d|\$f\d|v\d+\.|[qd]\d)/.test(low)) {
+      out += `<span class="asm-reg-simd">${escapeHtml(tok)}</span>`;
     } else {
       out += `<span class="asm-reg">${escapeHtml(tok)}</span>`;
     }
@@ -96,7 +103,7 @@ function highlightAsmOperands(opStr) {
 
 function highlightPseudoC(code) {
   const lines = String(code || "").split("\n");
-  const tokRe = /(\/\/.*$|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|\b(?:if|else|goto|return|while|for|do|switch|case|break|continue|__asm)\b|\b(?:void|int8_t|int16_t|int32_t|int64_t|uint8_t|uint16_t|uint32_t|uint64_t|uintptr_t|char|int|long|unsigned|signed|bool)\b|\bloc_[0-9a-fA-F]+:|\b(?:0x[0-9a-fA-F]+|\d+)\b|\b([A-Za-z_][A-Za-z0-9_]*)(?=\s*\())/g;
+  const tokRe = /(\/\/.*$|\/\*[\s\S]*?\*\/|L?"(?:\\.|[^"\\])*"|\b(?:if|else|goto|return|while|for|do|switch|case|break|continue|sizeof|__asm)\b|\b(?:__cdecl|__stdcall|__fastcall|__thiscall|__sysv_abi|__aapcs64|__aapcs|__mips_o32|__mips_n64|__riscv|__ppc_sysv)\b|\b(?:void|int8_t|int16_t|int32_t|int64_t|uint8_t|uint16_t|uint32_t|uint64_t|uintptr_t|size_t|__m128|char|short|int|long|float|double|unsigned|signed|bool)\b|\bloc_[0-9a-fA-F]+:|\b(?:var|arg|stack)_[0-9a-fA-F]+\b|\b(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:ULL|UL|LL|U)?)\b|\b([A-Za-z_][A-Za-z0-9_]*)(?=\s*\()|(?:<<=|>>=|==|!=|<=|>=|\+=|-=|\*=|\/=|&=|\|=|\^=|<<|>>|&&|\|\||->|\+\+|--))/g;
   return lines
     .map((line, i) => {
       let html = "";
@@ -108,20 +115,24 @@ function highlightPseudoC(code) {
         const tok = m[0];
         if (tok.startsWith("//") || tok.startsWith("/*")) {
           html += `<span class="c-cmt">${escapeHtml(tok)}</span>`;
-        } else if (tok.startsWith('"')) {
+        } else if (tok.startsWith('"') || tok.startsWith('L"')) {
           html += `<span class="c-str">${escapeHtml(tok)}</span>`;
         } else if (/^loc_[0-9a-fA-F]+:$/.test(tok)) {
           html += `<span class="c-lbl">${escapeHtml(tok)}</span>`;
-        } else if (/^(?:if|else|goto|return|while|for|do|switch|case|break|continue|__asm)$/.test(tok)) {
+        } else if (/^__(?:cdecl|stdcall|fastcall|thiscall|sysv_abi|aapcs64|aapcs|mips_o32|mips_n64|riscv|ppc_sysv)$/.test(tok)) {
+          html += `<span class="c-cc">${escapeHtml(tok)}</span>`;
+        } else if (/^(?:if|else|goto|return|while|for|do|switch|case|break|continue|sizeof|__asm)$/.test(tok)) {
           html += `<span class="c-kw">${escapeHtml(tok)}</span>`;
-        } else if (/^(?:void|int8_t|int16_t|int32_t|int64_t|uint8_t|uint16_t|uint32_t|uint64_t|uintptr_t|char|int|long|unsigned|signed|bool)$/.test(tok)) {
+        } else if (/^(?:void|int8_t|int16_t|int32_t|int64_t|uint8_t|uint16_t|uint32_t|uint64_t|uintptr_t|size_t|__m128|char|short|int|long|float|double|unsigned|signed|bool)$/.test(tok)) {
           html += `<span class="c-type">${escapeHtml(tok)}</span>`;
-        } else if (/^(?:0x[0-9a-fA-F]+|\d+)$/.test(tok)) {
+        } else if (/^(?:var|arg|stack)_[0-9a-fA-F]+$/.test(tok)) {
+          html += `<span class="c-var">${escapeHtml(tok)}</span>`;
+        } else if (/^(?:0x[0-9a-fA-F]+|\d)/.test(tok)) {
           html += `<span class="c-num">${escapeHtml(tok)}</span>`;
         } else if (m[1]) {
           html += `<span class="c-fn">${escapeHtml(tok)}</span>`;
         } else {
-          html += escapeHtml(tok);
+          html += `<span class="c-op">${escapeHtml(tok)}</span>`;
         }
         last = tokRe.lastIndex;
       }
@@ -684,25 +695,8 @@ function renderInspection(r) {
   // 5. Signatures (Packers/Compilers + Authenticode)
   renderSignatures(r);
 
-  // 6. Memory Map
-  const mmap = r.memory_map || [];
-  $("#insp-memmap-body").innerHTML = mmap.length
-    ? mmap
-        .map(
-          (m) => `
-          <tr>
-            <td>${escapeHtml(m.name)}</td>
-            <td>${escapeHtml(m.va_start)}</td>
-            <td>${escapeHtml(m.va_end)}</td>
-            <td>${escapeHtml(m.rva)}</td>
-            <td>${formatBytes(m.virtual_size)}</td>
-            <td>${escapeHtml(m.raw_offset)}</td>
-            <td>${formatBytes(m.raw_size)}</td>
-            <td>${escapeHtml(m.perms)}</td>
-          </tr>`
-        )
-        .join("")
-    : `<tr><td colspan="8" class="muted">No virtual memory map available for this format.</td></tr>`;
+  // 6. Memory Map (Charts + Table)
+  renderMemoryMap(r);
 
   // 7. Entropy Profile
   renderEntropy(r);
@@ -853,6 +847,187 @@ function renderInspection(r) {
   $("#insp-tls-cb-body").innerHTML = tlsCbs.length
     ? tlsCbs.map((cb) => `<tr><td>${escapeHtml(cb.index)}</td><td>${escapeHtml(cb.va)}</td><td>${escapeHtml(cb.rva)}</td><td>${escapeHtml(cb.section)}</td></tr>`).join("")
     : `<tr><td colspan="4" class="muted">No TLS callbacks present.</td></tr>`;
+}
+
+function renderMemoryMap(r) {
+  const mmap = r.memory_map || [];
+  const chartsEl = $("#insp-memmap-charts");
+  const tbody = $("#insp-memmap-body");
+
+  if (!mmap.length) {
+    chartsEl.innerHTML = "";
+    tbody.innerHTML = `<tr><td colspan="8" class="muted">No virtual memory map available for this format.</td></tr>`;
+    return;
+  }
+
+  const permColor = (p) => {
+    const s = (p || "").toLowerCase();
+    if (s.includes("w") && s.includes("x")) return "#d98282";
+    if (s.includes("x")) return "#93b4d8";
+    if (s.includes("w")) return "#c7b599";
+    return "#71717a";
+  };
+
+  const permClass = (p) => {
+    const s = (p || "").toLowerCase();
+    if (s.includes("w") && s.includes("x")) return "perm-rwx";
+    if (s.includes("x")) return "perm-rx";
+    if (s.includes("w")) return "perm-rw";
+    return "";
+  };
+
+  // Compute virtual address span
+  const parsed = mmap.map((m) => ({
+    ...m,
+    va0: parseInt(m.va_start, 16) || 0,
+    va1: parseInt(m.va_end, 16) || 0,
+    rvaInt: parseInt(m.rva, 16) || 0,
+    vsize: Math.max(1, m.virtual_size || 0),
+    rsize: m.raw_size || 0,
+  }));
+  const minVa = Math.min(...parsed.map((p) => p.va0));
+  const maxVa = Math.max(...parsed.map((p) => Math.max(p.va1, p.va0 + p.vsize)));
+  const totalSpan = Math.max(1, maxVa - minVa);
+  const totalVirt = parsed.reduce((a, b) => a + (b.virtual_size || 0), 0);
+  const totalRaw = parsed.reduce((a, b) => a + (b.raw_size || 0), 0);
+  const rwxCount = parsed.filter((p) => (p.perms || "").includes("w") && (p.perms || "").includes("x")).length;
+
+  // 1. Proportional Virtual Layout SVG (using log-weighted widths so tiny headers & huge .rsrc both remain clickable/visible)
+  const w = 720;
+  const h = 112;
+  const padL = 14;
+  const padR = 14;
+  const barY = 30;
+  const barH = 44;
+  const plotW = w - padL - padR;
+
+  const weights = parsed.map((p) => Math.max(1, Math.log2(p.vsize + 16)));
+  const weightSum = weights.reduce((a, b) => a + b, 0);
+
+  let curX = padL;
+  let segRects = "";
+  let epMarker = "";
+  const entryRva = parseInt(r.entry_point || "0", 16) || 0;
+  const entryVa = (parseInt(r.image_base || "0", 16) || 0) + entryRva;
+
+  parsed.forEach((p, idx) => {
+    const sw = (weights[idx] / weightSum) * plotW;
+    const col = permColor(p.perms);
+    const label = sw > 44 ? escapeHtml(p.name) : "";
+    const subLabel = sw > 68 ? escapeHtml(p.perms) : "";
+    segRects += `
+      <g class="memmap-seg" data-idx="${idx}" opacity="0.86">
+        <rect x="${curX.toFixed(1)}" y="${barY}" width="${Math.max(2, sw - 2).toFixed(1)}" height="${barH}" rx="2" fill="${col}" fill-opacity="0.24" stroke="${col}" stroke-opacity="0.7" stroke-width="1"/>
+        ${label ? `<text x="${(curX + sw / 2).toFixed(1)}" y="${barY + 19}" text-anchor="middle" fill="#e4e4e7" font-size="10" font-family="monospace" font-weight="600">${label}</text>` : ""}
+        ${subLabel ? `<text x="${(curX + sw / 2).toFixed(1)}" y="${barY + 34}" text-anchor="middle" fill="#a1a1aa" font-size="9" font-family="monospace">${subLabel}</text>` : ""}
+      </g>`;
+
+    if (entryRva > 0 && entryVa >= p.va0 && entryVa < p.va1) {
+      const rel = (entryVa - p.va0) / Math.max(1, p.va1 - p.va0);
+      const ex = curX + rel * Math.max(2, sw - 2);
+      epMarker = `
+        <line x1="${ex.toFixed(1)}" y1="${barY - 12}" x2="${ex.toFixed(1)}" y2="${barY + barH + 8}" stroke="#e2b86b" stroke-width="1.4" stroke-dasharray="3 2"/>
+        <text x="${ex.toFixed(1)}" y="${barY - 15}" text-anchor="middle" fill="#e2b86b" font-size="9" font-family="monospace">EP ${escapeHtml(r.entry_point)}</text>`;
+    }
+
+    curX += sw;
+  });
+
+  const mapSvg = `
+    <svg class="memmap-svg" id="memmap-layout-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+      ${segRects}
+      ${epMarker}
+      <text x="${padL}" y="${h - 10}" fill="#6e6e78" font-size="9" font-family="monospace">0x${minVa.toString(16)}</text>
+      <text x="${w - padR}" y="${h - 10}" text-anchor="end" fill="#6e6e78" font-size="9" font-family="monospace">0x${maxVa.toString(16)} (${formatBytes(totalSpan)} span)</text>
+    </svg>
+    <div class="entropy-tooltip">
+      <span id="memmap-hover-info">Hover a region to inspect VA/Raw bounds. Click to jump to Hex.</span>
+      <span>
+        <span class="entropy-legend-item"><span class="entropy-swatch" style="background:#93b4d8"></span>r-x</span>
+        <span class="entropy-legend-item" style="margin-left:8px"><span class="entropy-swatch" style="background:#c7b599"></span>rw-</span>
+        <span class="entropy-legend-item" style="margin-left:8px"><span class="entropy-swatch" style="background:#71717a"></span>r--</span>
+        <span class="entropy-legend-item" style="margin-left:8px"><span class="entropy-swatch" style="background:#d98282"></span>rwx</span>
+      </span>
+    </div>`;
+
+  // 2. Virtual Size vs Raw Size Comparison Bars
+  const maxSz = Math.max(1, ...parsed.map((p) => Math.max(p.virtual_size || 0, p.raw_size || 0)));
+  const cmpRows = parsed
+    .map((p) => {
+      const vp = Math.max(1, Math.round(((p.virtual_size || 0) / maxSz) * 100));
+      const rp = Math.max(0, Math.round(((p.raw_size || 0) / maxSz) * 100));
+      return `
+        <div class="memmap-cmp-row">
+          <span>${escapeHtml(p.name)}</span>
+          <div class="memmap-cmp-bars">
+            <div class="memmap-bar-track" title="Virtual: ${formatBytes(p.virtual_size)}"><div class="memmap-bar-virt" style="width:${vp}%"></div></div>
+            <div class="memmap-bar-track" title="Raw: ${formatBytes(p.raw_size)}"><div class="memmap-bar-raw" style="width:${rp}%"></div></div>
+          </div>
+          <span class="muted" style="text-align:right">V:${formatBytes(p.virtual_size)} / R:${formatBytes(p.raw_size)}</span>
+        </div>`;
+    })
+    .join("");
+
+  chartsEl.innerHTML = `
+    <div class="activity-block">
+      <div class="pane-head">Virtual Address Space Layout</div>
+      <div class="entropy-stats-row">
+        <div class="entropy-stat"><span class="k">Image Base</span><span class="v">${escapeHtml(r.image_base || "—")}</span></div>
+        <div class="entropy-stat"><span class="k">Regions</span><span class="v">${parsed.length}</span></div>
+        <div class="entropy-stat"><span class="k">Virtual Total</span><span class="v">${formatBytes(totalVirt)}</span></div>
+        <div class="entropy-stat"><span class="k">Raw Total</span><span class="v">${formatBytes(totalRaw)}</span></div>
+        <div class="entropy-stat"><span class="k">RWX Regions</span><span class="v" style="${rwxCount ? "color:#d98282" : ""}">${rwxCount}</span></div>
+      </div>
+      <div class="entropy-chart-wrap">${mapSvg}</div>
+    </div>
+    <div class="activity-block">
+      <div class="pane-head">Virtual Size vs. Raw (Disk) Size</div>
+      <div>${cmpRows}</div>
+      <div class="entropy-chart-wrap" style="padding-top:4px;padding-bottom:8px">
+        <div class="entropy-legend" style="margin-top:0">
+          <span class="entropy-legend-item"><span class="entropy-swatch" style="background:#a1a1aa"></span>Virtual Size (RAM)</span>
+          <span class="entropy-legend-item"><span class="entropy-swatch" style="background:#52525b"></span>Raw Size (Disk)</span>
+        </div>
+      </div>
+    </div>`;
+
+  // Bind hover & click-to-Hex on SVG segments
+  $$("#memmap-layout-svg .memmap-seg").forEach((seg) => {
+    const p = parsed[Number(seg.dataset.idx)];
+    if (!p) return;
+    seg.addEventListener("mouseenter", () => {
+      $("#memmap-hover-info").textContent = `${p.name}  |  ${p.va_start} – ${p.va_end}  |  V:${formatBytes(p.virtual_size)}  R:${formatBytes(p.raw_size)}  |  ${p.perms}`;
+    });
+    seg.addEventListener("click", () => {
+      switchInspectorView("hexdump");
+      loadHexAt(p.raw_offset || "0x0");
+    });
+  });
+
+  // 3. Detailed Table
+  tbody.innerHTML = parsed
+    .map(
+      (m) => `
+      <tr>
+        <td><strong>${escapeHtml(m.name)}</strong></td>
+        <td>${escapeHtml(m.va_start)}</td>
+        <td>${escapeHtml(m.va_end)}</td>
+        <td>${escapeHtml(m.rva)}</td>
+        <td>${formatBytes(m.virtual_size)}</td>
+        <td><a href="#" class="memmap-hex-link" data-offset="${escapeHtml(m.raw_offset)}">${escapeHtml(m.raw_offset)}</a></td>
+        <td>${formatBytes(m.raw_size)}</td>
+        <td><span class="perm-tag ${permClass(m.perms)}">${escapeHtml(m.perms)}</span></td>
+      </tr>`
+    )
+    .join("");
+
+  $$(".memmap-hex-link").forEach((el) =>
+    el.addEventListener("click", (e) => {
+      e.preventDefault();
+      switchInspectorView("hexdump");
+      loadHexAt(el.dataset.offset);
+    })
+  );
 }
 
 function renderSummary(r) {

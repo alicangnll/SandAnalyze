@@ -1,8 +1,10 @@
-"""Lightweight Capstone-based Pseudo-C decompiler for PE, ELF, and Mach-O.
+"""Multi-architecture Capstone-based Pseudo-C decompiler.
 
-Lifts basic blocks produced by ``sandanalyze.cfg.analyze_cfg`` into readable
-IDA-style C pseudo-code with stack variable recovery, PE IAT import resolution,
-conditional branch reconstruction, and call lifting.
+Supports x86, x86_64, ARM, ARM64 (AArch64), MIPS (32/64), RISC-V (32/64),
+PowerPC (32/64), and SPARC. Lifts Capstone basic blocks into structured,
+IDA-style C pseudo-code with ABI calling-convention awareness, stack local
+variable recovery, PE IAT import & string literal resolution, loop back-edge
+detection, SIMD/FP lifting, and register-argument propagation.
 """
 
 from __future__ import annotations
@@ -18,87 +20,256 @@ except ImportError:
 from sandanalyze.cfg import analyze_cfg
 
 
+# Architecture ABI metadata
+def _get_arch_profile(arch: str, is_pe: bool = False) -> dict[str, Any]:
+    a = arch.lower()
+    if a in ("x86_64", "amd64"):
+        return {
+            "family": "x86",
+            "bits": 64,
+            "ret_reg": "rax",
+            "ret_type": "int64_t",
+            "cc": "__fastcall" if is_pe else "__sysv_abi",
+            "arg_regs": ["rcx", "rdx", "r8", "r9"] if is_pe else ["rdi", "rsi", "rdx", "rcx", "r8", "r9"],
+            "sp": {"rsp"},
+            "fp": {"rbp"},
+            "zero": set(),
+            "syscall_reg": "rax",
+        }
+    if a in ("x86", "i386"):
+        return {
+            "family": "x86",
+            "bits": 32,
+            "ret_reg": "eax",
+            "ret_type": "int32_t",
+            "cc": "__cdecl",
+            "arg_regs": [],
+            "sp": {"esp"},
+            "fp": {"ebp"},
+            "zero": set(),
+            "syscall_reg": "eax",
+        }
+    if a in ("arm64", "aarch64"):
+        return {
+            "family": "arm64",
+            "bits": 64,
+            "ret_reg": "x0",
+            "ret_type": "int64_t",
+            "cc": "__aapcs64",
+            "arg_regs": ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"],
+            "sp": {"sp"},
+            "fp": {"x29", "fp"},
+            "zero": {"xzr", "wzr"},
+            "syscall_reg": "x8",
+        }
+    if a in ("arm", "thumb", "arm_thumb"):
+        return {
+            "family": "arm",
+            "bits": 32,
+            "ret_reg": "r0",
+            "ret_type": "int32_t",
+            "cc": "__aapcs",
+            "arg_regs": ["r0", "r1", "r2", "r3"],
+            "sp": {"sp", "r13"},
+            "fp": {"fp", "r11", "r7"},
+            "zero": set(),
+            "syscall_reg": "r7",
+        }
+    if a.startswith("mips"):
+        bits = 64 if "64" in a else 32
+        return {
+            "family": "mips",
+            "bits": bits,
+            "ret_reg": "$v0",
+            "ret_type": "int64_t" if bits == 64 else "int32_t",
+            "cc": "__mips_n64" if bits == 64 else "__mips_o32",
+            "arg_regs": ["$a0", "$a1", "$a2", "$a3"],
+            "sp": {"$sp", "$29"},
+            "fp": {"$fp", "$s8", "$30"},
+            "zero": {"$zero", "$0"},
+            "syscall_reg": "$v0",
+        }
+    if "risc" in a or a.startswith("rv"):
+        bits = 32 if "32" in a else 64
+        return {
+            "family": "riscv",
+            "bits": bits,
+            "ret_reg": "a0",
+            "ret_type": "int64_t" if bits == 64 else "int32_t",
+            "cc": "__riscv",
+            "arg_regs": ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"],
+            "sp": {"sp", "x2"},
+            "fp": {"s0", "fp", "x8"},
+            "zero": {"zero", "x0"},
+            "syscall_reg": "a7",
+        }
+    if a.startswith("ppc") or a.startswith("powerpc"):
+        bits = 64 if "64" in a else 32
+        return {
+            "family": "ppc",
+            "bits": bits,
+            "ret_reg": "r3",
+            "ret_type": "int64_t" if bits == 64 else "int32_t",
+            "cc": "__ppc_sysv",
+            "arg_regs": ["r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10"],
+            "sp": {"r1"},
+            "fp": {"r31"},
+            "zero": set(),
+            "syscall_reg": "r0",
+        }
+    return {
+        "family": "generic",
+        "bits": 64,
+        "ret_reg": "r0",
+        "ret_type": "int64_t",
+        "cc": "",
+        "arg_regs": [],
+        "sp": {"sp"},
+        "fp": {"fp"},
+        "zero": set(),
+        "syscall_reg": "r0",
+    }
+
+
 _COND_OPS = {
-    "je": "==",
-    "jz": "==",
-    "jne": "!=",
-    "jnz": "!=",
-    "jl": "<",
-    "jnge": "<",
-    "jle": "<=",
-    "jng": "<=",
-    "jg": ">",
-    "jnle": ">",
-    "jge": ">=",
-    "jnl": ">=",
-    "jb": "<",
-    "jc": "<",
-    "jnae": "<",
-    "jbe": "<=",
-    "jna": "<=",
-    "ja": ">",
-    "jnbe": ">",
-    "jae": ">=",
-    "jnb": ">=",
-    "jnc": ">=",
-    "js": "< 0",
-    "jns": ">= 0",
-    "b.eq": "==",
-    "beq": "==",
-    "b.ne": "!=",
-    "bne": "!=",
-    "b.lt": "<",
-    "blt": "<",
-    "b.le": "<=",
-    "ble": "<=",
-    "b.gt": ">",
-    "bgt": ">",
-    "b.ge": ">=",
-    "bge": ">=",
-    "b.lo": "<",
-    "blo": "<",
-    "b.hi": ">",
-    "bhi": ">",
-    "b.ls": "<=",
-    "bls": "<=",
-    "b.hs": ">=",
-    "bhs": ">=",
+    # x86 / x86_64
+    "je": "==", "jz": "==", "jne": "!=", "jnz": "!=",
+    "jl": "<", "jnge": "<", "jle": "<=", "jng": "<=",
+    "jg": ">", "jnle": ">", "jge": ">=", "jnl": ">=",
+    "jb": "<", "jc": "<", "jnae": "<", "jbe": "<=", "jna": "<=",
+    "ja": ">", "jnbe": ">", "jae": ">=", "jnb": ">=", "jnc": ">=",
+    "js": "< 0", "jns": ">= 0",
+    # ARM / ARM64
+    "b.eq": "==", "beq": "==", "b.ne": "!=", "bne": "!=",
+    "b.lt": "<", "blt": "<", "b.le": "<=", "ble": "<=",
+    "b.gt": ">", "bgt": ">", "b.ge": ">=", "bge": ">=",
+    "b.lo": "<", "blo": "<", "b.cc": "<", "bcc": "<",
+    "b.hi": ">", "bhi": ">", "b.ls": "<=", "bls": "<=",
+    "b.hs": ">=", "bhs": ">=", "b.cs": ">=", "bcs": ">=",
+    "b.mi": "< 0", "b.pl": ">= 0",
+    # PowerPC / SPARC
+    "bdnz": "--ctr != 0", "bdz": "--ctr == 0",
+}
+
+_CC_SUFFIX = {
+    "e": "==", "z": "==", "ne": "!=", "nz": "!=",
+    "l": "<", "lt": "<", "le": "<=", "g": ">", "gt": ">", "ge": ">=",
+    "b": "<", "lo": "<", "be": "<=", "ls": "<=", "a": ">", "hi": ">", "ae": ">=", "hs": ">=",
+    "s": "< 0", "ns": ">= 0", "eq": "==",
+}
+
+_DIRECT_BRANCH_2OP = {
+    # MIPS / RISC-V: beq r1, r2, target
+    "beq": "==", "beql": "==",
+    "bne": "!=", "bnel": "!=",
+    "blt": "<", "bltu": "<",
+    "bge": ">=", "bgeu": ">=",
+    "bgt": ">", "bgtu": ">",
+    "ble": "<=", "bleu": "<=",
+}
+
+_DIRECT_BRANCH_1OP = {
+    # MIPS / RISC-V / ARM64: beqz r1, target / cbz r1, target
+    "beqz": "== 0", "c.beqz": "== 0", "cbz": "== 0",
+    "bnez": "!= 0", "c.bnez": "!= 0", "cbnz": "!= 0",
+    "blez": "<= 0", "blezl": "<= 0",
+    "bgtz": "> 0", "bgtzl": "> 0",
+    "bltz": "< 0", "bltzl": "< 0",
+    "bgez": ">= 0", "bgezl": ">= 0",
 }
 
 _BIN_OPS = {
-    "add": "+=",
-    "sub": "-=",
-    "and": "&=",
-    "or": "|=",
-    "xor": "^=",
-    "shl": "<<=",
-    "sal": "<<=",
-    "shr": ">>=",
-    "sar": ">>=",
-    "imul": "*=",
-    "mul": "*=",
-    "lsl": "<<=",
-    "lsr": ">>=",
-    "asr": ">>=",
+    # Generic / x86 / ARM / MIPS / RISC-V / PPC
+    "add": "+", "adds": "+", "addi": "+", "addiu": "+", "addu": "+", "daddu": "+", "daddiu": "+", "addw": "+", "addiw": "+", "c.add": "+", "c.addi": "+",
+    "sub": "-", "subs": "-", "subi": "-", "subu": "-", "dsubu": "-", "subw": "-", "subf": "-", "c.sub": "-",
+    "and": "&", "ands": "&", "andi": "&", "c.and": "&", "c.andi": "&",
+    "or": "|", "orr": "|", "ori": "|", "oris": "|", "c.or": "|",
+    "xor": "^", "eor": "^", "xori": "^", "xoris": "^", "c.xor": "^",
+    "shl": "<<", "sal": "<<", "lsl": "<<", "sll": "<<", "slli": "<<", "sllv": "<<", "slw": "<<", "dsll": "<<", "c.slli": "<<",
+    "shr": ">>", "lsr": ">>", "srl": ">>", "srli": ">>", "srlv": ">>", "srw": ">>", "dsrl": ">>", "c.srli": ">>",
+    "sar": ">>", "asr": ">>", "sra": ">>", "srai": ">>", "srav": ">>", "sraw": ">>", "dsra": ">>", "c.srai": ">>",
+    "imul": "*", "mul": "*", "muls": "*", "mulw": "*", "mullw": "*", "mulli": "*",
+    "udiv": "/", "sdiv": "/", "divu": "/", "divw": "/",
+    "rem": "%", "remu": "%", "remw": "%",
+}
+
+_FP_BIN_OPS = {
+    "addss": "+", "addsd": "+", "vaddss": "+", "vaddsd": "+", "fadd": "+", "add.s": "+", "add.d": "+",
+    "subss": "-", "subsd": "-", "vsubss": "-", "vsubsd": "-", "fsub": "-", "sub.s": "-", "sub.d": "-",
+    "mulss": "*", "mulsd": "*", "vmulss": "*", "vmulsd": "*", "fmul": "*", "mul.s": "*", "mul.d": "*",
+    "divss": "/", "divsd": "/", "vdivss": "/", "vdivsd": "/", "fdiv": "/", "div.s": "/", "div.d": "/",
+}
+
+_LOAD_CASTS = {
+    "lb": "int8_t", "lbu": "uint8_t", "lbz": "uint8_t", "ldrb": "uint8_t", "ldrsb": "int8_t",
+    "lh": "int16_t", "lhu": "uint16_t", "lhz": "uint16_t", "ldrh": "uint16_t", "ldrsh": "int16_t",
+    "lw": "int32_t", "lwu": "uint32_t", "lwz": "uint32_t", "ldrsw": "int32_t", "c.lw": "int32_t",
+    "ld": "int64_t", "c.ld": "int64_t", "ldr": "uintptr_t",
+}
+
+_STORE_CASTS = {
+    "sb": "uint8_t", "stb": "uint8_t", "strb": "uint8_t",
+    "sh": "uint16_t", "sth": "uint16_t", "strh": "uint16_t",
+    "sw": "uint32_t", "stw": "uint32_t", "c.sw": "uint32_t",
+    "sd": "uint64_t", "std": "uint64_t", "c.sd": "uint64_t", "str": "uintptr_t",
 }
 
 
-def _build_pe_iat_map(path: str) -> dict[int, str]:
-    """Map IAT virtual addresses -> imported API names for PE binaries."""
+def _load_pe_context(path: str) -> tuple[bool, dict[int, str], bytes, int]:
+    """Return (is_pe, iat_map, mapped_image, image_base)."""
     iat: dict[int, str] = {}
     if pefile is None:
-        return iat
+        return False, iat, b"", 0
     try:
+        with open(path, "rb") as f:
+            if f.read(2) != b"MZ":
+                return False, iat, b"", 0
         pe = pefile.PE(path)
+        image_base = pe.OPTIONAL_HEADER.ImageBase
         if hasattr(pe, "DIRECTORY_ENTRY_IMPORT"):
             for entry in pe.DIRECTORY_ENTRY_IMPORT:
                 for imp in entry.imports:
                     if imp.address:
                         name = imp.name.decode("ascii", errors="replace") if imp.name else f"ord_{imp.ordinal}"
                         iat[imp.address] = name
+        mapped = pe.get_memory_mapped_image()
+        return True, iat, mapped, image_base
     except Exception:
-        pass
-    return iat
+        return False, iat, b"", 0
+
+
+def _try_read_string_at(va: int, mapped: bytes, image_base: int) -> str | None:
+    if not mapped or va < image_base:
+        return None
+    rva = va - image_base
+    if rva <= 0 or rva + 4 >= len(mapped):
+        return None
+    chunk = mapped[rva : rva + 96]
+
+    # Try ASCII C-string
+    end = chunk.find(b"\x00")
+    if end >= 3:
+        cand = chunk[:end]
+        if all(32 <= b <= 126 or b in (9, 10, 13) for b in cand):
+            escaped = cand.decode("ascii").replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
+            return f'"{escaped}"'
+
+    # Try UTF-16LE wide string
+    if len(chunk) >= 8 and chunk[1] == 0 and 32 <= chunk[0] <= 126:
+        chars: list[str] = []
+        for i in range(0, len(chunk) - 1, 2):
+            lo, hi = chunk[i], chunk[i + 1]
+            if lo == 0 and hi == 0:
+                break
+            if hi == 0 and 32 <= lo <= 126:
+                chars.append(chr(lo))
+            else:
+                chars = []
+                break
+        if len(chars) >= 3:
+            s = "".join(chars).replace("\\", "\\\\").replace('"', '\\"')
+            return f'L"{s}"'
+    return None
 
 
 def _split_operands(op_str: str) -> list[str]:
@@ -106,9 +277,9 @@ def _split_operands(op_str: str) -> list[str]:
     cur: list[str] = []
     depth = 0
     for ch in op_str:
-        if ch == "[":
+        if ch in ("[", "{", "("):
             depth += 1
-        elif ch == "]":
+        elif ch in ("]", "}", ")"):
             depth = max(0, depth - 1)
         if ch == "," and depth == 0:
             parts.append("".join(cur).strip())
@@ -122,101 +293,189 @@ def _split_operands(op_str: str) -> list[str]:
 
 def _format_operand(
     op: str,
+    profile: dict[str, Any],
     locals_set: set[str],
     args_set: set[str],
     iat_map: dict[int, str],
+    mapped: bytes,
+    image_base: int,
     rip_next: int = 0,
+    cast_override: str | None = None,
 ) -> str:
     s = op.strip()
     if s.startswith("#"):
         s = s[1:].strip()
 
+    # Zero register normalization (ARM64 xzr/wzr, MIPS $zero/$0, RISC-V zero/x0)
+    if s.lower() in profile["zero"]:
+        return "0"
+
+    # Immediate address string lookup (for x86 `push 0x40a100` / `mov eax, 0x40a100`)
+    if re.match(r"^0x[0-9a-fA-F]{4,}$", s):
+        val = int(s, 16)
+        lit = _try_read_string_at(val, mapped, image_base)
+        if lit:
+            return lit
+
     # RIP-relative memory access: qword ptr [rip + 0x1234]
-    m_rip = re.search(r"\[\s*rip\s*([+-])\s*0x([0-9a-fA-F]+)\s*\]", s)
+    m_rip = re.search(r"\[\s*rip\s*([+-])\s*0x([0-9a-fA-F]+)\s*\]", s, re.I)
     if m_rip and rip_next:
         sign = 1 if m_rip.group(1) == "+" else -1
         target = rip_next + sign * int(m_rip.group(2), 16)
         if target in iat_map:
             return iat_map[target]
+        lit = _try_read_string_at(target, mapped, image_base)
+        if lit:
+            return lit
         return f"*(uint64_t *)0x{target:x}"
 
     # Direct absolute memory access: dword ptr [0x40a100]
-    m_abs = re.search(r"(?:(byte|word|dword|qword)\s+ptr\s+)?\[\s*0x([0-9a-fA-F]+)\s*\]", s)
+    m_abs = re.search(r"(?:(byte|word|dword|qword)\s+ptr\s+)?\[\s*0x([0-9a-fA-F]+)\s*\]", s, re.I)
     if m_abs:
         addr = int(m_abs.group(2), 16)
         if addr in iat_map:
             return iat_map[addr]
-        ctype = {"byte": "uint8_t", "word": "uint16_t", "dword": "uint32_t", "qword": "uint64_t"}.get(
-            m_abs.group(1) or "dword", "uintptr_t"
+        ctype = cast_override or {"byte": "uint8_t", "word": "uint16_t", "dword": "uint32_t", "qword": "uint64_t"}.get(
+            (m_abs.group(1) or "dword").lower(), "uintptr_t"
         )
         return f"*({ctype} *)0x{addr:x}"
 
-    # Stack frame local variable: [rbp - 0x18] / [ebp - 0x8]
-    m_loc = re.search(r"\[\s*(?:rbp|ebp)\s*-\s*0x([0-9a-fA-F]+)\s*\]", s)
+    # MIPS / RISC-V / PPC base-displacement memory: -0x10($fp), 0x18($sp), 8(sp), -4(r31)
+    m_disp = re.match(r"^(-?(?:0x[0-9a-fA-F]+|\d+))\s*\(\s*([^)]+)\s*\)$", s)
+    if m_disp:
+        off_val = int(m_disp.group(1), 0)
+        base_reg = m_disp.group(2).strip()
+        base_l = base_reg.lower()
+        if base_l in profile["fp"] and off_val < 0:
+            vname = f"var_{abs(off_val):x}"
+            locals_set.add(vname)
+            return vname
+        if base_l in profile["fp"] and off_val > 0:
+            aname = f"arg_{off_val:x}"
+            args_set.add(aname)
+            return aname
+        if base_l in profile["sp"] and off_val >= 0:
+            vname = f"stack_{off_val:x}"
+            locals_set.add(vname)
+            return vname
+        ctype = cast_override or "uintptr_t"
+        sign_str = f" + 0x{off_val:x}" if off_val > 0 else (f" - 0x{abs(off_val):x}" if off_val < 0 else "")
+        return f"*({ctype} *)({base_reg}{sign_str})"
+
+    # ARM / ARM64 bracket memory: [sp, #0x10], [x29, #-0x8], [r0, #4]!
+    m_arm_mem = re.match(r"^\[\s*([^,\]]+)\s*(?:,\s*#?(-?(?:0x[0-9a-fA-F]+|\d+|[a-zA-Z0-9_]+)))?\s*\]!?$", s)
+    if m_arm_mem and profile["family"] in ("arm", "arm64"):
+        base_reg = m_arm_mem.group(1).strip()
+        disp_str = m_arm_mem.group(2)
+        base_l = base_reg.lower()
+        if disp_str is not None:
+            try:
+                off_val = int(disp_str, 0)
+                if base_l in profile["fp"] and off_val < 0:
+                    vname = f"var_{abs(off_val):x}"
+                    locals_set.add(vname)
+                    return vname
+                if base_l in profile["fp"] and off_val > 0:
+                    aname = f"arg_{off_val:x}"
+                    args_set.add(aname)
+                    return aname
+                if base_l in profile["sp"] and off_val >= 0:
+                    vname = f"stack_{off_val:x}"
+                    locals_set.add(vname)
+                    return vname
+                sign_str = f" + 0x{off_val:x}" if off_val > 0 else (f" - 0x{abs(off_val):x}" if off_val < 0 else "")
+                ctype = cast_override or "uintptr_t"
+                return f"*({ctype} *)({base_reg}{sign_str})"
+            except ValueError:
+                ctype = cast_override or "uintptr_t"
+                return f"*({ctype} *)({base_reg} + {disp_str})"
+        ctype = cast_override or "uintptr_t"
+        return f"*({ctype} *)({base_reg})"
+
+    # x86/x64 Stack frame local: [rbp - 0x18] / [ebp - 0x8]
+    m_loc = re.search(r"\[\s*(?:rbp|ebp)\s*-\s*0x([0-9a-fA-F]+)\s*\]", s, re.I)
     if m_loc:
         vname = f"var_{m_loc.group(1).lower()}"
         locals_set.add(vname)
         return vname
 
-    # Stack frame argument: [rbp + 0x10] / [ebp + 0x8]
-    m_arg = re.search(r"\[\s*(?:rbp|ebp)\s*\+\s*0x([0-9a-fA-F]+)\s*\]", s)
+    # x86/x64 Stack frame arg: [rbp + 0x10] / [ebp + 0x8]
+    m_arg = re.search(r"\[\s*(?:rbp|ebp)\s*\+\s*0x([0-9a-fA-F]+)\s*\]", s, re.I)
     if m_arg:
         aname = f"arg_{m_arg.group(1).lower()}"
         args_set.add(aname)
         return aname
 
-    # Stack pointer offset: [rsp + 0x20] / [esp + 0x10]
-    m_sp = re.search(r"\[\s*(?:rsp|esp|sp)\s*\+\s*0x([0-9a-fA-F]+)\s*\]", s)
+    # x86/x64 Stack pointer offset: [rsp + 0x20] / [esp + 0x10]
+    m_sp = re.search(r"\[\s*(?:rsp|esp)\s*\+\s*0x([0-9a-fA-F]+)\s*\]", s, re.I)
     if m_sp:
         vname = f"stack_{m_sp.group(1).lower()}"
         locals_set.add(vname)
         return vname
 
-    # Generic memory dereference
-    m_mem = re.match(r"^(?:(byte|word|dword|qword)\s+ptr\s+)?\[(.+)\]$", s)
+    # Generic bracket memory dereference
+    m_mem = re.match(r"^(?:(byte|word|dword|qword|xmmword)\s+ptr\s+)?(?:([cdefgs]s):)?\[(.+)\]$", s, re.I)
     if m_mem:
-        inner = m_mem.group(2).strip()
-        ctype = {"byte": "uint8_t", "word": "uint16_t", "dword": "uint32_t", "qword": "uint64_t"}.get(
-            m_mem.group(1) or "", "uintptr_t"
-        )
+        seg = f"{m_mem.group(2).lower()}:" if m_mem.group(2) else ""
+        inner = m_mem.group(3).strip()
+        ctype = cast_override or {
+            "byte": "uint8_t", "word": "uint16_t", "dword": "uint32_t",
+            "qword": "uint64_t", "xmmword": "__m128",
+        }.get((m_mem.group(1) or "").lower(), "uintptr_t")
+        if seg:
+            return f"__read{seg[0]}s({inner})"
         return f"*({ctype} *)({inner})"
 
     return s
 
 
 def decompile_function(path: str, target_addr: int | None = None) -> dict[str, Any]:
-    """Decompile a function (or entry point) into readable C-like pseudo-code."""
+    """Decompile a function (or entry point) across any supported CPU into Pseudo-C."""
     cfg = analyze_cfg(path, target_addr=target_addr)
     arch = cfg.get("arch", "x86_64")
-    is_64 = "64" in arch.lower()
-    is_arm = arch.lower().startswith("arm")
-    ret_reg = "x0" if (is_arm and is_64) else ("r0" if is_arm else ("rax" if is_64 else "eax"))
-    ret_type = "int64_t" if is_64 else "int32_t"
+    is_pe, iat_map, mapped, image_base = _load_pe_context(path)
+    profile = _get_arch_profile(arch, is_pe=is_pe)
+    ret_reg = profile["ret_reg"]
+    ret_type = profile["ret_type"]
+    family = profile["family"]
 
-    iat_map = _build_pe_iat_map(path)
     fn_map = {f["address"].lower(): f["name"] for f in cfg.get("functions", [])}
     active_fn = cfg.get("active_function") or {"name": "sub_0", "address": "0x0"}
     fn_name = active_fn.get("name", "sub_0")
     blocks = sorted(cfg.get("blocks", []), key=lambda b: int(b["address"], 16))
+
+    # Identify jump targets and loop headers (back-edges: dst <= src)
+    jumped_targets: set[str] = set()
+    loop_headers: set[str] = set()
+    back_edges: set[tuple[str, str]] = set()
+    for e in cfg.get("edges", []):
+        src_a = e["from"].lower()
+        dst_a = e["to"].lower()
+        jumped_targets.add(dst_a)
+        try:
+            if int(dst_a, 16) <= int(src_a, 16):
+                loop_headers.add(dst_a)
+                back_edges.add((src_a, dst_a))
+        except ValueError:
+            pass
 
     locals_set: set[str] = set()
     args_set: set[str] = set()
     body_lines: list[str] = []
     asm_lines: list[dict[str, str]] = []
 
-    # Track jump targets so we only emit labels that are actually jumped to
-    jumped_targets: set[str] = set()
-    for e in cfg.get("edges", []):
-        jumped_targets.add(e["to"].lower())
-
     for blk in blocks:
         blk_addr = blk["address"].lower()
-        if not blk.get("is_entry") and blk_addr in jumped_targets:
+        if blk_addr in loop_headers:
+            body_lines.append("")
+            body_lines.append(f"loc_{blk_addr.replace('0x', '')}: // loop header")
+        elif not blk.get("is_entry") and blk_addr in jumped_targets:
             body_lines.append("")
             body_lines.append(f"loc_{blk_addr.replace('0x', '')}:")
 
-        last_cmp: tuple[str, str, str] | None = None  # (op_type, lhs, rhs)
+        last_cmp: tuple[str, str, str] | None = None
         pushed_args: list[str] = []
+        reg_args_written: dict[str, str] = {}
         insns = blk.get("instructions", [])
 
         for idx, ins in enumerate(insns):
@@ -228,56 +487,115 @@ def decompile_function(path: str, target_addr: int | None = None) -> dict[str, A
                     "kind": ins.get("kind", "normal"),
                 }
             )
-            m = ins["mnemonic"].lower()
+            raw_m = ins["mnemonic"].lower()
+            # Handle x86 rep prefixes ("rep movsb" -> prefix="rep", m="movsb")
+            rep_prefix = ""
+            if raw_m.startswith(("rep ", "repe ", "repne ", "repz ", "repnz ")):
+                rep_prefix, m = raw_m.split(" ", 1)
+            else:
+                m = raw_m
+
             ops = _split_operands(ins.get("op_str", ""))
-            # Estimate next instruction address for RIP-relative resolution
             cur_addr = int(ins["address"], 16)
-            next_addr = int(insns[idx + 1]["address"], 16) if idx + 1 < len(insns) else cur_addr + 6
+            next_addr = int(insns[idx + 1]["address"], 16) if idx + 1 < len(insns) else cur_addr + 4
 
-            fmt = lambda o: _format_operand(o, locals_set, args_set, iat_map, next_addr)
+            def fmt(o: str, cast_override: str | None = None) -> str:
+                return _format_operand(o, profile, locals_set, args_set, iat_map, mapped, image_base, next_addr, cast_override)
 
-            # Skip pure NOPs / alignment padding
-            if m in ("nop", "endbr64", "endbr32", "int3"):
-                continue
+            def track_arg(dst_name: str, expr: str) -> None:
+                if dst_name.lower() in [r.lower() for r in profile["arg_regs"]]:
+                    reg_args_written[dst_name.lower()] = expr
 
-            # Fold standard prologue/epilogue noise
-            if m == "push" and ops and ops[0].lower() in ("rbp", "ebp") and idx <= 2 and blk.get("is_entry"):
-                continue
-            if m == "mov" and len(ops) == 2 and ops[0].lower() in ("rbp", "ebp") and ops[1].lower() in ("rsp", "esp") and idx <= 3:
-                continue
-            if m == "leave":
+            # 1. Pure NOPs / barriers
+            if m in ("nop", "endbr64", "endbr32", "int3", "c.nop", "ssnop", "ehb", "dmb", "dsb", "isb"):
                 continue
 
-            # Stack allocation
-            if m == "sub" and len(ops) == 2 and ops[0].lower() in ("rsp", "esp"):
-                body_lines.append(f"  // stack frame: {ops[1]} bytes")
+            # 2. String operations (x86 rep movs/stos)
+            if rep_prefix and m.startswith("movs"):
+                body_lines.append("  memcpy(rdi, rsi, rcx);" if profile["bits"] == 64 else "  memcpy(edi, esi, ecx);")
                 continue
-            if m == "add" and len(ops) == 2 and ops[0].lower() in ("rsp", "esp"):
-                pushed_args.clear()
+            if rep_prefix and m.startswith("stos"):
+                body_lines.append("  memset(rdi, al, rcx);" if profile["bits"] == 64 else "  memset(edi, al, ecx);")
                 continue
 
-            # Push / Pop
+            # 3. Prologue / Epilogue folding
+            if m == "push" and ops and ops[0].lower() in profile["fp"] and idx <= 2 and blk.get("is_entry"):
+                continue
+            if m == "mov" and len(ops) == 2 and ops[0].lower() in profile["fp"] and ops[1].lower() in profile["sp"] and idx <= 3:
+                continue
+            if m in ("leave", "c.mv") and m == "leave":
+                continue
+            if m in ("stp", "ldp") and len(ops) >= 3 and ("x29" in ins["op_str"].lower() or "fp" in ins["op_str"].lower()):
+                continue
+            if m in ("pop", "ldmfd", "ldmia") and family == "arm" and "pc" in ins["op_str"].lower():
+                body_lines.append(f"  return {ret_reg};")
+                continue
+
+            # Stack frame allocation/deallocation
+            if m in ("sub", "add", "addi", "addiu", "c.addi", "c.addi16sp") and len(ops) >= 2 and ops[0].lower() in profile["sp"]:
+                imm = ops[-1]
+                if m.startswith("sub") or imm.startswith("-"):
+                    body_lines.append(f"  // stack frame: {imm.lstrip('-')} bytes")
+                else:
+                    pushed_args.clear()
+                continue
+
+            # Push / Pop (x86 arg tracking)
             if m == "push" and ops:
-                val = fmt(ops[0])
-                pushed_args.append(val)
+                pushed_args.append(fmt(ops[0]))
                 continue
-            if m == "pop" and ops:
+            if m == "pop":
                 continue
 
-            # Comparisons & Tests
-            if m in ("cmp", "cmn") and len(ops) >= 2:
-                last_cmp = ("cmp", fmt(ops[0]), fmt(ops[1]))
+            # 4. System calls
+            if m in ("syscall", "svc", "ecall", "sc") or (m == "int" and ops and ops[0].lower() in ("0x80", "0x2e")):
+                body_lines.append(f"  {ret_reg} = syscall({profile['syscall_reg']});")
+                continue
+
+            # 5. Comparisons & Tests
+            if m in ("cmp", "cmn", "cmpw", "cmpwi", "cmpd", "cmpdi", "cmplw", "ucomiss", "ucomisd", "comiss", "comisd", "fcmp") and len(ops) >= 2:
+                last_cmp = ("cmp", fmt(ops[-2]), fmt(ops[-1]))
                 continue
             if m in ("test", "tst") and len(ops) >= 2:
                 last_cmp = ("test", fmt(ops[0]), fmt(ops[1]))
                 continue
 
-            # Conditional Jumps
+            # 6. Direct 2-operand branches (MIPS / RISC-V: beq r1, r2, target)
+            if m in _DIRECT_BRANCH_2OP and len(ops) >= 3:
+                lhs, rhs = fmt(ops[0]), fmt(ops[1])
+                target = (ins.get("target") or ops[2]).lower()
+                lbl = f"loc_{target.replace('0x', '')}" if target.startswith("0x") else target
+                note = " // loop back-edge" if (blk_addr, target) in back_edges else ""
+                body_lines.append(f"  if ({lhs} {_DIRECT_BRANCH_2OP[m]} {rhs}) goto {lbl};{note}")
+                continue
+
+            # 7. Direct 1-operand branches (MIPS / RISC-V / ARM64: beqz / cbz / bnez / cbnz)
+            if m in _DIRECT_BRANCH_1OP and len(ops) >= 2:
+                lhs = fmt(ops[0])
+                target = (ins.get("target") or ops[-1]).lower()
+                lbl = f"loc_{target.replace('0x', '')}" if target.startswith("0x") else target
+                note = " // loop back-edge" if (blk_addr, target) in back_edges else ""
+                body_lines.append(f"  if ({lhs} {_DIRECT_BRANCH_1OP[m]}) goto {lbl};{note}")
+                continue
+
+            # ARM64 bit-test branches (tbz / tbnz reg, #bit, target)
+            if m in ("tbz", "tbnz") and len(ops) >= 3:
+                reg = fmt(ops[0])
+                bit = fmt(ops[1])
+                target = (ins.get("target") or ops[2]).lower()
+                lbl = f"loc_{target.replace('0x', '')}" if target.startswith("0x") else target
+                op_c = "==" if m == "tbz" else "!="
+                body_lines.append(f"  if (({reg} & (1ULL << {bit})) {op_c} 0) goto {lbl};")
+                continue
+
+            # 8. Flag-based Conditional Jumps (x86, ARM, PPC)
             if m in _COND_OPS:
                 target = (ins.get("target") or (ops[-1] if ops else "")).lower()
                 lbl = f"loc_{target.replace('0x', '')}" if target.startswith("0x") else target
                 cmp_op = _COND_OPS[m]
-                if last_cmp:
+                if cmp_op.startswith("--ctr"):
+                    cond = cmp_op
+                elif last_cmp:
                     ctype, lhs, rhs = last_cmp
                     if ctype == "test" and lhs == rhs:
                         cond = f"{lhs} {cmp_op} 0"
@@ -289,119 +607,259 @@ def decompile_function(path: str, target_addr: int | None = None) -> dict[str, A
                         cond = f"{lhs} {cmp_op} {rhs}"
                 else:
                     cond = f"/* {m} */ flags"
-                body_lines.append(f"  if ({cond}) goto {lbl};")
+                note = " // loop back-edge" if (blk_addr, target) in back_edges else ""
+                body_lines.append(f"  if ({cond}) goto {lbl};{note}")
                 last_cmp = None
                 continue
 
-            if m in ("cbz", "cbnz") and len(ops) >= 2:
-                target = (ins.get("target") or ops[-1]).lower()
-                lbl = f"loc_{target.replace('0x', '')}" if target.startswith("0x") else target
-                cmp_op = "==" if m == "cbz" else "!="
-                body_lines.append(f"  if ({fmt(ops[0])} {cmp_op} 0) goto {lbl};")
+            # 9. Returns (x86 ret, ARM64 ret, ARM bx lr, MIPS jr $ra, PPC blr, RISC-V ret)
+            if (
+                m in ("ret", "retn", "retf", "retab", "retaa", "blr", "retl")
+                or (m == "bx" and ops and "lr" in ops[0].lower())
+                or (m == "jr" and ops and ops[0].lower() in ("$ra", "$31", "ra"))
+                or (m == "c.jr" and ops and ops[0].lower() == "ra")
+            ):
+                body_lines.append(f"  return {ret_reg};")
                 continue
 
-            # Unconditional Jump
-            if m in ("jmp", "b"):
+            # 10. Unconditional Jumps
+            if m in ("jmp", "b", "j", "c.j", "ba", "br", "jr", "c.jr"):
                 target = (ins.get("target") or (ops[0] if ops else "")).lower()
                 if target in fn_map:
                     body_lines.append(f"  return {fn_map[target]}(); // tailcall")
                 elif target.startswith("0x"):
-                    body_lines.append(f"  goto loc_{target.replace('0x', '')};")
+                    note = " // loop back-edge" if (blk_addr, target) in back_edges else ""
+                    body_lines.append(f"  goto loc_{target.replace('0x', '')};{note}")
                 else:
                     body_lines.append(f"  goto {fmt(ops[0]) if ops else 'unknown'};")
                 continue
 
-            # Function Calls
-            if m in ("call", "bl", "blx", "blr"):
+            # 11. Function Calls (x86 call, ARM bl/blx/blr, MIPS jal/jalr/bal, RISC-V jal/jalr/c.jal, PPC bl/bctrl)
+            if m in ("call", "lcall", "bl", "blx", "blr", "jal", "jalr", "bal", "c.jal", "c.jalr", "bla", "bctrl"):
                 raw_target = (ins.get("target") or "").lower()
                 if raw_target and raw_target in fn_map:
                     callee = fn_map[raw_target]
                 elif raw_target and int(raw_target, 16) in iat_map:
                     callee = iat_map[int(raw_target, 16)]
                 elif ops:
-                    callee = fmt(ops[0])
+                    callee = fmt(ops[-1])
                     if callee.startswith("0x"):
                         callee = f"sub_{callee[2:]}"
                 else:
                     callee = "indirect_call"
 
-                call_args = ", ".join(reversed(pushed_args[-6:])) if pushed_args else ""
-                pushed_args.clear()
+                if pushed_args:
+                    call_args = ", ".join(reversed(pushed_args[-6:]))
+                    pushed_args.clear()
+                elif reg_args_written:
+                    ordered_args = []
+                    for ar in profile["arg_regs"]:
+                        if ar.lower() in reg_args_written:
+                            ordered_args.append(reg_args_written[ar.lower()])
+                        elif ordered_args:
+                            break
+                    call_args = ", ".join(ordered_args)
+                    reg_args_written.clear()
+                else:
+                    call_args = ""
                 body_lines.append(f"  {ret_reg} = {callee}({call_args});")
                 continue
 
-            # Returns
-            if m in ("ret", "retn", "retf", "bx"):
-                body_lines.append(f"  return {ret_reg};")
+            # 12. Conditional Move / Set (x86 cmov*/set*, ARM64 csel/cset)
+            if m.startswith("cmov") and len(ops) >= 2:
+                cc = _CC_SUFFIX.get(m[4:], "!= 0")
+                cond = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp else f"/* {m} */"
+                dst, src = fmt(ops[0]), fmt(ops[1])
+                body_lines.append(f"  {dst} = ({cond}) ? {src} : {dst};")
+                track_arg(dst, src)
+                continue
+            if m.startswith("set") and len(ops) == 1 and m[3:] in _CC_SUFFIX:
+                cc = _CC_SUFFIX[m[3:]]
+                cond = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp else f"/* {m} */"
+                dst = fmt(ops[0])
+                body_lines.append(f"  {dst} = ({cond}) ? 1 : 0;")
+                continue
+            if m == "csel" and len(ops) >= 4:
+                cc = _CC_SUFFIX.get(ops[3].lower(), "==")
+                cond = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp else ops[3]
+                body_lines.append(f"  {fmt(ops[0])} = ({cond}) ? {fmt(ops[1])} : {fmt(ops[2])};")
+                continue
+            if m == "cset" and len(ops) >= 2:
+                cc = _CC_SUFFIX.get(ops[1].lower(), "==")
+                cond = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp else ops[1]
+                body_lines.append(f"  {fmt(ops[0])} = ({cond}) ? 1 : 0;")
                 continue
 
-            # Moves & LEA
-            if m in ("mov", "movzx", "movsx", "movsxd", "movabs", "ldr", "movz", "movk") and len(ops) >= 2:
-                dst, src = fmt(ops[0]), fmt(ops[1])
+            # 13. MIPS / RISC-V Set-Less-Than (slt, slti, sltu, sltiu)
+            if m in ("slt", "slti", "sltu", "sltiu") and len(ops) >= 3:
+                cast = "(uint64_t)" if m.endswith("u") and profile["bits"] == 64 else ("(uint32_t)" if m.endswith("u") else "")
+                body_lines.append(f"  {fmt(ops[0])} = ({cast}{fmt(ops[1])} < {cast}{fmt(ops[2])}) ? 1 : 0;")
+                continue
+
+            # 14. Typed Memory Loads & Stores (ARM/ARM64/MIPS/RISC-V/PPC)
+            if m in _LOAD_CASTS and len(ops) >= 2:
+                dst = fmt(ops[0])
+                src = fmt(ops[1], cast_override=_LOAD_CASTS[m])
+                body_lines.append(f"  {dst} = {src};")
+                track_arg(dst, src)
+                continue
+            if m in _STORE_CASTS and len(ops) >= 2:
+                src = fmt(ops[0])
+                dst = fmt(ops[1], cast_override=_STORE_CASTS[m])
                 body_lines.append(f"  {dst} = {src};")
                 continue
-            if m == "str" and len(ops) >= 2:
-                src, dst = fmt(ops[0]), fmt(ops[1])
+
+            # 15. Data Moves, Sign/Zero Extensions & Address Formation
+            if m in ("mov", "movabs", "mv", "c.mv", "li", "c.li", "la", "move", "mr", "movz", "movn", "fmov", "movss", "movsd", "movaps", "movups", "movdqa", "movdqu") and len(ops) >= 2:
+                dst, src = fmt(ops[0]), fmt(ops[1])
                 body_lines.append(f"  {dst} = {src};")
+                track_arg(dst, src)
+                continue
+            if m in ("movzx", "uxtb", "uxth", "uxtw") and len(ops) >= 2:
+                dst, src = fmt(ops[0]), fmt(ops[1])
+                body_lines.append(f"  {dst} = (uint64_t){src};" if profile["bits"] == 64 else f"  {dst} = (uint32_t){src};")
+                track_arg(dst, src)
+                continue
+            if m in ("movsx", "movsxd", "sxtb", "sxth", "sxtw") and len(ops) >= 2:
+                dst, src = fmt(ops[0]), fmt(ops[1])
+                body_lines.append(f"  {dst} = (int64_t){src};" if profile["bits"] == 64 else f"  {dst} = (int32_t){src};")
+                track_arg(dst, src)
+                continue
+            if m in ("lui", "lis", "adrp", "adr", "auipc") and len(ops) >= 2:
+                dst, imm = fmt(ops[0]), fmt(ops[1])
+                expr = f"({imm} << 16)" if m in ("lui", "lis") else f"(void *){imm}"
+                body_lines.append(f"  {dst} = {expr};")
+                track_arg(dst, expr)
                 continue
             if m == "lea" and len(ops) >= 2:
                 dst = fmt(ops[0])
                 raw_src = ops[1].strip()
                 if raw_src.startswith("[") and raw_src.endswith("]"):
                     inner = raw_src[1:-1].strip()
-                    m_rip = re.match(r"^rip\s*([+-])\s*0x([0-9a-fA-F]+)$", inner)
+                    m_rip = re.match(r"^rip\s*([+-])\s*0x([0-9a-fA-F]+)$", inner, re.I)
                     if m_rip:
                         sign = 1 if m_rip.group(1) == "+" else -1
                         target = next_addr + sign * int(m_rip.group(2), 16)
-                        body_lines.append(f"  {dst} = (void *)0x{target:x};")
+                        lit = _try_read_string_at(target, mapped, image_base)
+                        expr = lit if lit else f"(void *)0x{target:x}"
                     else:
-                        body_lines.append(f"  {dst} = &({inner});")
+                        expr = f"&({inner})"
                 else:
-                    body_lines.append(f"  {dst} = &{fmt(raw_src)};")
+                    expr = f"&{fmt(raw_src)}"
+                body_lines.append(f"  {dst} = {expr};")
+                track_arg(dst, expr)
                 continue
 
-            # Binary arithmetic / bitwise ops
-            if m in _BIN_OPS and len(ops) >= 2:
+            # 16. Floating-Point & SIMD Binary Ops
+            if m in _FP_BIN_OPS and len(ops) >= 2:
+                op_sym = _FP_BIN_OPS[m]
+                if len(ops) >= 3:
+                    body_lines.append(f"  {fmt(ops[0])} = {fmt(ops[1])} {op_sym} {fmt(ops[2])};")
+                else:
+                    body_lines.append(f"  {fmt(ops[0])} {op_sym}= {fmt(ops[1])};")
+                continue
+            if m in ("xorps", "xorpd", "pxor", "vpxor") and len(ops) >= 2:
                 dst = fmt(ops[0])
-                if len(ops) == 3:
-                    op_sym = _BIN_OPS[m].rstrip("=")
-                    body_lines.append(f"  {dst} = {fmt(ops[1])} {op_sym} {fmt(ops[2])};")
+                if len(ops) == 3 and fmt(ops[1]) == fmt(ops[2]):
+                    body_lines.append(f"  {dst} = 0.0;")
+                elif len(ops) == 2 and dst == fmt(ops[1]):
+                    body_lines.append(f"  {dst} = 0.0;")
+                else:
+                    body_lines.append(f"  {dst} ^= {fmt(ops[-1])};")
+                continue
+            if m in ("cvtsi2sd", "cvtsi2ss", "scvtf") and len(ops) >= 2:
+                body_lines.append(f"  {fmt(ops[0])} = (double){fmt(ops[1])};")
+                continue
+            if m in ("cvttsd2si", "cvttss2si", "fcvtzs") and len(ops) >= 2:
+                body_lines.append(f"  {fmt(ops[0])} = (int64_t){fmt(ops[1])};")
+                continue
+
+            # 17. Special Bitwise / Rotate / Swap / Count Ops
+            if m == "nor" and len(ops) >= 3:
+                body_lines.append(f"  {fmt(ops[0])} = ~({fmt(ops[1])} | {fmt(ops[2])});")
+                continue
+            if m in ("bic", "andn") and len(ops) >= 3:
+                body_lines.append(f"  {fmt(ops[0])} = {fmt(ops[1])} & ~{fmt(ops[2])};")
+                continue
+            if m == "orn" and len(ops) >= 3:
+                body_lines.append(f"  {fmt(ops[0])} = {fmt(ops[1])} | ~{fmt(ops[2])};")
+                continue
+            if m in ("rol", "ror") and len(ops) >= 2:
+                dst = fmt(ops[0])
+                fn_rot = f"__{m}{profile['bits']}"
+                body_lines.append(f"  {dst} = {fn_rot}({dst}, {fmt(ops[-1])});")
+                continue
+            if m in ("bswap", "rev", "rev32") and ops:
+                v = fmt(ops[0])
+                body_lines.append(f"  {v} = __builtin_bswap{profile['bits']}({fmt(ops[-1])});")
+                continue
+            if m in ("clz", "lzcnt") and len(ops) >= 2:
+                body_lines.append(f"  {fmt(ops[0])} = __builtin_clz({fmt(ops[1])});")
+                continue
+            if m == "xchg" and len(ops) >= 2:
+                body_lines.append(f"  swap({fmt(ops[0])}, {fmt(ops[1])});")
+                continue
+            if m in ("cdq", "cqo", "cdqe", "cwde"):
+                continue
+
+            # 18. General Binary Arithmetic / Bitwise / Shift Ops (2-op & 3-op)
+            if m in _BIN_OPS and len(ops) >= 2:
+                op_sym = _BIN_OPS[m]
+                dst = fmt(ops[0])
+                if len(ops) >= 3:
+                    lhs, rhs = fmt(ops[1]), fmt(ops[2])
+                    if op_sym == "+" and rhs == "0":
+                        body_lines.append(f"  {dst} = {lhs};")
+                        track_arg(dst, lhs)
+                    elif op_sym == "|" and rhs == "0":
+                        body_lines.append(f"  {dst} = {lhs};")
+                        track_arg(dst, lhs)
+                    elif op_sym == "^" and lhs == rhs:
+                        body_lines.append(f"  {dst} = 0;")
+                        track_arg(dst, "0")
+                    else:
+                        expr = f"{lhs} {op_sym} {rhs}"
+                        body_lines.append(f"  {dst} = {expr};")
+                        track_arg(dst, expr)
                 else:
                     src = fmt(ops[1])
-                    if m == "xor" and dst == src:
+                    if op_sym == "^" and dst == src:
                         body_lines.append(f"  {dst} = 0;")
+                        track_arg(dst, "0")
                     else:
-                        body_lines.append(f"  {dst} {_BIN_OPS[m]} {src};")
+                        body_lines.append(f"  {dst} {op_sym}= {src};")
+                        track_arg(dst, f"{dst} {op_sym} {src}")
                 continue
 
-            # Unary ops
+            # 19. Unary Ops (inc, dec, neg, not, div, idiv)
             if m == "inc" and ops:
                 body_lines.append(f"  {fmt(ops[0])}++;")
                 continue
             if m == "dec" and ops:
                 body_lines.append(f"  {fmt(ops[0])}--;")
                 continue
-            if m == "neg" and ops:
-                v = fmt(ops[0])
-                body_lines.append(f"  {v} = -{v};")
+            if m in ("neg", "negs") and ops:
+                dst = fmt(ops[0])
+                body_lines.append(f"  {dst} = -{fmt(ops[-1])};")
                 continue
-            if m == "not" and ops:
-                v = fmt(ops[0])
-                body_lines.append(f"  {v} = ~{v};")
+            if m in ("not", "mvn") and ops:
+                dst = fmt(ops[0])
+                body_lines.append(f"  {dst} = ~{fmt(ops[-1])};")
+                continue
+            if m in ("div", "idiv") and len(ops) == 1:
+                body_lines.append(f"  {ret_reg} /= {fmt(ops[0])};")
                 continue
 
-            # Fallback comment for specialized instructions
-            body_lines.append(f"  __asm(\"{ins['mnemonic']} {ins['op_str']}\"); // {ins['address']}")
+            # 20. Fallback inline asm for esoteric instructions
+            body_lines.append(f'  __asm("{ins["mnemonic"]} {ins["op_str"]}"); // {ins["address"]}')
 
-    # Assemble final C function
-    arg_list = ", ".join(f"{ret_type} {a}" for a in sorted(args_set))
-    if not arg_list:
-        arg_list = "void"
+    arg_list = ", ".join(f"{ret_type} {a}" for a in sorted(args_set)) or "void"
+    cc_prefix = f"{profile['cc']} " if profile["cc"] else ""
 
     header = [
-        f"// Function: {fn_name} @ {active_fn.get('address', '0x0')} ({arch})",
-        f"// Blocks: {len(blocks)} | Instructions: {len(asm_lines)}",
-        f"{ret_type} {fn_name}({arg_list}) {{",
+        f"// Function: {fn_name} @ {active_fn.get('address', '0x0')} | Arch: {arch} ({profile['bits']}-bit)",
+        f"// CFG: {len(blocks)} basic block(s), {len(asm_lines)} instruction(s), {len(loop_headers)} loop(s)",
+        f"{ret_type} {cc_prefix}{fn_name}({arg_list}) {{",
     ]
     if locals_set:
         for v in sorted(locals_set):
@@ -415,6 +873,8 @@ def decompile_function(path: str, target_addr: int | None = None) -> dict[str, A
 
     return {
         "arch": arch,
+        "bits": profile["bits"],
+        "calling_convention": profile["cc"],
         "active_function": active_fn,
         "functions": cfg.get("functions", []),
         "block_count": len(blocks),

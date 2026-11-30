@@ -306,6 +306,14 @@ def disassemble_bytes(
         cs_arch, cs_mode = capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM
     elif arch_key == "arm":
         cs_arch, cs_mode = capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM
+    elif arch_key in ("mips", "mips32", "mipsel"):
+        cs_arch, cs_mode = capstone.CS_ARCH_MIPS, capstone.CS_MODE_MIPS32 | capstone.CS_MODE_LITTLE_ENDIAN
+    elif arch_key in ("mips64",):
+        cs_arch, cs_mode = capstone.CS_ARCH_MIPS, capstone.CS_MODE_MIPS64 | capstone.CS_MODE_LITTLE_ENDIAN
+    elif arch_key in ("powerpc", "ppc", "ppc32"):
+        cs_arch, cs_mode = capstone.CS_ARCH_PPC, capstone.CS_MODE_32 | capstone.CS_MODE_BIG_ENDIAN
+    elif arch_key in ("risc-v", "riscv", "riscv64", "rv64") and hasattr(capstone, "CS_ARCH_RISCV"):
+        cs_arch, cs_mode = capstone.CS_ARCH_RISCV, capstone.CS_MODE_RISCV64 | getattr(capstone, "CS_MODE_RISCVC", 0)
     else:
         cs_arch, cs_mode = capstone.CS_ARCH_X86, capstone.CS_MODE_64
 
