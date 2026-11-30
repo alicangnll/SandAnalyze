@@ -12,7 +12,7 @@
       <span class="ui-spinner"></span>
       <div>
         <div class="boot-splash-title">SandAnalyze <span class="muted">v{{ version }}</span></div>
-        <div class="boot-splash-sub mono">Initializing workbench environment...</div>
+        <div class="boot-splash-sub mono" data-i18n="boot.initializing">Initializing workbench environment...</div>
       </div>
     </div>
   </div>
@@ -20,55 +20,72 @@
       <div class="menubar-left">
       <button class="btn-xs sidebar-toggle-btn" id="main-sidebar-toggle" title="Toggle Binaries sidebar">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
-        <span>Sidebar</span>
+        <span data-i18n="nav.sidebar">Sidebar</span>
       </button>
       <span class="wordmark">SandAnalyze</span>
       <span class="version">v{{ version }}</span>
       <nav class="nav-tabs" role="tablist">
-        <button class="nav-tab active" data-win="inspector">Inspector</button>
-        <button class="nav-tab" data-win="graph">Graph</button>
-        <button class="nav-tab" data-win="decompiler">Pseudo-Code</button>
-        <button class="nav-tab" data-win="yara">YARA</button>
-        <button class="nav-tab" data-win="sandbox">Sandbox</button>
-        <button class="nav-tab" data-win="qdb">QDB</button>
-        <button class="nav-tab" data-win="shellcode">Shellcode</button>
-        <button class="nav-tab active" data-win="ai">AI Assistant</button>
-        <button class="nav-tab" data-win="environment">Env</button>
+        <button class="nav-tab active" data-win="inspector" data-i18n="nav.inspector">Inspector</button>
+        <button class="nav-tab" data-win="graph" data-i18n="nav.graph">Graph</button>
+        <button class="nav-tab" data-win="decompiler" data-i18n="nav.decompiler">Pseudo-Code</button>
+        <button class="nav-tab" data-win="yara" data-i18n="nav.yara">YARA</button>
+        <button class="nav-tab" data-win="sandbox" data-i18n="nav.sandbox">Sandbox</button>
+        <button class="nav-tab" data-win="qdb" data-i18n="nav.qdb">QDB</button>
+        <button class="nav-tab" data-win="shellcode" data-i18n="nav.shellcode">Shellcode</button>
+        <button class="nav-tab active" data-win="ai" data-i18n="nav.ai">AI Assistant</button>
+        <button class="nav-tab" data-win="environment" data-i18n="nav.env">Env</button>
       </nav>
       <div class="layout-presets">
-        <button class="btn-xs" id="layout-split-btn" title="Split open windows left/right">Split</button>
+        <button class="btn-xs" id="layout-split-btn" title="Split open windows left/right" data-i18n="nav.split">Split</button>
         <button class="btn-xs" id="layout-grid-btn" title="Tile open windows in 2x2 grid">2x2</button>
-        <button class="btn-xs" id="layout-cascade-btn" title="Cascade open windows">Cascade</button>
+        <button class="btn-xs" id="layout-cascade-btn" title="Cascade open windows" data-i18n="nav.cascade">Cascade</button>
       </div>
       <span class="active-target-pill hidden" id="global-target-indicator"></span>
     </div>
-    <div class="menubar-right" id="env-status-bar"></div>
+    <div class="menubar-right">
+      <div id="env-status-bar" class="env-status-group"></div>
+      <div class="level-control">
+        <label for="level-select" class="level-label" data-i18n="level.label">Level</label>
+        <select id="level-select" class="lang-select" aria-label="Experience Level" title="Experience Level">
+          <option value="expert" data-i18n="level.expert" selected>Expert</option>
+          <option value="beginner" data-i18n="level.beginner">Beginner</option>
+        </select>
+      </div>
+      <select id="lang-select" class="lang-select" aria-label="Language" title="Language">
+        <option value="en" selected>EN</option>
+        <option value="tr">TR</option>
+        <option value="ar">AR</option>
+        <option value="ru">RU</option>
+        <option value="es">ES</option>
+        <option value="pt">PT</option>
+      </select>
+    </div>
   </header>
 
   <div class="workbench">
     <aside class="rail" id="upload-dropzone">
       <div class="rail-section">
         <div class="rail-header">
-          <span>Binaries</span>
+          <span data-i18n="rail.binaries">Binaries</span>
           <div class="rail-actions">
             <label class="btn-xs" title="Upload binary">
-              Upload
+              <span data-i18n="rail.upload">Upload</span>
               <input type="file" id="file-upload-input" hidden />
             </label>
-            <button class="btn-xs" id="refresh-samples-btn" title="Refresh list">Refresh</button>
+            <button class="btn-xs" id="refresh-samples-btn" title="Refresh list" data-i18n="rail.refresh">Refresh</button>
           </div>
         </div>
         <div class="file-list" id="sample-list">
-          <div class="empty-line">No binaries uploaded. Drop a file here or click Upload.</div>
+          <div class="empty-line" data-i18n="rail.no_binaries">No binaries uploaded. Drop a file here or click Upload.</div>
         </div>
       </div>
 
       <div class="rail-section rail-jobs">
         <div class="rail-header">
-          <span>Jobs</span>
+          <span data-i18n="rail.jobs">Jobs</span>
         </div>
         <div class="job-list" id="job-mini-list">
-          <div class="empty-line">No jobs run yet.</div>
+          <div class="empty-line" data-i18n="rail.no_jobs">No jobs run yet.</div>
         </div>
       </div>
     </aside>
@@ -80,9 +97,9 @@
           <div class="win-title-left">
             <button class="win-btn win-pane-toggle" data-toggle-pane="win-inspector" data-pane-label="Tree" title="Hide/Show Inspector tree">
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
-              <span>Hide Tree</span>
+              <span data-i18n="pane.hide_tree">Hide Tree</span>
             </button>
-            <span class="win-title">Inspector</span>
+            <span class="win-title" data-i18n="win.inspector">Inspector</span>
           </div>
           <div class="win-controls">
             <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
@@ -96,9 +113,13 @@
           </div>
         </div>
         <div class="win-body">
+        <div class="beginner-tip hidden" data-tip-win="inspector">
+          <span class="beginner-tip-text" data-i18n="tip.inspector"></span>
+          <button type="button" class="beginner-tip-close" data-dismiss-tip="inspector" title="Dismiss">x</button>
+        </div>
         <div id="inspector-empty" class="empty-pane">
-          <p class="empty-title">No binary selected</p>
-          <p class="empty-sub">Upload a PE, ELF, Mach-O, or raw binary from the sidebar to inspect headers, sections, disassembly, entropy, signatures, strings, and hex.</p>
+          <p class="empty-title" data-i18n="empty.no_binary">No binary selected</p>
+          <p class="empty-sub" data-i18n="empty.inspector_sub">Upload a PE, ELF, Mach-O, APK, or raw binary from the sidebar to inspect headers, sections, disassembly, entropy, signatures, strings, and hex.</p>
         </div>
 
         <div id="inspector-content" class="inspector-wrap hidden">
@@ -109,41 +130,41 @@
               <span class="mono muted" id="insp-meta">—</span>
             </div>
             <div class="toolbar-actions">
-              <button class="btn btn-primary" id="send-to-sandbox-btn">Open in Sandbox</button>
-              <button class="btn btn-ghost-danger" id="delete-sample-btn">Delete</button>
+              <button class="btn btn-primary" id="send-to-sandbox-btn" data-i18n="btn.open_sandbox">Open in Sandbox</button>
+              <button class="btn btn-ghost-danger" id="delete-sample-btn" data-i18n="btn.delete">Delete</button>
             </div>
           </div>
 
           <div class="kv-strip">
-            <div class="kv"><span class="k">Format</span><span class="v" id="stat-format">—</span></div>
-            <div class="kv"><span class="k">Arch</span><span class="v" id="stat-arch">—</span></div>
-            <div class="kv"><span class="k">Entry</span><span class="v mono" id="stat-entry">—</span></div>
-            <div class="kv"><span class="k">Size</span><span class="v" id="stat-size">—</span></div>
-            <div class="kv"><span class="k">Entropy</span><span class="v mono" id="stat-entropy">—</span></div>
-            <div class="kv"><span class="k">Profile</span><span class="v mono" id="stat-hint">—</span></div>
+            <div class="kv"><span class="k" data-i18n="kv.format">Format</span><span class="v" id="stat-format">—</span></div>
+            <div class="kv"><span class="k" data-i18n="kv.arch">Arch</span><span class="v" id="stat-arch">—</span></div>
+            <div class="kv"><span class="k" data-i18n="kv.entry">Entry</span><span class="v mono" id="stat-entry">—</span></div>
+            <div class="kv"><span class="k" data-i18n="kv.size">Size</span><span class="v" id="stat-size">—</span></div>
+            <div class="kv"><span class="k" data-i18n="kv.entropy">Entropy</span><span class="v mono" id="stat-entropy">—</span></div>
+            <div class="kv"><span class="k" data-i18n="kv.profile">Profile</span><span class="v mono" id="stat-hint">—</span></div>
           </div>
 
           <div class="die-split">
             <!-- DIE-style Left Navigation Tree -->
             <nav class="die-tree" id="inspector-tree" aria-label="Binary Structure Tree">
-              <button class="die-node" data-subtab="hexdump"><span class="die-tag">HEX</span><span>Hex</span></button>
-              <button class="die-node active" data-subtab="disasm"><span class="die-tag">ASM</span><span>Disasm</span></button>
-              <button class="die-node" data-subtab="summary"><span class="die-tag">SUM</span><span>Summary</span></button>
-              <button class="die-node" data-subtab="strings"><span class="die-tag">STR</span><span>Strings</span></button>
-              <button class="die-node" data-subtab="signatures"><span class="die-tag">SIG</span><span>Signatures</span></button>
-              <button class="die-node" data-subtab="memmap"><span class="die-tag">MEM</span><span>Memory Map</span></button>
-              <button class="die-node" data-subtab="entropy"><span class="die-tag">ENT</span><span>Entropy</span></button>
-              <button class="die-node" data-subtab="extractor"><span class="die-tag">EXT</span><span>Extractor / Unpack</span></button>
-              <button class="die-node" data-subtab="xrefs"><span class="die-tag">XRF</span><span>Xrefs</span></button>
-              <button class="die-node" data-subtab="search"><span class="die-tag">SRC</span><span>Search</span></button>
-              <button class="die-node" data-subtab="patcher"><span class="die-tag">PAT</span><span>Patcher</span></button>
-              <button class="die-node" data-subtab="diff"><span class="die-tag">DIF</span><span>Binary Diff</span></button>
-              <button class="die-node" data-subtab="notes"><span class="die-tag">NOT</span><span>Notes &amp; Bookmarks</span></button>
-              <button class="die-node" data-subtab="tools"><span class="die-tag">UTL</span><span>Tools</span></button>
+              <button class="die-node" data-subtab="hexdump"><span class="die-tag">HEX</span><span data-i18n="tree.hex">Hex</span></button>
+              <button class="die-node active" data-subtab="disasm"><span class="die-tag">ASM</span><span data-i18n="tree.disasm">Disasm</span></button>
+              <button class="die-node" data-subtab="summary"><span class="die-tag">SUM</span><span data-i18n="tree.summary">Summary</span></button>
+              <button class="die-node" data-subtab="strings"><span class="die-tag">STR</span><span data-i18n="tree.strings">Strings</span></button>
+              <button class="die-node" data-subtab="signatures"><span class="die-tag">SIG</span><span data-i18n="tree.signatures">Signatures</span></button>
+              <button class="die-node" data-subtab="memmap"><span class="die-tag">MEM</span><span data-i18n="tree.memmap">Memory Map</span></button>
+              <button class="die-node" data-subtab="entropy"><span class="die-tag">ENT</span><span data-i18n="tree.entropy">Entropy</span></button>
+              <button class="die-node" data-subtab="extractor"><span class="die-tag">EXT</span><span data-i18n="tree.extractor">Extractor / Unpack</span></button>
+              <button class="die-node" data-subtab="xrefs"><span class="die-tag">XRF</span><span data-i18n="tree.xrefs">Xrefs</span></button>
+              <button class="die-node" data-subtab="search"><span class="die-tag">SRC</span><span data-i18n="tree.search">Search</span></button>
+              <button class="die-node" data-subtab="patcher"><span class="die-tag">PAT</span><span data-i18n="tree.patcher">Patcher</span></button>
+              <button class="die-node" data-subtab="diff"><span class="die-tag">DIF</span><span data-i18n="tree.diff">Binary Diff</span></button>
+              <button class="die-node" data-subtab="notes"><span class="die-tag">NOT</span><span data-i18n="tree.notes">Notes &amp; Bookmarks</span></button>
+              <button class="die-node" data-subtab="tools"><span class="die-tag">UTL</span><span data-i18n="tree.tools">Tools</span></button>
 
               <div class="die-sep pe-only-tree"></div>
               <button class="die-node pe-only-tree" data-subtab="dos_header"><span class="die-tag">HDR</span><span>IMAGE_DOS_HEADER</span></button>
-              <button class="die-node pe-only-tree" data-subtab="dos_stub"><span class="die-tag">16B</span><span>DOS Stub</span></button>
+              <button class="die-node pe-only-tree" data-subtab="dos_stub"><span class="die-tag">16B</span><span data-i18n="tree.dos_stub">DOS Stub</span></button>
 
               <div class="die-group pe-only-tree" data-group="nt_headers">
                 <button class="die-node die-branch" data-subtab="file_header" data-toggle-group="nt_headers">
@@ -164,51 +185,51 @@
 
               <div class="die-group" data-group="sections">
                 <button class="die-node die-branch" data-subtab="sections" data-toggle-group="sections">
-                  <span class="die-caret">▾</span><span class="die-tag">SEC</span><span>Sections</span>
+                  <span class="die-caret">▾</span><span class="die-tag">SEC</span><span data-i18n="tree.sections">Sections</span>
                 </button>
                 <div class="die-children">
-                  <button class="die-node" data-subtab="sections_info"><span class="die-tag">INF</span><span>Info</span></button>
+                  <button class="die-node" data-subtab="sections_info"><span class="die-tag">INF</span><span data-i18n="tree.info">Info</span></button>
                 </div>
               </div>
 
               <div class="die-group" data-group="imports">
                 <button class="die-node die-branch" data-subtab="imports" data-toggle-group="imports">
-                  <span class="die-caret">▾</span><span class="die-tag">IMP</span><span>Imports</span>
+                  <span class="die-caret">▾</span><span class="die-tag">IMP</span><span data-i18n="tree.imports">Imports</span>
                 </button>
                 <div class="die-children">
-                  <button class="die-node" data-subtab="imports_info"><span class="die-tag">INF</span><span>Info</span></button>
+                  <button class="die-node" data-subtab="imports_info"><span class="die-tag">INF</span><span data-i18n="tree.info">Info</span></button>
                 </div>
               </div>
 
-              <button class="die-node pe-only-tree" data-subtab="exports"><span class="die-tag">EXP</span><span>Exports</span></button>
-              <button class="die-node pe-only-tree" data-subtab="exceptions"><span class="die-tag">EXC</span><span>Exceptions</span></button>
+              <button class="die-node pe-only-tree" data-subtab="exports"><span class="die-tag">EXP</span><span data-i18n="tree.exports">Exports</span></button>
+              <button class="die-node pe-only-tree" data-subtab="exceptions"><span class="die-tag">EXC</span><span data-i18n="tree.exceptions">Exceptions</span></button>
 
               <div class="die-group pe-only-tree" data-group="tls">
                 <button class="die-node die-branch" data-subtab="tls" data-toggle-group="tls">
                   <span class="die-caret">▾</span><span class="die-tag">TLS</span><span>TLS</span>
                 </button>
                 <div class="die-children">
-                  <button class="die-node" data-subtab="tls_callbacks"><span class="die-tag">CB</span><span>TLS Callbacks</span></button>
+                  <button class="die-node" data-subtab="tls_callbacks"><span class="die-tag">CB</span><span data-i18n="tree.tls_callbacks">TLS Callbacks</span></button>
                 </div>
               </div>
 
               <!-- ELF Structure Tree -->
               <div class="die-sep elf-only-tree hidden"></div>
-              <button class="die-node elf-only-tree hidden" data-subtab="elf_header"><span class="die-tag">ELF</span><span>ELF Header</span></button>
-              <button class="die-node elf-only-tree hidden" data-subtab="elf_phdrs"><span class="die-tag">PHD</span><span>Program Headers</span></button>
-              <button class="die-node elf-only-tree hidden" data-subtab="elf_dynamic"><span class="die-tag">DYN</span><span>Dynamic</span></button>
-              <button class="die-node elf-only-tree hidden" data-subtab="elf_symbols"><span class="die-tag">SYM</span><span>Symbols</span></button>
+              <button class="die-node elf-only-tree hidden" data-subtab="elf_header"><span class="die-tag">ELF</span><span data-i18n="tree.elf_header">ELF Header</span></button>
+              <button class="die-node elf-only-tree hidden" data-subtab="elf_phdrs"><span class="die-tag">PHD</span><span data-i18n="tree.elf_phdrs">Program Headers</span></button>
+              <button class="die-node elf-only-tree hidden" data-subtab="elf_dynamic"><span class="die-tag">DYN</span><span data-i18n="tree.elf_dynamic">Dynamic</span></button>
+              <button class="die-node elf-only-tree hidden" data-subtab="elf_symbols"><span class="die-tag">SYM</span><span data-i18n="tree.elf_symbols">Symbols</span></button>
 
               <!-- Mach-O Structure Tree -->
               <div class="die-sep macho-only-tree hidden"></div>
-              <button class="die-node macho-only-tree hidden" data-subtab="macho_header"><span class="die-tag">MHO</span><span>Mach-O Header</span></button>
-              <button class="die-node macho-only-tree hidden" data-subtab="macho_lcmds"><span class="die-tag">LC</span><span>Load Commands</span></button>
-              <button class="die-node macho-only-tree hidden" data-subtab="macho_segments"><span class="die-tag">SEG</span><span>Segments</span></button>
-              <button class="die-node macho-only-tree hidden" data-subtab="macho_dylibs"><span class="die-tag">DYB</span><span>Linked Dylibs</span></button>
+              <button class="die-node macho-only-tree hidden" data-subtab="macho_header"><span class="die-tag">MHO</span><span data-i18n="tree.macho_header">Mach-O Header</span></button>
+              <button class="die-node macho-only-tree hidden" data-subtab="macho_lcmds"><span class="die-tag">LC</span><span data-i18n="tree.macho_lcmds">Load Commands</span></button>
+              <button class="die-node macho-only-tree hidden" data-subtab="macho_segments"><span class="die-tag">SEG</span><span data-i18n="tree.macho_segments">Segments</span></button>
+              <button class="die-node macho-only-tree hidden" data-subtab="macho_dylibs"><span class="die-tag">DYB</span><span data-i18n="tree.macho_dylibs">Linked Dylibs</span></button>
 
               <!-- APK / DEX -> Java Project Decompiler -->
               <div class="die-sep apk-only-tree hidden"></div>
-              <button class="die-node apk-only-tree hidden" data-subtab="apk_java"><span class="die-tag">JAV</span><span>APK &rarr; Java Project</span></button>
+              <button class="die-node apk-only-tree hidden" data-subtab="apk_java"><span class="die-tag">JAV</span><span data-i18n="tree.apk_java">APK &rarr; Java Project</span></button>
             </nav>
 
             <!-- Right Detail Pane -->
@@ -216,18 +237,18 @@
               <!-- HEX -->
               <div class="subview" id="subtab-hexdump">
                 <div class="filter-bar">
-                  <label class="muted">Offset</label>
+                  <label class="muted" data-i18n="tbl.offset">Offset</label>
                   <input type="text" id="hex-offset-input" class="mono" value="0x0" style="width:110px" />
-                  <label class="muted">Length</label>
+                  <label class="muted" data-i18n="tbl.length">Length</label>
                   <select id="hex-length-select" style="width:96px">
                     <option value="512">512 B</option>
                     <option value="1024" selected>1 KB</option>
                     <option value="4096">4 KB</option>
                     <option value="8192">8 KB</option>
                   </select>
-                  <button class="btn btn-sm" id="hex-go-btn">Go</button>
-                  <button class="btn btn-sm" id="hex-prev-btn">Prev</button>
-                  <button class="btn btn-sm" id="hex-next-btn">Next</button>
+                  <button class="btn btn-sm" id="hex-go-btn" data-i18n="btn.go">Go</button>
+                  <button class="btn btn-sm" id="hex-prev-btn" data-i18n="btn.prev">Prev</button>
+                  <button class="btn btn-sm" id="hex-next-btn" data-i18n="btn.next">Next</button>
                   <span class="mono muted" id="hex-range-info"></span>
                 </div>
                 <pre class="mono-view" id="insp-hexdump-box"></pre>
@@ -239,10 +260,10 @@
                   <table class="grid-table mono">
                     <thead>
                       <tr>
-                        <th style="width: 110px">Address</th>
-                        <th style="width: 210px">Bytes</th>
-                        <th style="width: 90px">Mnemonic</th>
-                        <th>Operands</th>
+                        <th style="width: 110px" data-i18n="tbl.address">Address</th>
+                        <th style="width: 210px" data-i18n="tbl.bytes">Bytes</th>
+                        <th style="width: 90px" data-i18n="tbl.mnemonic">Mnemonic</th>
+                        <th data-i18n="tbl.operands">Operands</th>
                       </tr>
                     </thead>
                     <tbody id="insp-disasm-body"></tbody>
@@ -258,7 +279,7 @@
               <!-- STRINGS -->
               <div class="subview" id="subtab-strings">
                 <div class="filter-bar">
-                  <input type="text" id="strings-filter" placeholder="Filter ASCII &amp; UTF-16LE strings..." />
+                  <input type="text" id="strings-filter" data-i18n-placeholder="ph.filter_strings" placeholder="Filter ASCII &amp; UTF-16LE strings..." />
                   <span class="mono muted" id="strings-count">0</span>
                 </div>
                 <pre class="mono-view" id="insp-strings-box"></pre>
@@ -274,18 +295,18 @@
                 <div class="activity-scroll">
                   <div id="insp-memmap-charts"></div>
                   <div class="activity-block">
-                    <div class="pane-head">Virtual Memory Regions</div>
+                    <div class="pane-head" data-i18n="head.mem_regions">Virtual Memory Regions</div>
                     <table class="grid-table mono">
                       <thead>
                         <tr>
-                          <th>Region</th>
-                          <th>VA Start</th>
-                          <th>VA End</th>
+                          <th data-i18n="tbl.region">Region</th>
+                          <th data-i18n="tbl.va_start">VA Start</th>
+                          <th data-i18n="tbl.va_end">VA End</th>
                           <th>RVA</th>
-                          <th>Virtual Size</th>
-                          <th>Raw Offset</th>
-                          <th>Raw Size</th>
-                          <th>Perms</th>
+                          <th data-i18n="tbl.virtual_size">Virtual Size</th>
+                          <th data-i18n="tbl.raw_offset">Raw Offset</th>
+                          <th data-i18n="tbl.raw_size">Raw Size</th>
+                          <th data-i18n="tbl.perms">Perms</th>
                         </tr>
                       </thead>
                       <tbody id="insp-memmap-body"></tbody>
@@ -302,21 +323,21 @@
               <!-- EXTRACTOR & UNPACKER -->
               <div class="subview" id="subtab-extractor">
                 <div class="filter-bar">
-                  <button class="btn btn-sm btn-primary" id="ext-upx-btn" type="button">UPX Unpack</button>
-                  <button class="btn btn-sm" id="ext-carve-btn" type="button">Carve Embedded PEs / ZIPs</button>
+                  <button class="btn btn-sm btn-primary" id="ext-upx-btn" type="button" data-i18n="btn.upx_unpack">UPX Unpack</button>
+                  <button class="btn btn-sm" id="ext-carve-btn" type="button" data-i18n="btn.carve_payloads">Carve Embedded PEs / ZIPs</button>
                   <span class="mono muted" id="ext-action-status"></span>
                 </div>
                 <div class="table-scroll">
                   <table class="grid-table">
                     <thead>
                       <tr>
-                        <th>Artifact</th>
-                        <th>Kind</th>
-                        <th>Type / Magic</th>
-                        <th>Offset</th>
-                        <th>Size</th>
-                        <th>Entropy</th>
-                        <th>Actions</th>
+                        <th data-i18n="tbl.artifact">Artifact</th>
+                        <th data-i18n="tbl.kind">Kind</th>
+                        <th data-i18n="tbl.type_magic">Type / Magic</th>
+                        <th data-i18n="tbl.offset">Offset</th>
+                        <th data-i18n="tbl.size">Size</th>
+                        <th data-i18n="tbl.entropy">Entropy</th>
+                        <th data-i18n="tbl.actions">Actions</th>
                       </tr>
                     </thead>
                     <tbody id="insp-extractor-body"></tbody>
@@ -327,24 +348,24 @@
               <!-- XREFS (CROSS-REFERENCES) -->
               <div class="subview" id="subtab-xrefs">
                 <div class="filter-bar">
-                  <input type="text" id="xrefs-filter" placeholder="Filter Xrefs by API, string, function, or address..." />
-                  <button class="btn btn-sm" id="xrefs-reload-btn" type="button">Scan Xrefs</button>
+                  <input type="text" id="xrefs-filter" data-i18n-placeholder="ph.filter_xrefs" placeholder="Filter Xrefs by API, string, function, or address..." />
+                  <button class="btn btn-sm" id="xrefs-reload-btn" type="button" data-i18n="btn.scan_xrefs">Scan Xrefs</button>
                   <span class="mono muted" id="xrefs-count">0</span>
                 </div>
                 <div class="table-scroll">
                   <table class="grid-table mono">
                     <thead>
                       <tr>
-                        <th style="width:70px">Type</th>
-                        <th style="width:105px">From</th>
-                        <th style="width:140px">Function</th>
-                        <th>Target / Symbol / String</th>
-                        <th>Instruction</th>
-                        <th style="width:90px">Jump</th>
+                        <th style="width:70px" data-i18n="tbl.type">Type</th>
+                        <th style="width:105px" data-i18n="tbl.from">From</th>
+                        <th style="width:140px" data-i18n="tbl.function">Function</th>
+                        <th data-i18n="tbl.target_sym">Target / Symbol / String</th>
+                        <th data-i18n="tbl.instruction">Instruction</th>
+                        <th style="width:90px" data-i18n="tbl.jump">Jump</th>
                       </tr>
                     </thead>
                     <tbody id="insp-xrefs-body">
-                      <tr><td colspan="6" class="muted">Click Scan Xrefs or open this tab to compute cross-references.</td></tr>
+                      <tr><td colspan="6" class="muted" data-i18n="msg.xrefs_empty">Click Scan Xrefs or open this tab to compute cross-references.</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -356,24 +377,24 @@
                   <select id="insp-search-mode" style="width:110px">
                     <option value="ascii">ASCII</option>
                     <option value="utf16">UTF-16LE</option>
-                    <option value="hex">Hex Bytes</option>
+                    <option value="hex" data-i18n="opt.hex_bytes">Hex Bytes</option>
                   </select>
-                  <input type="text" id="insp-search-input" class="mono" placeholder="Search pattern (e.g. CreateProcess or 4d 5a 90 00)..." />
-                  <button type="submit" class="btn btn-sm btn-primary">Search</button>
+                  <input type="text" id="insp-search-input" class="mono" data-i18n-placeholder="ph.search_pattern" placeholder="Search pattern (e.g. CreateProcess or 4d 5a 90 00)..." />
+                  <button type="submit" class="btn btn-sm btn-primary" data-i18n="btn.search">Search</button>
                   <span class="mono muted" id="insp-search-count"></span>
                 </form>
                 <div class="table-scroll">
                   <table class="grid-table mono">
                     <thead>
                       <tr>
-                        <th style="width:110px">Offset</th>
-                        <th>Hex Context</th>
+                        <th style="width:110px" data-i18n="tbl.offset">Offset</th>
+                        <th data-i18n="tbl.hex_context">Hex Context</th>
                         <th>ASCII</th>
                         <th style="width:70px">Hex</th>
                       </tr>
                     </thead>
                     <tbody id="insp-search-body">
-                      <tr><td colspan="4" class="muted">Enter a pattern and click Search.</td></tr>
+                      <tr><td colspan="4" class="muted" data-i18n="msg.search_empty">Enter a pattern and click Search.</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -383,35 +404,35 @@
               <div class="subview" id="subtab-tools">
                 <div class="activity-scroll">
                   <div class="activity-block">
-                    <div class="pane-head">PE Address Converter (File Offset / RVA / VA)</div>
+                    <div class="pane-head" data-i18n="head.addr_conv">PE Address Converter (File Offset / RVA / VA)</div>
                     <div class="tools-form">
                       <div class="field-row">
                         <select id="tool-addr-kind">
-                          <option value="rva">Input: RVA</option>
-                          <option value="va">Input: Virtual Address (VA)</option>
-                          <option value="offset">Input: File Offset</option>
+                          <option value="rva" data-i18n="opt.input_rva">Input: RVA</option>
+                          <option value="va" data-i18n="opt.input_va">Input: Virtual Address (VA)</option>
+                          <option value="offset" data-i18n="opt.input_offset">Input: File Offset</option>
                         </select>
-                        <input type="text" id="tool-addr-input" class="mono" placeholder="e.g. 0x1000" />
-                        <button class="btn btn-sm btn-primary" id="tool-addr-btn" type="button">Convert</button>
+                        <input type="text" id="tool-addr-input" class="mono" data-i18n-placeholder="ph.addr_example" placeholder="e.g. 0x1000" />
+                        <button class="btn btn-sm btn-primary" id="tool-addr-btn" type="button" data-i18n="btn.convert">Convert</button>
                       </div>
-                      <pre id="tool-addr-out">Select a PE binary and enter an address to convert.</pre>
+                      <pre id="tool-addr-out" data-i18n="msg.addr_conv_empty">Select a PE binary and enter an address to convert.</pre>
                     </div>
                   </div>
                   <div class="activity-block">
-                    <div class="pane-head">Data Decoder / Encoder (Base64 / Hex / XOR)</div>
+                    <div class="pane-head" data-i18n="head.decoder">Data Decoder / Encoder (Base64 / Hex / XOR)</div>
                     <div class="tools-form">
                       <div class="field-row">
                         <select id="tool-dec-mode">
-                          <option value="b64dec">Base64 Decode</option>
-                          <option value="b64enc">Base64 Encode</option>
-                          <option value="hex2str">Hex to ASCII</option>
-                          <option value="str2hex">ASCII to Hex</option>
-                          <option value="xor">XOR (Hex Data + Hex Key)</option>
+                          <option value="b64dec" data-i18n="opt.b64dec">Base64 Decode</option>
+                          <option value="b64enc" data-i18n="opt.b64enc">Base64 Encode</option>
+                          <option value="hex2str" data-i18n="opt.hex2str">Hex to ASCII</option>
+                          <option value="str2hex" data-i18n="opt.str2hex">ASCII to Hex</option>
+                          <option value="xor" data-i18n="opt.xor">XOR (Hex Data + Hex Key)</option>
                         </select>
-                        <input type="text" id="tool-dec-key" class="mono" placeholder="XOR hex key (e.g. 5a)" />
-                        <button class="btn btn-sm btn-primary" id="tool-dec-btn" type="button">Run</button>
+                        <input type="text" id="tool-dec-key" class="mono" data-i18n-placeholder="ph.xor_key" placeholder="XOR hex key (e.g. 5a)" />
+                        <button class="btn btn-sm btn-primary" id="tool-dec-btn" type="button" data-i18n="btn.run">Run</button>
                       </div>
-                      <textarea id="tool-dec-input" class="mono" rows="3" placeholder="Input text or hex bytes..."></textarea>
+                      <textarea id="tool-dec-input" class="mono" rows="3" data-i18n-placeholder="ph.dec_input" placeholder="Input text or hex bytes..."></textarea>
                       <pre id="tool-dec-out"></pre>
                     </div>
                   </div>
@@ -423,7 +444,7 @@
                 <div class="table-scroll">
                   <table class="grid-table mono">
                     <thead>
-                      <tr><th>Offset</th><th>Field</th><th>Type</th><th>Value</th><th>Description</th></tr>
+                      <tr><th data-i18n="tbl.offset">Offset</th><th data-i18n="tbl.field">Field</th><th data-i18n="tbl.type">Type</th><th data-i18n="tbl.value">Value</th><th data-i18n="tbl.description">Description</th></tr>
                     </thead>
                     <tbody id="insp-dos-header-body"></tbody>
                   </table>
@@ -440,7 +461,7 @@
                 <div class="table-scroll">
                   <table class="grid-table mono">
                     <thead>
-                      <tr><th>Field</th><th>Type</th><th>Value</th><th>Description</th></tr>
+                      <tr><th data-i18n="tbl.field">Field</th><th data-i18n="tbl.type">Type</th><th data-i18n="tbl.value">Value</th><th data-i18n="tbl.description">Description</th></tr>
                     </thead>
                     <tbody id="insp-file-header-body"></tbody>
                   </table>
@@ -452,7 +473,7 @@
                 <div class="table-scroll">
                   <table class="grid-table mono">
                     <thead>
-                      <tr><th>Field</th><th>Type</th><th>Value</th><th>Description</th></tr>
+                      <tr><th data-i18n="tbl.field">Field</th><th data-i18n="tbl.type">Type</th><th data-i18n="tbl.value">Value</th><th data-i18n="tbl.description">Description</th></tr>
                     </thead>
                     <tbody id="insp-opt-header-body"></tbody>
                   </table>
@@ -464,7 +485,7 @@
                 <div class="table-scroll">
                   <table class="grid-table mono">
                     <thead>
-                      <tr><th>#</th><th>Directory</th><th>RVA</th><th>Size</th><th>Section</th></tr>
+                      <tr><th>#</th><th data-i18n="tbl.directory">Directory</th><th>RVA</th><th data-i18n="tbl.size">Size</th><th data-i18n="tbl.section">Section</th></tr>
                     </thead>
                     <tbody id="insp-data-dirs-body"></tbody>
                   </table>
@@ -476,7 +497,7 @@
                 <div class="table-scroll">
                   <table class="grid-table mono">
                     <thead>
-                      <tr><th>Name</th><th>Virtual Addr</th><th>Virtual Size</th><th>Raw Offset</th><th>Raw Size</th><th>Perms</th><th>Characteristics</th><th>Entropy</th></tr>
+                      <tr><th data-i18n="tbl.name">Name</th><th data-i18n="tbl.virtual_addr">Virtual Addr</th><th data-i18n="tbl.virtual_size">Virtual Size</th><th data-i18n="tbl.raw_offset">Raw Offset</th><th data-i18n="tbl.raw_size">Raw Size</th><th data-i18n="tbl.perms">Perms</th><th data-i18n="tbl.characteristics">Characteristics</th><th data-i18n="tbl.entropy">Entropy</th></tr>
                     </thead>
                     <tbody id="insp-sections-body"></tbody>
                   </table>
@@ -491,7 +512,7 @@
               <!-- IMPORTS -->
               <div class="subview" id="subtab-imports">
                 <div class="filter-bar">
-                  <input type="text" id="imports-filter" placeholder="Filter imported DLLs or API functions..." />
+                  <input type="text" id="imports-filter" data-i18n-placeholder="ph.filter_imports" placeholder="Filter imported DLLs or API functions..." />
                   <span class="mono muted" id="imports-count">0</span>
                 </div>
                 <div id="insp-imports-body" class="imports-wrap" style="flex:1;overflow:auto"></div>
@@ -507,7 +528,7 @@
                 <div class="table-scroll">
                   <table class="grid-table mono">
                     <thead>
-                      <tr><th style="width:80px">Ordinal</th><th style="width:140px">Address</th><th>Function Name</th></tr>
+                      <tr><th style="width:80px" data-i18n="tbl.ordinal">Ordinal</th><th style="width:140px" data-i18n="tbl.address">Address</th><th data-i18n="tbl.fn_name">Function Name</th></tr>
                     </thead>
                     <tbody id="insp-exports-body"></tbody>
                   </table>
@@ -519,7 +540,7 @@
                 <div class="table-scroll">
                   <table class="grid-table mono">
                     <thead>
-                      <tr><th style="width:70px">#</th><th>BeginAddress</th><th>EndAddress</th><th>Size</th><th>UnwindInfo</th></tr>
+                      <tr><th style="width:70px">#</th><th>BeginAddress</th><th>EndAddress</th><th data-i18n="tbl.size">Size</th><th>UnwindInfo</th></tr>
                     </thead>
                     <tbody id="insp-exceptions-body"></tbody>
                   </table>
@@ -536,7 +557,7 @@
                 <div class="table-scroll">
                   <table class="grid-table mono">
                     <thead>
-                      <tr><th style="width:70px">#</th><th>Callback VA</th><th>RVA</th><th>Section</th></tr>
+                      <tr><th style="width:70px">#</th><th data-i18n="tbl.callback_va">Callback VA</th><th>RVA</th><th data-i18n="tbl.section">Section</th></tr>
                     </thead>
                     <tbody id="insp-tls-cb-body"></tbody>
                   </table>
@@ -547,21 +568,21 @@
               <div class="subview" id="subtab-patcher">
                 <div class="activity-scroll">
                   <div class="activity-block">
-                    <div class="pane-head">Binary Hex / NOP Patcher (Saves Patched Copy to Samples)</div>
+                    <div class="pane-head" data-i18n="head.patcher">Binary Hex / NOP Patcher (Saves Patched Copy to Samples)</div>
                     <form class="tools-form" id="patcher-form">
                       <div class="field-row">
-                        <input type="text" id="patch-offset" class="mono" placeholder="File Offset (e.g. 0x1040)" />
+                        <input type="text" id="patch-offset" class="mono" data-i18n-placeholder="ph.patch_offset" placeholder="File Offset (e.g. 0x1040)" />
                         <select id="patch-mode" style="max-width:160px">
-                          <option value="hex">Raw Hex Bytes</option>
-                          <option value="nop">Fill with NOP (0x90)</option>
+                          <option value="hex" data-i18n="opt.raw_hex">Raw Hex Bytes</option>
+                          <option value="nop" data-i18n="opt.fill_nop">Fill with NOP (0x90)</option>
                         </select>
-                        <input type="text" id="patch-value" class="mono" placeholder="Hex bytes (e.g. 90 90 eb 04) or NOP count" />
+                        <input type="text" id="patch-value" class="mono" data-i18n-placeholder="ph.patch_value" placeholder="Hex bytes (e.g. 90 90 eb 04) or NOP count" />
                       </div>
                       <div class="field-row">
-                        <input type="text" id="patch-outname" class="mono" placeholder="Output filename (optional, defaults to *_patched)" />
-                        <button type="submit" class="btn btn-sm btn-primary">Apply &amp; Save Patched Binary</button>
+                        <input type="text" id="patch-outname" class="mono" data-i18n-placeholder="ph.patch_outname" placeholder="Output filename (optional, defaults to *_patched)" />
+                        <button type="submit" class="btn btn-sm btn-primary" data-i18n="btn.apply_patch">Apply &amp; Save Patched Binary</button>
                       </div>
-                      <pre id="patcher-out">Enter a file offset and hex bytes (or NOP count) to create a patched copy in uploads/.</pre>
+                      <pre id="patcher-out" data-i18n="msg.patcher_empty">Enter a file offset and hex bytes (or NOP count) to create a patched copy in uploads/.</pre>
                     </form>
                   </div>
                 </div>
@@ -570,13 +591,13 @@
               <!-- BINARY DIFF -->
               <div class="subview" id="subtab-diff">
                 <div class="filter-bar">
-                  <label class="muted">Compare with</label>
+                  <label class="muted" data-i18n="form.compare_with">Compare with</label>
                   <select id="diff-target-select" style="min-width:220px"></select>
-                  <button class="btn btn-sm btn-primary" id="diff-run-btn" type="button">Compare</button>
+                  <button class="btn btn-sm btn-primary" id="diff-run-btn" type="button" data-i18n="btn.compare">Compare</button>
                   <span class="mono muted" id="diff-meta"></span>
                 </div>
                 <div class="activity-scroll" id="insp-diff-body">
-                  <div class="empty-line">Select another binary from the dropdown and click Compare.</div>
+                  <div class="empty-line" data-i18n="msg.diff_empty">Select another binary from the dropdown and click Compare.</div>
                 </div>
               </div>
 
@@ -584,40 +605,40 @@
               <div class="subview" id="subtab-notes">
                 <div class="activity-scroll">
                   <div class="activity-block">
-                    <div class="pane-head">Analyst Notes (Persisted on Disk)</div>
+                    <div class="pane-head" data-i18n="head.analyst_notes">Analyst Notes (Persisted on Disk)</div>
                     <div class="tools-form">
-                      <textarea id="notes-textarea" rows="6" placeholder="Write reverse-engineering findings, C2 configs, unpacking notes..."></textarea>
+                      <textarea id="notes-textarea" rows="6" data-i18n-placeholder="ph.notes" placeholder="Write reverse-engineering findings, C2 configs, unpacking notes..."></textarea>
                       <div class="field-row">
-                        <button class="btn btn-sm btn-primary" id="notes-save-btn" type="button">Save Notes</button>
+                        <button class="btn btn-sm btn-primary" id="notes-save-btn" type="button" data-i18n="btn.save_notes">Save Notes</button>
                         <span class="mono muted" id="notes-status"></span>
                       </div>
                     </div>
                   </div>
                   <div class="activity-block">
-                    <div class="pane-head">Function Renames</div>
+                    <div class="pane-head" data-i18n="head.fn_renames">Function Renames</div>
                     <div class="tools-form">
                       <div class="field-row">
-                        <input type="text" id="rename-addr-input" class="mono" placeholder="Function Address (e.g. 0x401640)" />
-                        <input type="text" id="rename-name-input" class="mono" placeholder="New Name (e.g. decrypt_config)" />
-                        <button class="btn btn-sm btn-primary" id="rename-add-btn" type="button">Save Rename</button>
+                        <input type="text" id="rename-addr-input" class="mono" data-i18n-placeholder="ph.rename_addr" placeholder="Function Address (e.g. 0x401640)" />
+                        <input type="text" id="rename-name-input" class="mono" data-i18n-placeholder="ph.rename_name" placeholder="New Name (e.g. decrypt_config)" />
+                        <button class="btn btn-sm btn-primary" id="rename-add-btn" type="button" data-i18n="btn.save_rename">Save Rename</button>
                       </div>
                     </div>
                     <table class="grid-table mono">
-                      <thead><tr><th>Address</th><th>Custom Name</th><th style="width:120px">Actions</th></tr></thead>
+                      <thead><tr><th data-i18n="tbl.address">Address</th><th data-i18n="tbl.custom_name">Custom Name</th><th style="width:120px" data-i18n="tbl.actions">Actions</th></tr></thead>
                       <tbody id="notes-renames-body"></tbody>
                     </table>
                   </div>
                   <div class="activity-block">
-                    <div class="pane-head">Address Bookmarks</div>
+                    <div class="pane-head" data-i18n="head.bookmarks">Address Bookmarks</div>
                     <div class="tools-form">
                       <div class="field-row">
-                        <input type="text" id="bm-addr-input" class="mono" placeholder="Address (e.g. 0x409a16)" />
-                        <input type="text" id="bm-label-input" placeholder="Bookmark description" />
-                        <button class="btn btn-sm btn-primary" id="bm-add-btn" type="button">Add Bookmark</button>
+                        <input type="text" id="bm-addr-input" class="mono" data-i18n-placeholder="ph.bm_addr" placeholder="Address (e.g. 0x409a16)" />
+                        <input type="text" id="bm-label-input" data-i18n-placeholder="ph.bm_label" placeholder="Bookmark description" />
+                        <button class="btn btn-sm btn-primary" id="bm-add-btn" type="button" data-i18n="btn.add_bookmark">Add Bookmark</button>
                       </div>
                     </div>
                     <table class="grid-table mono">
-                      <thead><tr><th>Address</th><th>Label</th><th style="width:120px">Actions</th></tr></thead>
+                      <thead><tr><th data-i18n="tbl.address">Address</th><th data-i18n="tbl.label">Label</th><th style="width:120px" data-i18n="tbl.actions">Actions</th></tr></thead>
                       <tbody id="notes-bookmarks-body"></tbody>
                     </table>
                   </div>
@@ -628,7 +649,7 @@
               <div class="subview" id="subtab-elf_header">
                 <div class="table-scroll">
                   <table class="grid-table mono">
-                    <thead><tr><th>Field</th><th>Type</th><th>Value</th><th>Description</th></tr></thead>
+                    <thead><tr><th data-i18n="tbl.field">Field</th><th data-i18n="tbl.type">Type</th><th data-i18n="tbl.value">Value</th><th data-i18n="tbl.description">Description</th></tr></thead>
                     <tbody id="insp-elf-hdr-body"></tbody>
                   </table>
                 </div>
@@ -636,7 +657,7 @@
               <div class="subview" id="subtab-elf_phdrs">
                 <div class="table-scroll">
                   <table class="grid-table mono">
-                    <thead><tr><th>#</th><th>Type</th><th>Perms</th><th>Offset</th><th>VAddr</th><th>FileSz</th><th>MemSz</th><th>Align</th></tr></thead>
+                    <thead><tr><th>#</th><th data-i18n="tbl.type">Type</th><th data-i18n="tbl.perms">Perms</th><th data-i18n="tbl.offset">Offset</th><th>VAddr</th><th>FileSz</th><th>MemSz</th><th>Align</th></tr></thead>
                     <tbody id="insp-elf-phdrs-body"></tbody>
                   </table>
                 </div>
@@ -644,7 +665,7 @@
               <div class="subview" id="subtab-elf_dynamic">
                 <div class="table-scroll">
                   <table class="grid-table mono">
-                    <thead><tr><th>Tag</th><th>Value</th></tr></thead>
+                    <thead><tr><th data-i18n="tbl.tag">Tag</th><th data-i18n="tbl.value">Value</th></tr></thead>
                     <tbody id="insp-elf-dyn-body"></tbody>
                   </table>
                 </div>
@@ -652,7 +673,7 @@
               <div class="subview" id="subtab-elf_symbols">
                 <div class="table-scroll">
                   <table class="grid-table mono">
-                    <thead><tr><th>Name</th><th>Bind</th><th>Type</th><th>Address</th><th>Size</th><th>Table</th></tr></thead>
+                    <thead><tr><th data-i18n="tbl.name">Name</th><th data-i18n="tbl.bind">Bind</th><th data-i18n="tbl.type">Type</th><th data-i18n="tbl.address">Address</th><th data-i18n="tbl.size">Size</th><th data-i18n="tbl.table">Table</th></tr></thead>
                     <tbody id="insp-elf-sym-body"></tbody>
                   </table>
                 </div>
@@ -662,7 +683,7 @@
               <div class="subview" id="subtab-macho_header">
                 <div class="table-scroll">
                   <table class="grid-table mono">
-                    <thead><tr><th>Field</th><th>Type</th><th>Value</th><th>Description</th></tr></thead>
+                    <thead><tr><th data-i18n="tbl.field">Field</th><th data-i18n="tbl.type">Type</th><th data-i18n="tbl.value">Value</th><th data-i18n="tbl.description">Description</th></tr></thead>
                     <tbody id="insp-macho-hdr-body"></tbody>
                   </table>
                 </div>
@@ -670,7 +691,7 @@
               <div class="subview" id="subtab-macho_lcmds">
                 <div class="table-scroll">
                   <table class="grid-table mono">
-                    <thead><tr><th>#</th><th>Command</th><th>Size</th><th>Details</th></tr></thead>
+                    <thead><tr><th>#</th><th data-i18n="tbl.command">Command</th><th data-i18n="tbl.size">Size</th><th data-i18n="tbl.details">Details</th></tr></thead>
                     <tbody id="insp-macho-lc-body"></tbody>
                   </table>
                 </div>
@@ -678,7 +699,7 @@
               <div class="subview" id="subtab-macho_segments">
                 <div class="table-scroll">
                   <table class="grid-table mono">
-                    <thead><tr><th>Segment</th><th>VMAddr</th><th>VMSize</th><th>FileOff</th><th>FileSize</th><th>Perms</th><th>Sections</th></tr></thead>
+                    <thead><tr><th data-i18n="tbl.segment">Segment</th><th>VMAddr</th><th>VMSize</th><th>FileOff</th><th>FileSize</th><th data-i18n="tbl.perms">Perms</th><th data-i18n="tbl.sections">Sections</th></tr></thead>
                     <tbody id="insp-macho-seg-body"></tbody>
                   </table>
                 </div>
@@ -686,7 +707,7 @@
               <div class="subview" id="subtab-macho_dylibs">
                 <div class="table-scroll">
                   <table class="grid-table mono">
-                    <thead><tr><th>Command</th><th>Version</th><th>Dylib Path</th></tr></thead>
+                    <thead><tr><th data-i18n="tbl.command">Command</th><th data-i18n="tbl.version">Version</th><th data-i18n="tbl.dylib_path">Dylib Path</th></tr></thead>
                     <tbody id="insp-macho-dyb-body"></tbody>
                   </table>
                 </div>
@@ -695,10 +716,10 @@
               <!-- APK -> JAVA PROJECT DECOMPILER -->
               <div class="subview" id="subtab-apk_java">
                 <div class="filter-bar">
-                  <input type="text" id="apk-java-filter" placeholder="Filter Java classes or AndroidManifest.xml..." />
+                  <input type="text" id="apk-java-filter" data-i18n-placeholder="ph.filter_java" placeholder="Filter Java classes or AndroidManifest.xml..." />
                   <span class="mono muted" id="apk-java-stats"></span>
-                  <button class="btn btn-sm" id="apk-java-copy-btn" type="button">Copy</button>
-                  <a class="btn btn-sm btn-primary" id="apk-java-zip-btn" href="#">Download Java Project (.zip)</a>
+                  <button class="btn btn-sm" id="apk-java-copy-btn" type="button" data-i18n="btn.copy">Copy</button>
+                  <a class="btn btn-sm btn-primary" id="apk-java-zip-btn" href="#" data-i18n="btn.download_java_zip">Download Java Project (.zip)</a>
                 </div>
                 <div class="apk-java-split">
                   <div class="apk-java-files" id="apk-java-files"></div>
@@ -721,9 +742,9 @@
           <div class="win-title-left">
             <button class="win-btn win-pane-toggle" data-toggle-pane="win-graph" data-pane-label="Functions" title="Hide/Show Functions sidebar">
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
-              <span>Hide Functions</span>
+              <span data-i18n="pane.hide_functions">Hide Functions</span>
             </button>
-            <span class="win-title">Graph (CFG)</span>
+            <span class="win-title" data-i18n="win.graph">Graph (CFG)</span>
           </div>
           <div class="win-controls">
             <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
@@ -737,19 +758,23 @@
           </div>
         </div>
         <div class="win-body">
+        <div class="beginner-tip hidden" data-tip-win="graph">
+          <span class="beginner-tip-text" data-i18n="tip.graph"></span>
+          <button type="button" class="beginner-tip-close" data-dismiss-tip="graph" title="Dismiss">x</button>
+        </div>
         <div id="graph-empty" class="empty-pane">
-          <p class="empty-title">No binary selected</p>
-          <p class="empty-sub">Select a binary from the left sidebar to build and explore its Control Flow Graph.</p>
+          <p class="empty-title" data-i18n="empty.no_binary">No binary selected</p>
+          <p class="empty-sub" data-i18n="empty.graph_sub">Select a binary from the left sidebar to build and explore its Control Flow Graph.</p>
         </div>
 
         <div id="graph-workspace" class="graph-split hidden">
           <div class="graph-funcs-pane">
             <div class="pane-head">
-              <span>Functions</span>
+              <span data-i18n="head.functions">Functions</span>
               <span class="mono muted" id="graph-fn-count">0</span>
             </div>
             <div class="graph-fn-filter">
-              <input type="text" id="graph-fn-search" placeholder="Filter functions..." />
+              <input type="text" id="graph-fn-search" data-i18n-placeholder="ph.filter_functions" placeholder="Filter functions..." />
             </div>
             <div class="graph-fn-list" id="graph-fn-list"></div>
           </div>
@@ -761,15 +786,15 @@
                 <span class="mono muted" id="graph-stats"></span>
               </div>
               <div class="graph-toolbar-right">
-                <span class="cfg-legend"><i class="leg-dot leg-true"></i>True</span>
-                <span class="cfg-legend"><i class="leg-dot leg-false"></i>False</span>
-                <span class="cfg-legend"><i class="leg-dot leg-uncond"></i>Jump</span>
+                <span class="cfg-legend"><i class="leg-dot leg-true"></i><span data-i18n="legend.true">True</span></span>
+                <span class="cfg-legend"><i class="leg-dot leg-false"></i><span data-i18n="legend.false">False</span></span>
+                <span class="cfg-legend"><i class="leg-dot leg-uncond"></i><span data-i18n="legend.jump">Jump</span></span>
                 <button class="btn-xs" id="cfg-zoom-out">-</button>
                 <span class="mono muted" id="cfg-zoom-label">100%</span>
                 <button class="btn-xs" id="cfg-zoom-in">+</button>
-                <button class="btn-xs" id="cfg-fit-btn">Fit</button>
-                <button class="btn-xs" id="cfg-callgraph-toggle" title="Switch between Function CFG and Global Call Graph">Call Graph</button>
-                <button class="btn-xs" id="cfg-rename-btn" title="Rename active function">Rename</button>
+                <button class="btn-xs" id="cfg-fit-btn" data-i18n="btn.fit">Fit</button>
+                <button class="btn-xs" id="cfg-callgraph-toggle" title="Switch between Function CFG and Global Call Graph" data-i18n="btn.call_graph">Call Graph</button>
+                <button class="btn-xs" id="cfg-rename-btn" title="Rename active function" data-i18n="btn.rename">Rename</button>
                 <button class="btn-xs" id="cfg-to-decompiler-btn" title="Decompile this function to Pseudo-C">Pseudo-C</button>
               </div>
             </div>
@@ -791,9 +816,9 @@
           <div class="win-title-left">
             <button class="win-btn win-pane-toggle" data-toggle-pane="win-decompiler" data-pane-label="Functions" title="Hide/Show Functions sidebar">
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
-              <span>Hide Functions</span>
+              <span data-i18n="pane.hide_functions">Hide Functions</span>
             </button>
-            <span class="win-title">Pseudo-Code (Decompiler)</span>
+            <span class="win-title" data-i18n="win.decompiler">Pseudo-Code (Decompiler)</span>
           </div>
           <div class="win-controls">
             <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
@@ -807,19 +832,23 @@
           </div>
         </div>
         <div class="win-body">
+          <div class="beginner-tip hidden" data-tip-win="decompiler">
+            <span class="beginner-tip-text" data-i18n="tip.decompiler"></span>
+            <button type="button" class="beginner-tip-close" data-dismiss-tip="decompiler" title="Dismiss">x</button>
+          </div>
           <div id="dec-empty" class="empty-pane">
-            <p class="empty-title">No binary selected</p>
-            <p class="empty-sub">Select a binary from the left sidebar, then click any function to decompile it into C pseudo-code.</p>
+            <p class="empty-title" data-i18n="empty.no_binary">No binary selected</p>
+            <p class="empty-sub" data-i18n="empty.dec_sub">Select a binary from the left sidebar, then click any function to decompile it into pseudo-code.</p>
           </div>
 
           <div id="dec-workspace" class="graph-split hidden">
             <div class="graph-funcs-pane">
               <div class="pane-head">
-                <span>Functions</span>
+                <span data-i18n="head.functions">Functions</span>
                 <span class="mono muted" id="dec-fn-count">0</span>
               </div>
               <div class="graph-fn-filter">
-                <input type="text" id="dec-fn-search" placeholder="Filter functions..." />
+                <input type="text" id="dec-fn-search" data-i18n-placeholder="ph.filter_functions" placeholder="Filter functions..." />
               </div>
               <div class="graph-fn-list" id="dec-fn-list"></div>
             </div>
@@ -831,11 +860,11 @@
                   <span class="mono muted" id="dec-stats"></span>
                 </div>
                 <div class="graph-toolbar-right">
-                  <a class="btn-xs hidden" id="dec-export-java-btn" href="#" title="Export full decompiled APK Java project as ZIP">Export Java (.zip)</a>
-                  <button class="btn-xs" id="dec-rename-btn" title="Rename active function">Rename</button>
-                  <button class="btn-xs" id="dec-split-asm-btn">Show ASM</button>
-                  <button class="btn-xs" id="dec-to-graph-btn">Open Graph</button>
-                  <button class="btn-xs" id="dec-copy-btn">Copy C</button>
+                  <a class="btn-xs hidden" id="dec-export-java-btn" href="#" title="Export full decompiled APK Java project as ZIP" data-i18n="btn.export_java_zip">Export Java (.zip)</a>
+                  <button class="btn-xs" id="dec-rename-btn" title="Rename active function" data-i18n="btn.rename">Rename</button>
+                  <button class="btn-xs" id="dec-split-asm-btn" data-i18n="btn.show_asm">Show ASM</button>
+                  <button class="btn-xs" id="dec-to-graph-btn" data-i18n="btn.open_graph">Open Graph</button>
+                  <button class="btn-xs" id="dec-copy-btn" data-i18n="btn.copy_c">Copy C</button>
                 </div>
               </div>
               <div class="dec-code-split" id="dec-code-split">
@@ -843,7 +872,7 @@
                   <pre class="code-view mono" id="dec-code-output"></pre>
                 </div>
                 <div class="dec-asm-scroll hidden" id="dec-asm-pane">
-                  <div class="pane-head">Assembly</div>
+                  <div class="pane-head" data-i18n="head.assembly">Assembly</div>
                   <pre class="code-view mono" id="dec-asm-output"></pre>
                 </div>
               </div>
@@ -859,9 +888,9 @@
           <div class="win-title-left">
             <button class="win-btn win-pane-toggle" data-toggle-pane="win-yara" data-pane-label="Rules" title="Hide/Show YARA Rules sidebar">
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
-              <span>Hide Rules</span>
+              <span data-i18n="pane.hide_rules">Hide Rules</span>
             </button>
-            <span class="win-title">YARA Scanner</span>
+            <span class="win-title" data-i18n="win.yara">YARA Scanner</span>
           </div>
           <div class="win-controls">
             <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
@@ -875,60 +904,64 @@
           </div>
         </div>
         <div class="win-body">
+          <div class="beginner-tip hidden" data-tip-win="yara">
+            <span class="beginner-tip-text" data-i18n="tip.yara"></span>
+            <button type="button" class="beginner-tip-close" data-dismiss-tip="yara" title="Dismiss">x</button>
+          </div>
           <div class="sandbox-split">
             <div class="config-pane">
-              <div class="pane-head">Target &amp; Rule Sources</div>
+              <div class="pane-head" data-i18n="form.target_rules">Target &amp; Rule Sources</div>
               <div class="target-banner empty" id="yara-target-banner">
-                <span class="k">Selected Binary</span>
-                <strong class="mono" id="yara-target-name">None (select from sidebar)</strong>
+                <span class="k" data-i18n="form.selected_binary">Selected Binary</span>
+                <strong class="mono" id="yara-target-name" data-i18n="form.none_selected">None (select from sidebar)</strong>
               </div>
               <div class="form">
-                <button type="button" class="btn btn-primary" id="yara-scan-btn">Scan Selected Binary</button>
+                <button type="button" class="btn btn-primary" id="yara-scan-btn" data-i18n="btn.scan_binary">Scan Selected Binary</button>
 
                 <form id="yara-fetch-form" class="field">
-                  <label for="yara-url-input">Fetch Archive / Rule from URL</label>
+                  <label for="yara-url-input" data-i18n="form.fetch_url">Fetch Archive / Rule from URL</label>
                   <input type="text" id="yara-url-input" placeholder="https://... (.zip, .tar.gz, .tar.bz2, .7z, .rar, .yar)" />
-                  <button type="submit" class="btn" id="yara-fetch-btn">Fetch &amp; Extract to yara/</button>
+                  <button type="submit" class="btn" id="yara-fetch-btn" data-i18n="form.fetch_extract">Fetch &amp; Extract to yara/</button>
                 </form>
 
                 <div class="field">
-                  <label>Upload Rule or Archive</label>
+                  <label data-i18n="form.upload_rule">Upload Rule or Archive</label>
                   <label class="btn" style="text-align: center;">
-                    Upload (.yar / .zip / .rar / .tar.gz / .tar.bz2 / .7z)
+                    <span data-i18n="form.upload_rule_btn">Upload (.yar / .zip / .rar / .tar.gz / .tar.bz2 / .7z)</span>
                     <input type="file" id="yara-upload-input" hidden />
                   </label>
                 </div>
               </div>
 
               <div class="pane-head" style="border-top: 1px solid var(--border)">
-                <span>Rules in yara/ (<span id="yara-rule-count">0</span>)</span>
-                <button class="btn-xs" id="yara-refresh-btn">Refresh</button>
+                <span><span data-i18n="form.rules_in_yara">Rules in yara/</span> (<span id="yara-rule-count">0</span>)</span>
+                <button class="btn-xs" id="yara-refresh-btn" data-i18n="rail.refresh">Refresh</button>
               </div>
               <div class="qdb-session-list" id="yara-rule-list">
-                <div class="empty-line">No YARA rules in yara/ folder.</div>
+                <div class="empty-line" data-i18n="msg.yara_empty">No YARA rules in yara/ folder.</div>
               </div>
             </div>
 
             <div class="console-pane">
               <div class="pane-head console-head">
                 <div>
-                  <span>Matches</span>
+                  <span data-i18n="form.matches">Matches</span>
                   <span class="mono muted" id="yara-scan-meta"></span>
                 </div>
-                <span class="status-tag" id="yara-engine-tag">ready</span>
+                <span class="status-tag" id="yara-engine-tag" data-i18n="status.ready">ready</span>
               </div>
               <div class="table-scroll">
                 <table class="grid-table mono">
                   <thead>
                     <tr>
-                      <th style="width: 180px">Rule</th>
-                      <th style="width: 180px">File</th>
-                      <th style="width: 120px">Tags</th>
-                      <th>Matched Strings / Meta</th>
+                      <th style="width: 180px" data-i18n="tbl.rule">Rule</th>
+                      <th style="width: 180px" data-i18n="tbl.file">File</th>
+                      <th style="width: 120px" data-i18n="tbl.tags">Tags</th>
+                      <th data-i18n="tbl.matched_strings">Matched Strings / Meta</th>
                     </tr>
                   </thead>
                   <tbody id="yara-matches-body">
-                    <tr><td colspan="4" class="muted">Drop .yar rules into yara/, fetch an archive, and click Scan.</td></tr>
+                    <tr><td colspan="4" class="muted" data-i18n="msg.yara_scan_hint">Drop .yar rules into yara/, fetch an archive, and click Scan.</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -944,9 +977,9 @@
           <div class="win-title-left">
             <button class="win-btn win-pane-toggle" data-toggle-pane="win-sandbox" data-pane-label="Config" title="Hide/Show Run Configuration">
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
-              <span>Hide Config</span>
+              <span data-i18n="pane.hide_config">Hide Config</span>
             </button>
-            <span class="win-title">Sandbox</span>
+            <span class="win-title" data-i18n="win.sandbox">Sandbox</span>
           </div>
           <div class="win-controls">
             <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
@@ -960,25 +993,29 @@
           </div>
         </div>
         <div class="win-body">
+        <div class="beginner-tip hidden" data-tip-win="sandbox">
+          <span class="beginner-tip-text" data-i18n="tip.sandbox"></span>
+          <button type="button" class="beginner-tip-close" data-dismiss-tip="sandbox" title="Dismiss">x</button>
+        </div>
         <div class="sandbox-split">
           <div class="config-pane">
-            <div class="pane-head">Run Configuration</div>
+            <div class="pane-head" data-i18n="form.run_config">Run Configuration</div>
             <div class="target-banner" id="sb-target-banner">
-              <span class="k">Selected Binary</span>
-              <strong class="mono" id="sb-target-name">None (select from sidebar)</strong>
+              <span class="k" data-i18n="form.selected_binary">Selected Binary</span>
+              <strong class="mono" id="sb-target-name" data-i18n="form.none_selected">None (select from sidebar)</strong>
             </div>
             <form id="sandbox-form" class="form">
               <div class="field">
-                <label for="sb-mode">Profile</label>
+                <label for="sb-mode" data-i18n="form.profile">Profile</label>
                 <select id="sb-mode" required></select>
                 <span class="field-help" id="sb-mode-desc"></span>
               </div>
 
               <div class="row-2" id="opt-qiling-arch-dbg">
                 <div class="field">
-                  <label for="sb-arch">Architecture</label>
+                  <label for="sb-arch" data-i18n="form.arch">Architecture</label>
                   <select id="sb-arch">
-                    <option value="auto">Auto</option>
+                    <option value="auto" data-i18n="opt.auto">Auto</option>
                     <option value="x86_64">x86_64</option>
                     <option value="x86">x86</option>
                     <option value="arm64">ARM64</option>
@@ -990,9 +1027,9 @@
                   </select>
                 </div>
                 <div class="field">
-                  <label for="sb-debugger">Debugger</label>
+                  <label for="sb-debugger" data-i18n="form.debugger">Debugger</label>
                   <select id="sb-debugger">
-                    <option value="nodebug">None</option>
+                    <option value="nodebug" data-i18n="opt.none">None</option>
                     <option value="qdb">QDB</option>
                     <option value="gdb">GDB</option>
                   </select>
@@ -1001,7 +1038,7 @@
 
               <div class="row-2">
                 <div class="field" id="opt-qiling-verbose">
-                  <label for="sb-verbose">Verbosity</label>
+                  <label for="sb-verbose" data-i18n="form.verbosity">Verbosity</label>
                   <select id="sb-verbose">
                     <option value="debug">DEBUG</option>
                     <option value="default">DEFAULT</option>
@@ -1011,7 +1048,7 @@
                   </select>
                 </div>
                 <div class="field">
-                  <label for="sb-timeout">Timeout (ms)</label>
+                  <label for="sb-timeout" data-i18n="form.timeout">Timeout (ms)</label>
                   <input type="number" id="sb-timeout" value="0" min="0" step="500" />
                 </div>
               </div>
@@ -1019,14 +1056,14 @@
               <div id="opt-reverseeasy" class="opt-box hidden">
                 <label class="check">
                   <input type="checkbox" id="sb-re-antibypass" checked />
-                  <span>Anti-analysis bypass (IsDebuggerPresent / Sleep skip)</span>
+                  <span data-i18n="form.re_antibypass">Anti-analysis bypass (IsDebuggerPresent / Sleep skip)</span>
                 </label>
                 <label class="check">
                   <input type="checkbox" id="sb-re-hammering" checked />
-                  <span>API hammering protection &amp; IOC extraction</span>
+                  <span data-i18n="form.re_hammering">API hammering protection &amp; IOC extraction</span>
                 </label>
                 <div class="field">
-                  <label for="sb-re-maxapi">Max API Calls (0 = unlimited)</label>
+                  <label for="sb-re-maxapi" data-i18n="form.re_maxapi">Max API Calls (0 = unlimited)</label>
                   <input type="number" id="sb-re-maxapi" value="0" min="0" step="100" />
                 </div>
               </div>
@@ -1034,10 +1071,10 @@
               <div id="opt-qiling-common" class="opt-box">
                 <label class="check">
                   <input type="checkbox" id="sb-telemetry" checked />
-                  <span>Capture API &amp; block telemetry (QL_INTERCEPT)</span>
+                  <span data-i18n="form.ql_telemetry">Capture API &amp; block telemetry (QL_INTERCEPT)</span>
                 </label>
                 <div class="field">
-                  <label for="sb-argv">Target Arguments (argv)</label>
+                  <label for="sb-argv" data-i18n="form.argv">Target Arguments (argv)</label>
                   <input type="text" id="sb-argv" />
                 </div>
               </div>
@@ -1045,13 +1082,13 @@
               <div id="opt-windows-sandbox" class="opt-box">
                 <label class="check">
                   <input type="checkbox" id="sb-hook-gpa" />
-                  <span>Log <code>GetProcAddress</code> to console</span>
+                  <span data-i18n="form.log_gpa">Log GetProcAddress to console</span>
                 </label>
               </div>
 
               <div id="opt-windows-disk" class="opt-box hidden">
                 <div class="field">
-                  <label for="sb-drive-id">PhysicalDrive ID</label>
+                  <label for="sb-drive-id" data-i18n="form.drive_id">PhysicalDrive ID</label>
                   <input type="number" id="sb-drive-id" value="0" min="0" max="15" />
                 </div>
               </div>
@@ -1059,27 +1096,27 @@
               <div id="opt-linux" class="opt-box hidden">
                 <div class="row-2">
                   <div class="field">
-                    <label for="sb-patch-addr">Patch Address (hex)</label>
+                    <label for="sb-patch-addr" data-i18n="form.patch_addr">Patch Address (hex)</label>
                     <input type="text" id="sb-patch-addr" />
                   </div>
                   <div class="field">
-                    <label for="sb-patch-hex">Patch Bytes (hex)</label>
+                    <label for="sb-patch-hex" data-i18n="form.patch_hex">Patch Bytes (hex)</label>
                     <input type="text" id="sb-patch-hex" />
                   </div>
                 </div>
                 <div class="field">
-                  <label for="sb-patch-target">Target Library</label>
+                  <label for="sb-patch-target" data-i18n="form.patch_target">Target Library</label>
                   <input type="text" id="sb-patch-target" />
                 </div>
                 <label class="check">
                   <input type="checkbox" id="sb-mem-snapshot" />
-                  <span>Save and restore memory snapshot before run</span>
+                  <span data-i18n="form.mem_snapshot">Save and restore memory snapshot before run</span>
                 </label>
               </div>
 
               <div class="form-footer">
-                <button type="submit" class="btn btn-primary" id="start-sandbox-btn">Run</button>
-                <button type="button" class="btn btn-danger hidden" id="stop-job-btn">Stop</button>
+                <button type="submit" class="btn btn-primary" id="start-sandbox-btn" data-i18n="btn.run_sandbox" data-i18n="btn.run_sandbox">Run Sandbox</button>
+                <button type="button" class="btn btn-danger hidden" id="stop-job-btn" data-i18n="btn.stop">Stop</button>
               </div>
             </form>
           </div>
@@ -1087,24 +1124,24 @@
           <div class="console-pane">
             <div class="pane-head console-head">
               <div>
-                <span>Execution</span>
+                <span data-i18n="form.execution">Execution</span>
                 <span class="mono muted" id="active-job-meta"></span>
               </div>
               <div class="console-head-right">
-                <a class="btn-xs hidden" id="export-report-btn" href="#" download>Export JSON</a>
-                <span class="status-tag" id="active-job-status">idle</span>
+                <a class="btn-xs hidden" id="export-report-btn" href="#" download data-i18n="form.export_json">Export JSON</a>
+                <span class="status-tag" id="active-job-status" data-i18n="status.idle">idle</span>
               </div>
             </div>
             <div class="subbar">
               <div class="subtabs">
-                <button class="jtab active" data-jtab="console">Console</button>
-                <button class="jtab" data-jtab="apis">API Calls</button>
-                <button class="jtab" data-jtab="registry">Registry</button>
-                <button class="jtab" data-jtab="filesnet">Files &amp; Net</button>
-                <button class="jtab" data-jtab="procs">Proc &amp; Services</button>
-                <button class="jtab" data-jtab="activity">Alerts &amp; IOCs</button>
-                <button class="jtab" data-jtab="memmaps">Memory Maps</button>
-                <button class="jtab" data-jtab="json">Report JSON</button>
+                <button class="jtab active" data-jtab="console" data-i18n="tab.console">Console</button>
+                <button class="jtab" data-jtab="apis" data-i18n="tab.apis">API Calls</button>
+                <button class="jtab" data-jtab="registry" data-i18n="tab.registry">Registry</button>
+                <button class="jtab" data-jtab="filesnet" data-i18n="tab.filesnet">Files &amp; Net</button>
+                <button class="jtab" data-jtab="procs" data-i18n="tab.procs">Proc &amp; Services</button>
+                <button class="jtab" data-jtab="activity" data-i18n="tab.activity">Alerts &amp; IOCs</button>
+                <button class="jtab" data-jtab="memmaps" data-i18n="tab.memmaps">Memory Maps</button>
+                <button class="jtab" data-jtab="json" data-i18n="tab.json">Report JSON</button>
               </div>
             </div>
 
@@ -1118,13 +1155,13 @@
                   <thead>
                     <tr>
                       <th style="width: 170px">API</th>
-                      <th>Arguments</th>
-                      <th style="width: 110px">Return</th>
+                      <th data-i18n="tbl.arguments">Arguments</th>
+                      <th style="width: 110px" data-i18n="tbl.return">Return</th>
                       <th style="width: 100px">PC</th>
                     </tr>
                   </thead>
                   <tbody id="job-apis-body">
-                    <tr><td colspan="4" class="muted">No API calls captured.</td></tr>
+                    <tr><td colspan="4" class="muted" data-i18n="msg.no_apis">No API calls captured.</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -1135,14 +1172,14 @@
                 <table class="grid-table mono">
                   <thead>
                     <tr>
-                      <th style="width: 150px">Operation</th>
-                      <th>Key / Parameters</th>
-                      <th style="width: 160px">Value</th>
-                      <th style="width: 110px">Return</th>
+                      <th style="width: 150px" data-i18n="tbl.operation">Operation</th>
+                      <th data-i18n="tbl.key_params">Key / Parameters</th>
+                      <th style="width: 160px" data-i18n="tbl.value">Value</th>
+                      <th style="width: 110px" data-i18n="tbl.return">Return</th>
                     </tr>
                   </thead>
                   <tbody id="job-registry-body">
-                    <tr><td colspan="4" class="muted">No registry activity recorded.</td></tr>
+                    <tr><td colspan="4" class="muted" data-i18n="msg.no_registry">No registry activity recorded.</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -1150,7 +1187,7 @@
 
             <div class="jview" id="jtab-filesnet">
               <div class="activity-scroll" id="job-filesnet-body">
-                <div class="empty-line">No file, resource, or network events recorded.</div>
+                <div class="empty-line" data-i18n="msg.no_filesnet">No file, resource, or network events recorded.</div>
               </div>
             </div>
 
@@ -1160,13 +1197,13 @@
                   <thead>
                     <tr>
                       <th style="width: 170px">API</th>
-                      <th>Parameters</th>
-                      <th style="width: 110px">Return</th>
+                      <th data-i18n="tbl.parameters">Parameters</th>
+                      <th style="width: 110px" data-i18n="tbl.return">Return</th>
                       <th style="width: 100px">PC</th>
                     </tr>
                   </thead>
                   <tbody id="job-procs-body">
-                    <tr><td colspan="4" class="muted">No process, service, or dynamic API events recorded.</td></tr>
+                    <tr><td colspan="4" class="muted" data-i18n="msg.no_procs">No process, service, or dynamic API events recorded.</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -1174,7 +1211,7 @@
 
             <div class="jview" id="jtab-activity">
               <div class="activity-scroll" id="job-activity-body">
-                <div class="empty-line">No alerts, IOCs, or dynamic strings recorded.</div>
+                <div class="empty-line" data-i18n="msg.no_activity">No alerts, IOCs, or dynamic strings recorded.</div>
               </div>
             </div>
 
@@ -1183,15 +1220,15 @@
                 <table class="grid-table mono">
                   <thead>
                     <tr>
-                      <th style="width: 110px">Start</th>
-                      <th style="width: 110px">End</th>
-                      <th style="width: 90px">Size</th>
-                      <th style="width: 70px">Perms</th>
-                      <th>Label</th>
+                      <th style="width: 110px" data-i18n="tbl.start">Start</th>
+                      <th style="width: 110px" data-i18n="tbl.end">End</th>
+                      <th style="width: 90px" data-i18n="tbl.size">Size</th>
+                      <th style="width: 70px" data-i18n="tbl.perms">Perms</th>
+                      <th data-i18n="tbl.label">Label</th>
                     </tr>
                   </thead>
                   <tbody id="job-maps-body">
-                    <tr><td colspan="5" class="muted">No memory map snapshot captured.</td></tr>
+                    <tr><td colspan="5" class="muted" data-i18n="msg.no_memmaps">No memory map snapshot captured.</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -1212,9 +1249,9 @@
           <div class="win-title-left">
             <button class="win-btn win-pane-toggle" data-toggle-pane="win-qdb" data-pane-label="Sessions" title="Hide/Show QDB Sessions">
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
-              <span>Hide Sessions</span>
+              <span data-i18n="pane.hide_sessions">Hide Sessions</span>
             </button>
-            <span class="win-title">QDB Debugger</span>
+            <span class="win-title" data-i18n="win.qdb">QDB Interactive Debugger</span>
           </div>
           <div class="win-controls">
             <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
@@ -1228,23 +1265,27 @@
           </div>
         </div>
         <div class="win-body">
+        <div class="beginner-tip hidden" data-tip-win="qdb">
+          <span class="beginner-tip-text" data-i18n="tip.qdb"></span>
+          <button type="button" class="beginner-tip-close" data-dismiss-tip="qdb" title="Dismiss">x</button>
+        </div>
         <div class="sandbox-split">
           <div class="config-pane">
-            <div class="pane-head">New QDB Session</div>
+            <div class="pane-head" data-i18n="form.new_qdb">New QDB Session</div>
             <div class="target-banner" id="qdb-target-banner">
-              <span class="k">Selected Binary</span>
-              <strong class="mono" id="qdb-target-name">None (select from sidebar)</strong>
+              <span class="k" data-i18n="form.selected_binary">Selected Binary</span>
+              <strong class="mono" id="qdb-target-name" data-i18n="form.none_selected">None (select from sidebar)</strong>
             </div>
             <form id="qdb-form" class="form">
               <div class="field">
-                <label for="qdb-mode">Qiling Profile</label>
+                <label for="qdb-mode" data-i18n="form.qiling_profile">Qiling Profile</label>
                 <select id="qdb-mode" required></select>
               </div>
               <div class="row-2">
                 <div class="field">
-                  <label for="qdb-arch">Architecture</label>
+                  <label for="qdb-arch" data-i18n="form.arch">Architecture</label>
                   <select id="qdb-arch">
-                    <option value="auto">Auto</option>
+                    <option value="auto" data-i18n="opt.auto">Auto</option>
                     <option value="x86_64">x86_64</option>
                     <option value="x86">x86</option>
                     <option value="arm64">ARM64</option>
@@ -1256,22 +1297,22 @@
                   </select>
                 </div>
                 <div class="field">
-                  <label for="qdb-argv">Arguments</label>
+                  <label for="qdb-argv" data-i18n="form.arguments">Arguments</label>
                   <input type="text" id="qdb-argv" />
                 </div>
               </div>
               <div class="form-footer">
-                <button type="submit" class="btn btn-primary" id="qdb-start-btn">Start QDB</button>
-                <button type="button" class="btn btn-danger hidden" id="qdb-stop-btn">Stop</button>
+                <button type="submit" class="btn btn-primary" id="qdb-start-btn" data-i18n="btn.start_qdb">Start QDB</button>
+                <button type="button" class="btn btn-danger hidden" id="qdb-stop-btn" data-i18n="btn.stop">Stop</button>
               </div>
             </form>
 
             <div class="pane-head" style="border-top: 1px solid var(--border)">
-              <span>Recorded Sessions</span>
-              <button class="btn-xs" id="qdb-refresh-btn">Refresh</button>
+              <span data-i18n="form.recorded_sessions">Recorded Sessions</span>
+              <button class="btn-xs" id="qdb-refresh-btn" data-i18n="rail.refresh">Refresh</button>
             </div>
             <div class="qdb-session-list" id="qdb-session-list">
-              <div class="empty-line">No recorded QDB sessions.</div>
+              <div class="empty-line" data-i18n="msg.no_qdb_sessions">No recorded QDB sessions.</div>
             </div>
           </div>
 
@@ -1282,16 +1323,16 @@
                 <span class="mono muted" id="qdb-active-meta"></span>
               </div>
               <div class="console-head-right">
-                <button type="button" class="btn-xs btn-danger hidden" id="qdb-stop-head-btn">Stop</button>
+                <button type="button" class="btn-xs btn-danger hidden" id="qdb-stop-head-btn" data-i18n="btn.stop">Stop</button>
                 <a class="btn-xs hidden" id="qdb-dl-cast" href="#" download>.cast</a>
                 <a class="btn-xs hidden" id="qdb-dl-log" href="#" download>.log</a>
-                <span class="status-tag" id="qdb-active-status">idle</span>
+                <span class="status-tag" id="qdb-active-status" data-i18n="status.idle">idle</span>
               </div>
             </div>
 
             <div class="subbar">
               <div class="subtabs">
-                <button class="qtab active" data-qtab="terminal">Terminal</button>
+                <button class="qtab active" data-qtab="terminal" data-i18n="tab.terminal">Terminal</button>
                 <button class="qtab" data-qtab="cast">Asciinema (.cast)</button>
                 <button class="qtab" data-qtab="log">Log (.log)</button>
               </div>
@@ -1313,17 +1354,17 @@
               <pre class="console-output" id="qdb-terminal-output"></pre>
               <form id="qdb-cmd-form" class="qdb-input-bar">
                 <span class="qdb-prompt mono">qdb&gt;</span>
-                <input type="text" id="qdb-cmd-input" class="mono" placeholder="Enter QDB command..." autocomplete="off" />
-                <button type="submit" class="btn btn-primary">Send</button>
+                <input type="text" id="qdb-cmd-input" class="mono" data-i18n-placeholder="ph.qdb_cmd" placeholder="Enter QDB command (r, s, n, c, d, b 0x..., help)..." autocomplete="off" />
+                <button type="submit" class="btn btn-primary" data-i18n="btn.send">Send</button>
               </form>
             </div>
 
             <!-- Asciinema Player -->
             <div class="qview" id="qtab-cast">
               <div class="cast-controls">
-                <button class="btn-xs" id="cast-play-btn">Play</button>
-                <button class="btn-xs" id="cast-pause-btn">Pause</button>
-                <button class="btn-xs" id="cast-reset-btn">Restart</button>
+                <button class="btn-xs" id="cast-play-btn" data-i18n="btn.play">Play</button>
+                <button class="btn-xs" id="cast-pause-btn" data-i18n="btn.pause">Pause</button>
+                <button class="btn-xs" id="cast-reset-btn" data-i18n="btn.restart">Restart</button>
                 <select id="cast-speed" style="width: 72px; padding: 2px 6px;">
                   <option value="1">1x</option>
                   <option value="2">2x</option>
@@ -1351,9 +1392,9 @@
           <div class="win-title-left">
             <button class="win-btn win-pane-toggle" data-toggle-pane="win-shellcode" data-pane-label="Input" title="Hide/Show Shellcode Input">
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
-              <span>Hide Input</span>
+              <span data-i18n="pane.hide_input">Hide Input</span>
             </button>
-            <span class="win-title">Shellcode</span>
+            <span class="win-title" data-i18n="win.shellcode">Shellcode</span>
           </div>
           <div class="win-controls">
             <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
@@ -1367,15 +1408,19 @@
           </div>
         </div>
         <div class="win-body">
+        <div class="beginner-tip hidden" data-tip-win="shellcode">
+          <span class="beginner-tip-text" data-i18n="tip.shellcode"></span>
+          <button type="button" class="beginner-tip-close" data-dismiss-tip="shellcode" title="Dismiss">x</button>
+        </div>
         <div class="sandbox-split">
           <div class="config-pane">
-            <div class="pane-head">Shellcode Input</div>
+            <div class="pane-head" data-i18n="form.sc_input">Shellcode Input</div>
             <div class="form">
               <div class="field">
-                <label for="sc-engine">Emulation Mode</label>
+                <label for="sc-engine" data-i18n="form.emu_mode">Emulation Mode</label>
                 <select id="sc-engine">
-                  <option value="reverseeasy">ReverseEasy (Behavioral + IOCs)</option>
-                  <option value="qiling">Qiling (Standard)</option>
+                  <option value="reverseeasy" data-i18n="opt.re_mode">ReverseEasy (Behavioral + IOCs)</option>
+                  <option value="qiling" data-i18n="opt.ql_mode">Qiling (Standard)</option>
                 </select>
               </div>
               <div class="row-2">
@@ -1387,7 +1432,7 @@
                   </select>
                 </div>
                 <div class="field">
-                  <label for="sc-arch">Architecture</label>
+                  <label for="sc-arch" data-i18n="form.arch">Architecture</label>
                   <select id="sc-arch">
                     <option value="x86">x86</option>
                     <option value="x86_64">x86_64</option>
@@ -1402,30 +1447,30 @@
                 </div>
               </div>
               <div class="field">
-                <label for="sc-hex">Hex Bytes</label>
-                <textarea id="sc-hex" rows="8" class="mono" placeholder="Paste hex bytes..."></textarea>
+                <label for="sc-hex" data-i18n="form.hex_bytes">Hex Bytes</label>
+                <textarea id="sc-hex" rows="8" class="mono" data-i18n-placeholder="ph.sc_hex" placeholder="Paste hex bytes..."></textarea>
               </div>
               <div class="form-footer">
-                <button class="btn" id="sc-disasm-btn">Disassemble</button>
-                <button class="btn btn-primary" id="sc-run-btn">Emulate</button>
+                <button class="btn" id="sc-disasm-btn" data-i18n="btn.disassemble">Disassemble</button>
+                <button class="btn btn-primary" id="sc-run-btn" data-i18n="btn.run_shellcode">Run Shellcode</button>
               </div>
             </div>
           </div>
 
           <div class="console-pane">
-            <div class="pane-head">Disassembly</div>
+            <div class="pane-head" data-i18n="form.disassembly">Disassembly</div>
             <div class="table-scroll">
               <table class="grid-table mono">
                 <thead>
                   <tr>
-                    <th style="width: 110px">Address</th>
-                    <th style="width: 210px">Bytes</th>
-                    <th style="width: 90px">Mnemonic</th>
-                    <th>Operands</th>
+                    <th style="width: 110px" data-i18n="tbl.address">Address</th>
+                    <th style="width: 210px" data-i18n="tbl.bytes">Bytes</th>
+                    <th style="width: 90px" data-i18n="tbl.mnemonic">Mnemonic</th>
+                    <th data-i18n="tbl.operands">Operands</th>
                   </tr>
                 </thead>
                 <tbody id="sc-disasm-body">
-                  <tr><td colspan="4" class="muted">Enter hex bytes and click Disassemble.</td></tr>
+                  <tr><td colspan="4" class="muted" data-i18n="msg.sc_empty">Enter hex bytes and click Disassemble.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -1438,7 +1483,7 @@
       <!-- AI ASSISTANT (MCP-CONNECTED) WINDOW -->
       <section class="win open" id="win-ai" data-win="ai">
         <div class="win-titlebar">
-          <span class="win-title">AI Assistant (MCP)</span>
+          <span class="win-title" data-i18n="win.ai">AI Assistant (MCP)</span>
           <div class="win-controls">
             <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
             <button class="win-btn" data-snap="tr" title="Top-Right">TR</button>
@@ -1451,6 +1496,10 @@
           </div>
         </div>
         <div class="win-body ai-body">
+          <div class="beginner-tip hidden" data-tip-win="ai">
+            <span class="beginner-tip-text" data-i18n="tip.ai"></span>
+            <button type="button" class="beginner-tip-close" data-dismiss-tip="ai" title="Dismiss">x</button>
+          </div>
           <div class="ai-topbar">
             <div class="ai-mcp-meta">
               <span class="dot dot-ok"></span>
@@ -1458,20 +1507,20 @@
               <span class="mono muted" id="ai-mcp-count">0 tools</span>
             </div>
             <div class="ai-topbar-actions">
-              <button class="btn-xs" id="ai-tools-toggle">MCP Tools</button>
-              <button class="btn-xs" id="ai-settings-toggle">Settings</button>
-              <button class="btn-xs" id="ai-clear-btn">Clear</button>
+              <button class="btn-xs" id="ai-tools-toggle" data-i18n="btn.mcp_tools">MCP Tools</button>
+              <button class="btn-xs" id="ai-settings-toggle" data-i18n="btn.settings">Settings</button>
+              <button class="btn-xs" id="ai-clear-btn" data-i18n="btn.clear">Clear</button>
             </div>
           </div>
 
           <div class="ai-settings" id="ai-settings-panel">
             <div class="row-2">
               <div class="field">
-                <label for="ai-provider">Provider (.env)</label>
+                <label for="ai-provider" data-i18n="form.provider">Provider (.env)</label>
                 <select id="ai-provider"></select>
               </div>
               <div class="field">
-                <label for="ai-model">Model (auto-fetched)</label>
+                <label for="ai-model" data-i18n="form.model">Model (auto-fetched)</label>
                 <div style="display: flex; gap: 4px;">
                   <select id="ai-model"></select>
                   <button type="button" class="btn-xs" id="ai-refresh-models" title="Fetch models from API">↻</button>
@@ -1484,19 +1533,19 @@
           <div class="ai-tools-drawer hidden" id="ai-tools-panel"></div>
 
           <div class="ai-quickbar">
-            <button class="btn-xs ai-prompt-btn" data-prompt="Inspect the currently selected binary and summarize its format, architecture, imports, and suspicious strings.">Inspect binary</button>
-            <button class="btn-xs ai-prompt-btn" data-prompt="Analyze the Control Flow Graph of the selected binary and describe its key functions.">Analyze CFG</button>
-            <button class="btn-xs ai-prompt-btn" data-prompt="Start a QDB session for the selected binary, inspect registers (r) and disassembly (d), and report what you see.">QDB + Regs</button>
-            <button class="btn-xs ai-prompt-btn" data-prompt="Run the selected binary in the sandbox and summarize its API calls and behavioral report.">Run Sandbox</button>
+            <button class="btn-xs ai-prompt-btn" data-prompt="Inspect the currently selected binary and summarize its format, architecture, imports, and suspicious strings." data-i18n="btn.inspect_bin">Inspect binary</button>
+            <button class="btn-xs ai-prompt-btn" data-prompt="Analyze the Control Flow Graph of the selected binary and describe its key functions." data-i18n="btn.analyze_cfg">Analyze CFG</button>
+            <button class="btn-xs ai-prompt-btn" data-prompt="Start a QDB session for the selected binary, inspect registers (r) and disassembly (d), and report what you see." data-i18n="btn.qdb_regs">QDB + Regs</button>
+            <button class="btn-xs ai-prompt-btn" data-prompt="Run the selected binary in the sandbox and summarize its API calls and behavioral report." data-i18n="btn.run_sandbox">Run Sandbox</button>
           </div>
 
           <div class="ai-messages" id="ai-messages">
-            <div class="empty-line">Connected to SandAnalyze MCP server. Ask the assistant to inspect binaries, analyze CFGs, run sandbox jobs, or drive QDB directly.</div>
+            <div class="empty-line" data-i18n="msg.ai_welcome">Connected to SandAnalyze MCP server. Ask the assistant to inspect binaries, analyze CFGs, run sandbox jobs, or drive QDB directly.</div>
           </div>
 
           <form id="ai-chat-form" class="qdb-input-bar">
-            <input type="text" id="ai-chat-input" placeholder="Ask AI (uses MCP tools automatically)..." autocomplete="off" />
-            <button type="submit" class="btn btn-primary" id="ai-send-btn">Send</button>
+            <input type="text" id="ai-chat-input" data-i18n-placeholder="ph.ask_ai" placeholder="Ask AI (uses MCP tools automatically)..." autocomplete="off" />
+            <button type="submit" class="btn btn-primary" id="ai-send-btn" data-i18n="btn.send">Send</button>
           </form>
         </div>
         <div class="win-resize"></div>
@@ -1505,7 +1554,7 @@
       <!-- ENVIRONMENT WINDOW -->
       <section class="win" id="win-environment" data-win="environment">
         <div class="win-titlebar">
-          <span class="win-title">Environment</span>
+          <span class="win-title" data-i18n="win.env">Environment</span>
           <div class="win-controls">
             <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
             <button class="win-btn" data-snap="tr" title="Top-Right">TR</button>
@@ -1518,19 +1567,23 @@
           </div>
         </div>
         <div class="win-body">
+        <div class="beginner-tip hidden" data-tip-win="environment">
+          <span class="beginner-tip-text" data-i18n="tip.env"></span>
+          <button type="button" class="beginner-tip-close" data-dismiss-tip="environment" title="Dismiss">x</button>
+        </div>
         <div class="env-wrap">
           <div class="kv-strip" id="env-detail-cards"></div>
           <div class="pane">
-            <div class="pane-head">Rootfs Directories (examples/rootfs)</div>
+            <div class="pane-head" data-i18n="head.rootfs">Rootfs Directories (examples/rootfs)</div>
             <div class="rootfs-list" id="rootfs-grid"></div>
           </div>
           <div class="pane">
-            <div class="pane-head">Runtime Requirements</div>
+            <div class="pane-head" data-i18n="head.requirements">Runtime Requirements</div>
             <div class="notes">
-              <p><strong>Windows DLLs:</strong> Run <code>dllscollector.bat</code> as Administrator on Windows to populate <code>examples/rootfs/x8664_windows</code> and <code>x86_windows</code>.</p>
-              <p><strong>macOS Dylibs:</strong> Run <code>./dylibcollector_macos.sh</code> on macOS to populate <code>examples/rootfs/x8664_macos</code>.</p>
-              <p><strong>Packages:</strong> Install <code>pip3 install -r requirements.txt</code> for dynamic Qiling/Speakeasy emulation and full PE import parsing.</p>
-              <p><strong>External MCP:</strong> Connect Claude Desktop, Cursor, or any MCP client via <code>POST /mcp</code> or stdio <code>python3 -m sandanalyze.mcp_server</code>.</p>
+              <p data-i18n="env.req_win">Windows DLLs: Run dllscollector.bat as Administrator on Windows to populate examples/rootfs/x8664_windows and x86_windows.</p>
+              <p data-i18n="env.req_mac">macOS Dylibs: Run ./dylibcollector_macos.sh on macOS to populate examples/rootfs/x8664_macos.</p>
+              <p data-i18n="env.req_pkg">Packages: Install pip3 install -r requirements.txt for dynamic Qiling/Speakeasy emulation and full PE import parsing.</p>
+              <p data-i18n="env.req_mcp">External MCP: Connect Claude Desktop, Cursor, or any MCP client via POST /mcp or stdio python3 -m sandanalyze.mcp_server.</p>
             </div>
           </div>
         </div>
@@ -1544,7 +1597,7 @@
   <div id="ui-modal-backdrop" class="ui-modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="ui-modal" id="ui-modal">
       <div class="ui-modal-head">
-        <span class="ui-modal-title" id="ui-modal-title">Confirm</span>
+        <span class="ui-modal-title" id="ui-modal-title" data-i18n="btn.confirm">Confirm</span>
         <button type="button" class="win-btn win-close" id="ui-modal-x" title="Close">x</button>
       </div>
       <div class="ui-modal-body">
@@ -1552,12 +1605,13 @@
         <input type="text" id="ui-modal-input" class="mono hidden" autocomplete="off" />
       </div>
       <div class="ui-modal-foot">
-        <button type="button" class="btn btn-sm" id="ui-modal-cancel">Cancel</button>
-        <button type="button" class="btn btn-sm btn-primary" id="ui-modal-ok">Confirm</button>
+        <button type="button" class="btn btn-sm" id="ui-modal-cancel" data-i18n="btn.cancel">Cancel</button>
+        <button type="button" class="btn btn-sm btn-primary" id="ui-modal-ok" data-i18n="btn.confirm">Confirm</button>
       </div>
     </div>
   </div>
 
+  <div id="code-hover-card" class="code-hover-card hidden" role="tooltip"></div>
   <div id="toast" class="toast hidden"></div>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>

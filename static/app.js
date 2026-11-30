@@ -27,7 +27,113 @@ const state = {
   annotations: null,
   topZ: 20,
   aiMessages: [],
+  lang: "en",
+  level: "expert",
+  dismissedTips: new Set(),
+  i18n: {},
 };
+
+const LANG_COOKIE = "sandanalyze_lang";
+const LEVEL_COOKIE = "sandanalyze_level";
+const LANG_KEY = "sandanalyze_lang_v1";
+const SUPPORTED_LANGS = ["en", "tr", "ar", "ru", "es", "pt"];
+const SUPPORTED_LEVELS = ["expert", "beginner"];
+const localeCache = {};
+
+function setSecureCookie(name, value, maxAgeSeconds = 31536000) {
+  const safeName = encodeURIComponent(String(name));
+  const safeVal = encodeURIComponent(String(value));
+  const secureFlag = window.location.protocol === "https:" ? "; Secure" : "";
+  document.cookie = `${safeName}=${safeVal}; Path=/; Max-Age=${maxAgeSeconds}; SameSite=Lax${secureFlag}`;
+}
+
+function getCookie(name) {
+  const prefix = `${encodeURIComponent(String(name))}=`;
+  const parts = (document.cookie || "").split(";");
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      try {
+        return decodeURIComponent(trimmed.slice(prefix.length));
+      } catch (_) {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function t(key, fallback = "") {
+  return state.i18n[key] ?? fallback ?? key;
+}
+
+function applyLevelVisibility() {
+  const sel = $("#level-select");
+  if (sel && sel.value !== state.level) sel.value = state.level;
+  const isBeginner = state.level === "beginner";
+  $$(".beginner-tip").forEach((el) => {
+    const winId = el.dataset.tipWin;
+    const show = isBeginner && !state.dismissedTips.has(winId);
+    el.classList.toggle("hidden", !show);
+  });
+}
+
+function setUserLevel(level, persist = true, resetDismissed = false) {
+  const normalized = SUPPORTED_LEVELS.includes(level) ? level : "expert";
+  state.level = normalized;
+  if (resetDismissed) state.dismissedTips.clear();
+  if (persist) {
+    setSecureCookie(LEVEL_COOKIE, normalized);
+  }
+  applyLevelVisibility();
+}
+
+function applyTranslations() {
+  document.documentElement.lang = state.lang;
+  document.documentElement.dir = state.lang === "ar" ? "rtl" : "ltr";
+  const sel = $("#lang-select");
+  if (sel && sel.value !== state.lang) sel.value = state.lang;
+
+  $$("[data-i18n]").forEach((el) => {
+    const key = el.dataset.i18n;
+    if (key && state.i18n[key] != null) {
+      el.textContent = state.i18n[key];
+    }
+  });
+  $$("[data-i18n-placeholder]").forEach((el) => {
+    const key = el.dataset.i18nPlaceholder;
+    if (key && state.i18n[key] != null) {
+      el.setAttribute("placeholder", state.i18n[key]);
+    }
+  });
+  $$(".beginner-tip-close").forEach((btn) => {
+    btn.title = t("tip.dismiss", "Dismiss");
+  });
+}
+
+async function loadLanguage(lang, persist = true) {
+  const code = SUPPORTED_LANGS.includes(lang) ? lang : "en";
+  if (!localeCache[code]) {
+    try {
+      const res = await fetch(`/static/locales/${code}.json`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      localeCache[code] = await res.json();
+    } catch (_) {
+      if (code !== "en") return loadLanguage("en", false);
+      localeCache[code] = {};
+    }
+  }
+  state.lang = code;
+  state.i18n = localeCache[code];
+  if (persist) {
+    setSecureCookie(LANG_COOKIE, code);
+    try { localStorage.setItem(LANG_KEY, code); } catch (_) {}
+  }
+  applyTranslations();
+  if (persist && state.env && typeof loadEnvironment === "function") loadEnvironment();
+  if (persist && state.inspection && typeof renderInspection === "function") renderInspection(state.inspection);
+  if (typeof updateSelectedTargetUI === "function") updateSelectedTargetUI();
+}
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -108,16 +214,16 @@ function openUiModal({ title = "Confirm", message = "", mode = "confirm", defaul
   });
 }
 
-function uiConfirm(message, { title = "Confirm Action", confirmText = "Delete", danger = true } = {}) {
+function uiConfirm(message, { title = t("modal.confirm_action", "Confirm Action"), confirmText = t("btn.delete", "Delete"), danger = true } = {}) {
   return openUiModal({ title, message, mode: "confirm", confirmText, danger });
 }
 
-function uiPrompt(message, defaultValue = "", { title = "Input", confirmText = "Save", placeholder = "" } = {}) {
+function uiPrompt(message, defaultValue = "", { title = t("modal.input", "Input"), confirmText = t("modal.save", "Save"), placeholder = "" } = {}) {
   return openUiModal({ title, message, mode: "prompt", defaultValue, confirmText, placeholder, danger: false });
 }
 
-function uiAlert(message, { title = "Notice", danger = false } = {}) {
-  return openUiModal({ title, message, mode: "alert", confirmText: "OK", danger });
+function uiAlert(message, { title = t("modal.notice", "Notice"), danger = false } = {}) {
+  return openUiModal({ title, message, mode: "alert", confirmText: t("modal.ok", "OK"), danger });
 }
 
 /* Per-Window / Pane Matte Loading Overlay */
@@ -378,7 +484,10 @@ function initWindowManager() {
     const collapsed = wb.classList.toggle("rail-collapsed");
     e.currentTarget.classList.toggle("active", collapsed);
     const span = e.currentTarget.querySelector("span");
-    if (span) span.textContent = collapsed ? "Show Sidebar" : "Sidebar";
+    if (span) {
+      span.dataset.i18n = collapsed ? "nav.show_sidebar" : "nav.sidebar";
+      span.textContent = t(span.dataset.i18n, collapsed ? "Show Sidebar" : "Sidebar");
+    }
     if (state.cfgData) requestAnimationFrame(fitCfgToViewport);
   });
 
@@ -451,9 +560,13 @@ function initWindowManager() {
       e.stopPropagation();
       const btn = e.currentTarget;
       const collapsed = winEl.classList.toggle("pane-collapsed");
-      const lbl = btn.dataset.paneLabel || "Menu";
+      const lbl = (btn.dataset.paneLabel || "menu").toLowerCase();
       const span = btn.querySelector("span");
-      if (span) span.textContent = collapsed ? `Show ${lbl}` : `Hide ${lbl}`;
+      const key = `${collapsed ? "pane.show_" : "pane.hide_"}${lbl}`;
+      if (span) {
+        span.dataset.i18n = key;
+        span.textContent = t(key, `${collapsed ? "Show" : "Hide"} ${btn.dataset.paneLabel || "Menu"}`);
+      }
       if (winId === "graph" && state.cfgData) requestAnimationFrame(fitCfgToViewport);
     });
 
@@ -629,15 +742,15 @@ async function loadEnvironment() {
 
     $("#env-detail-cards").innerHTML = `
       <div class="kv"><span class="k">Python</span><span class="v mono">${escapeHtml(env.python_version)}</span></div>
-      <div class="kv"><span class="k">Host</span><span class="v mono">${escapeHtml(env.os)} / ${escapeHtml(env.arch)}</span></div>
+      <div class="kv"><span class="k">${escapeHtml(t("dyn.k_host", "Host"))}</span><span class="v mono">${escapeHtml(env.os)} / ${escapeHtml(env.arch)}</span></div>
       <div class="kv"><span class="k">Qiling / ReverseEasy</span><span class="v">${deps.qiling ? "Ready" : "Not installed"}</span></div>
       <div class="kv"><span class="k">Capstone</span><span class="v">${deps.capstone ? "Installed" : "Not installed"}</span></div>
-      <div class="kv"><span class="k">Windows DLLs</span><span class="v">${env.windows_rootfs_ready ? "Present" : "Missing"}</span></div>
+      <div class="kv"><span class="k">${escapeHtml(t("dyn.k_win_dlls", "Windows DLLs"))}</span><span class="v">${env.windows_rootfs_ready ? "Present" : "Missing"}</span></div>
     `;
 
     $("#rootfs-grid").innerHTML = (env.rootfs || [])
       .map((r) => `<div class="rootfs-item">${escapeHtml(r.name)}</div>`)
-      .join("") || `<div class="empty-line">No rootfs directories found.</div>`;
+      .join("") || `<div class="empty-line">${escapeHtml(t("dyn.no_rootfs", "No rootfs directories found."))}</div>`;
   } catch (err) {
     showToast(`Environment error: ${err.message}`);
   }
@@ -668,9 +781,10 @@ function updateSelectedTargetUI() {
   if (!name) {
     pill.classList.add("hidden");
     pill.textContent = "";
-    $("#sb-target-name").textContent = "None (select from sidebar)";
-    $("#qdb-target-name").textContent = "None (select from sidebar)";
-    $("#yara-target-name").textContent = "None (select from sidebar)";
+    const noneTxt = t("form.none_selected", "None (select from sidebar)");
+    $("#sb-target-name").textContent = noneTxt;
+    $("#qdb-target-name").textContent = noneTxt;
+    $("#yara-target-name").textContent = noneTxt;
     $("#sb-target-banner").classList.add("empty");
     $("#qdb-target-banner").classList.add("empty");
     $("#yara-target-banner").classList.add("empty");
@@ -734,7 +848,7 @@ async function loadSamples() {
 
   const list = $("#sample-list");
   if (!state.samples.length) {
-    list.innerHTML = `<div class="empty-line">No binaries uploaded. Drop a file here or click Upload.</div>`;
+    list.innerHTML = `<div class="empty-line">${escapeHtml(t("rail.no_binaries", "No binaries uploaded. Drop a file here or click Upload."))}</div>`;
   } else {
     list.innerHTML = state.samples
       .map(
@@ -760,7 +874,7 @@ async function selectSample(filename) {
   $$(".file-row").forEach((el) => el.classList.toggle("active", el.dataset.name === filename));
   updateSelectedTargetUI();
 
-  setLoading("#win-inspector .win-body", true, `Inspecting ${filename}...`);
+  setLoading("#win-inspector .win-body", true, `${t("loading.inspecting", "Inspecting binary...")} (${filename})`);
   try {
     const report = await api(`/api/inspect/${encodeURIComponent(filename)}`);
     state.inspection = report;
@@ -828,7 +942,7 @@ function renderInspection(r) {
           </tr>`
         )
         .join("")
-    : `<tr><td colspan="4" class="muted">No disassembly available.</td></tr>`;
+    : `<tr><td colspan="4" class="muted">${escapeHtml(t("dyn.no_disasm", "No disassembly available."))}</td></tr>`;
 
   // 2. Hex (initial slice)
   $("#hex-offset-input").value = "0x0";
@@ -856,7 +970,7 @@ function renderInspection(r) {
 
   // 9. Reset Search table
   $("#insp-search-count").textContent = "";
-  $("#insp-search-body").innerHTML = `<tr><td colspan="4" class="muted">Enter a pattern and click Search.</td></tr>`;
+  $("#insp-search-body").innerHTML = `<tr><td colspan="4" class="muted">${escapeHtml(t("msg.search_empty", "Enter a pattern and click Search."))}</td></tr>`;
 
   // 10. PE Headers (DOS Header, DOS Stub, File Header, Optional Header, Data Directories)
   const dosHdr = r.dos_header || [];
@@ -866,18 +980,18 @@ function renderInspection(r) {
           (f) => `<tr><td>${escapeHtml(f.offset)}</td><td><strong>${escapeHtml(f.name)}</strong></td><td class="muted">${escapeHtml(f.type)}</td><td>${escapeHtml(f.value)}</td><td class="muted">${escapeHtml(f.desc)}</td></tr>`
         )
         .join("")
-    : `<tr><td colspan="5" class="muted">No IMAGE_DOS_HEADER available.</td></tr>`;
+    : `<tr><td colspan="5" class="muted">${escapeHtml(t("dyn.no_dos_hdr", "No IMAGE_DOS_HEADER available."))}</td></tr>`;
 
   const stub = r.dos_stub;
   if (stub && stub.size > 0) {
     const stubHex = (stub.hexdump || []).map((row) => `${row.offset}  ${row.hex}  |${row.ascii}|`).join("\n");
     const stubAsm = (stub.disassembly || []).map((i) => `${i.address}  ${i.bytes.padEnd(20)}  ${i.mnemonic} ${i.op_str}`).join("\n");
     $("#insp-dos-stub-body").innerHTML = `
-      <div class="activity-block"><div class="pane-head">DOS Stub Hex (${stub.offset}, ${stub.size} bytes)</div><pre>${escapeHtml(stubHex)}</pre></div>
-      <div class="activity-block"><div class="pane-head">16-bit Real Mode Disassembly</div><pre>${escapeHtml(stubAsm || "No 16-bit instructions decoded.")}</pre></div>
+      <div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.dos_stub_hex", "DOS Stub Hex"))} (${stub.offset}, ${stub.size} B)</div><pre>${escapeHtml(stubHex)}</pre></div>
+      <div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.realmode_disasm", "16-bit Real Mode Disassembly"))}</div><pre>${escapeHtml(stubAsm || "No 16-bit instructions decoded.")}</pre></div>
     `;
   } else {
-    $("#insp-dos-stub-body").innerHTML = `<div class="empty-line">No DOS stub present.</div>`;
+    $("#insp-dos-stub-body").innerHTML = `<div class="empty-line">${escapeHtml(t("dyn.no_dos_stub", "No DOS stub present."))}</div>`;
   }
 
   const fileHdr = r.file_header || [];
@@ -885,14 +999,14 @@ function renderInspection(r) {
     ? fileHdr
         .map((f) => `<tr><td><strong>${escapeHtml(f.name)}</strong></td><td class="muted">${escapeHtml(f.type)}</td><td>${escapeHtml(f.value)}</td><td class="muted">${escapeHtml(f.desc)}</td></tr>`)
         .join("")
-    : `<tr><td colspan="4" class="muted">No IMAGE_FILE_HEADER available.</td></tr>`;
+    : `<tr><td colspan="4" class="muted">${escapeHtml(t("dyn.no_file_hdr", "No IMAGE_FILE_HEADER available."))}</td></tr>`;
 
   const optHdr = r.optional_header || [];
   $("#insp-opt-header-body").innerHTML = optHdr.length
     ? optHdr
         .map((f) => `<tr><td><strong>${escapeHtml(f.name)}</strong></td><td class="muted">${escapeHtml(f.type)}</td><td>${escapeHtml(f.value)}</td><td class="muted">${escapeHtml(f.desc)}</td></tr>`)
         .join("")
-    : `<tr><td colspan="4" class="muted">No IMAGE_OPTIONAL_HEADER available.</td></tr>`;
+    : `<tr><td colspan="4" class="muted">${escapeHtml(t("dyn.no_opt_hdr", "No IMAGE_OPTIONAL_HEADER available."))}</td></tr>`;
 
   const dirs = r.data_directories || [];
   $("#insp-data-dirs-body").innerHTML = dirs.length
@@ -908,7 +1022,7 @@ function renderInspection(r) {
           </tr>`
         )
         .join("")
-    : `<tr><td colspan="5" class="muted">No IMAGE_DIRECTORY_ENTRIES available.</td></tr>`;
+    : `<tr><td colspan="5" class="muted">${escapeHtml(t("dyn.no_data_dirs", "No IMAGE_DIRECTORY_ENTRIES available."))}</td></tr>`;
 
   // 11. Sections & Sections Info
   const sections = r.sections || [];
@@ -928,7 +1042,7 @@ function renderInspection(r) {
           </tr>`
         )
         .join("")
-    : `<tr><td colspan="8" class="muted">No sections parsed.</td></tr>`;
+    : `<tr><td colspan="8" class="muted">${escapeHtml(t("dyn.no_sections", "No sections parsed."))}</td></tr>`;
 
   if (sections.length) {
     const rwx = sections.filter((s) => (s.perms || "").includes("w") && (s.perms || "").includes("x")).map((s) => s.name);
@@ -940,9 +1054,9 @@ function renderInspection(r) {
       `Total Virtual Size  : ${formatBytes(sections.reduce((a, b) => a + (b.virtual_size || 0), 0))}`,
       `Total Raw Size      : ${formatBytes(sections.reduce((a, b) => a + (b.raw_size || 0), 0))}`,
     ];
-    $("#insp-sections-info-body").innerHTML = `<div class="activity-block"><div class="pane-head">Sections Summary</div><pre>${escapeHtml(lines.join("\n"))}</pre></div>`;
+    $("#insp-sections-info-body").innerHTML = `<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.sections_summary", "Sections Summary"))}</div><pre>${escapeHtml(lines.join("\n"))}</pre></div>`;
   } else {
-    $("#insp-sections-info-body").innerHTML = `<div class="empty-line">No section information available.</div>`;
+    $("#insp-sections-info-body").innerHTML = `<div class="empty-line">${escapeHtml(t("dyn.no_section_info", "No section information available."))}</div>`;
   }
 
   // 12. Imports & Imports Info
@@ -970,13 +1084,13 @@ function renderInspection(r) {
     `Imphash             : ${r.imphash || "—"}`,
     `Notable / High-Risk : ${foundSusp.length ? foundSusp.join(", ") : "None flagged"}`,
   ];
-  $("#insp-imports-info-body").innerHTML = `<div class="activity-block"><div class="pane-head">Imports Analysis</div><pre>${escapeHtml(impInfoLines.join("\n"))}</pre></div>`;
+  $("#insp-imports-info-body").innerHTML = `<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.imports_analysis", "Imports Analysis"))}</div><pre>${escapeHtml(impInfoLines.join("\n"))}</pre></div>`;
 
   // 13. Exports
   const exports = r.exports || [];
   $("#insp-exports-body").innerHTML = exports.length
     ? exports.map((e) => `<tr><td>${e.ordinal}</td><td>${escapeHtml(e.address)}</td><td>${escapeHtml(e.name)}</td></tr>`).join("")
-    : `<tr><td colspan="3" class="muted">No exports present.</td></tr>`;
+    : `<tr><td colspan="3" class="muted">${escapeHtml(t("dyn.no_exports", "No exports present."))}</td></tr>`;
 
   // 14. Exceptions (.pdata)
   const excs = r.exceptions || [];
@@ -984,19 +1098,19 @@ function renderInspection(r) {
     ? excs
         .map((e) => `<tr><td>${e.index}</td><td>${escapeHtml(e.begin)}</td><td>${escapeHtml(e.end)}</td><td>${formatBytes(e.size)}</td><td>${escapeHtml(e.unwind_info)}</td></tr>`)
         .join("")
-    : `<tr><td colspan="5" class="muted">No IMAGE_DIRECTORY_ENTRY_EXCEPTION (.pdata) entries present.</td></tr>`;
+    : `<tr><td colspan="5" class="muted">${escapeHtml(t("dyn.no_exceptions", "No IMAGE_DIRECTORY_ENTRY_EXCEPTION (.pdata) entries present."))}</td></tr>`;
 
   // 15. TLS & TLS Callbacks
   if (r.tls) {
     const tlsLines = Object.entries(r.tls).map(([k, v]) => `${k.padEnd(24)} : ${v}`).join("\n");
     $("#insp-tls-body").innerHTML = `<div class="activity-block"><div class="pane-head">IMAGE_TLS_DIRECTORY</div><pre>${escapeHtml(tlsLines)}</pre></div>`;
   } else {
-    $("#insp-tls-body").innerHTML = `<div class="empty-line">No TLS directory present.</div>`;
+    $("#insp-tls-body").innerHTML = `<div class="empty-line">${escapeHtml(t("dyn.no_tls", "No TLS directory present."))}</div>`;
   }
   const tlsCbs = r.tls_callbacks || [];
   $("#insp-tls-cb-body").innerHTML = tlsCbs.length
     ? tlsCbs.map((cb) => `<tr><td>${escapeHtml(cb.index)}</td><td>${escapeHtml(cb.va)}</td><td>${escapeHtml(cb.rva)}</td><td>${escapeHtml(cb.section)}</td></tr>`).join("")
-    : `<tr><td colspan="4" class="muted">No TLS callbacks present.</td></tr>`;
+    : `<tr><td colspan="4" class="muted">${escapeHtml(t("dyn.no_tls_cb", "No TLS callbacks present."))}</td></tr>`;
 }
 
 function renderMemoryMap(r) {
@@ -1006,7 +1120,7 @@ function renderMemoryMap(r) {
 
   if (!mmap.length) {
     chartsEl.innerHTML = "";
-    tbody.innerHTML = `<tr><td colspan="8" class="muted">No virtual memory map available for this format.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" class="muted">${escapeHtml(t("dyn.no_memmap_fmt", "No virtual memory map available for this format."))}</td></tr>`;
     return;
   }
 
@@ -1120,18 +1234,18 @@ function renderMemoryMap(r) {
 
   chartsEl.innerHTML = `
     <div class="activity-block">
-      <div class="pane-head">Virtual Address Space Layout</div>
+      <div class="pane-head">${escapeHtml(t("dyn.va_layout", "Virtual Address Space Layout"))}</div>
       <div class="entropy-stats-row">
-        <div class="entropy-stat"><span class="k">Image Base</span><span class="v">${escapeHtml(r.image_base || "—")}</span></div>
-        <div class="entropy-stat"><span class="k">Regions</span><span class="v">${parsed.length}</span></div>
-        <div class="entropy-stat"><span class="k">Virtual Total</span><span class="v">${formatBytes(totalVirt)}</span></div>
-        <div class="entropy-stat"><span class="k">Raw Total</span><span class="v">${formatBytes(totalRaw)}</span></div>
-        <div class="entropy-stat"><span class="k">RWX Regions</span><span class="v" style="${rwxCount ? "color:#d98282" : ""}">${rwxCount}</span></div>
+        <div class="entropy-stat"><span class="k">${escapeHtml(t("dyn.k_image_base", "Image Base"))}</span><span class="v">${escapeHtml(r.image_base || "—")}</span></div>
+        <div class="entropy-stat"><span class="k">${escapeHtml(t("dyn.k_regions", "Regions"))}</span><span class="v">${parsed.length}</span></div>
+        <div class="entropy-stat"><span class="k">${escapeHtml(t("dyn.k_virtual_total", "Virtual Total"))}</span><span class="v">${formatBytes(totalVirt)}</span></div>
+        <div class="entropy-stat"><span class="k">${escapeHtml(t("dyn.k_raw_total", "Raw Total"))}</span><span class="v">${formatBytes(totalRaw)}</span></div>
+        <div class="entropy-stat"><span class="k">${escapeHtml(t("dyn.k_rwx_regions", "RWX Regions"))}</span><span class="v" style="${rwxCount ? "color:#d98282" : ""}">${rwxCount}</span></div>
       </div>
       <div class="entropy-chart-wrap">${mapSvg}</div>
     </div>
     <div class="activity-block">
-      <div class="pane-head">Virtual Size vs. Raw (Disk) Size</div>
+      <div class="pane-head">${escapeHtml(t("dyn.virt_vs_raw", "Virtual Size vs. Raw (Disk) Size"))}</div>
       <div>${cmpRows}</div>
       <div class="entropy-chart-wrap" style="padding-top:4px;padding-bottom:8px">
         <div class="entropy-legend" style="margin-top:0">
@@ -1199,18 +1313,18 @@ function renderSummary(r) {
     `Imphash      : ${r.imphash || "—"}`,
   ];
   const blocks = [
-    `<div class="activity-block"><div class="pane-head">File Summary &amp; Cryptographic Hashes</div><pre>${escapeHtml(hashLines.join("\n"))}</pre></div>`,
+    `<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.summary_hashes", "File Summary & Cryptographic Hashes"))}</div><pre>${escapeHtml(hashLines.join("\n"))}</pre></div>`,
   ];
 
   if (r.mitigations) {
     const mitLines = Object.entries(r.mitigations)
       .map(([k, v]) => `${k.padEnd(18)} : ${v ? "ENABLED" : "disabled"}`)
       .join("\n");
-    blocks.push(`<div class="activity-block"><div class="pane-head">Security Mitigations (DllCharacteristics)</div><pre>${escapeHtml(mitLines)}</pre></div>`);
+    blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.mitigations", "Security Mitigations (DllCharacteristics)"))}</div><pre>${escapeHtml(mitLines)}</pre></div>`);
   }
 
   if (r.version_info && Object.keys(r.version_info).length) {
-    blocks.push(`<div class="activity-block"><div class="pane-head">Version Info (VS_VERSIONINFO)</div><pre>${escapeHtml(JSON.stringify(r.version_info, null, 2))}</pre></div>`);
+    blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.version_info", "Version Info (VS_VERSIONINFO)"))}</div><pre>${escapeHtml(JSON.stringify(r.version_info, null, 2))}</pre></div>`);
   }
   $("#insp-summary-body").innerHTML = blocks.join("");
 }
@@ -1220,16 +1334,16 @@ function renderSignatures(r) {
   const sigs = r.signatures || [];
   if (sigs.length) {
     const rows = sigs.map((s) => `${s.category.padEnd(22)} | ${s.name.padEnd(24)} | ${s.detail}`).join("\n");
-    blocks.push(`<div class="activity-block"><div class="pane-head">Detected Compilers / Packers / Linkers (${sigs.length})</div><pre>${escapeHtml(rows)}</pre></div>`);
+    blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.detected_sigs", "Detected Compilers / Packers / Linkers"))} (${sigs.length})</div><pre>${escapeHtml(rows)}</pre></div>`);
   } else {
-    blocks.push(`<div class="activity-block"><div class="pane-head">Detected Compilers / Packers / Linkers</div><pre>No known packer or compiler signature matched.</pre></div>`);
+    blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.detected_sigs", "Detected Compilers / Packers / Linkers"))}</div><pre>No known packer or compiler signature matched.</pre></div>`);
   }
 
   if (r.rich_header && r.rich_header.length) {
     const richRows = r.rich_header
       .map((e) => `${e.prod_id}  build=${String(e.build).padEnd(6)}  count=${String(e.count).padEnd(4)}  ${e.tool}`)
       .join("\n");
-    blocks.push(`<div class="activity-block"><div class="pane-head">Rich Header Entries (${r.rich_header.length})</div><pre>${escapeHtml(richRows)}</pre></div>`);
+    blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.rich_header", "Rich Header Entries"))} (${r.rich_header.length})</div><pre>${escapeHtml(richRows)}</pre></div>`);
   }
 
   const sig = r.signature || { signed: false, certificates: [] };
@@ -1239,7 +1353,7 @@ function renderSignatures(r) {
   if (sig.certificates && sig.certificates.length) {
     sigBody += "\n\n" + JSON.stringify(sig.certificates, null, 2);
   }
-  blocks.push(`<div class="activity-block"><div class="pane-head">Digital Signature (Authenticode)</div><pre>${escapeHtml(sigBody)}</pre></div>`);
+  blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.digital_sig", "Digital Signature (Authenticode)"))}</div><pre>${escapeHtml(sigBody)}</pre></div>`);
 
   $("#insp-signatures-body").innerHTML = blocks.join("");
 }
@@ -1383,25 +1497,25 @@ function renderEntropy(r) {
             </div>`;
         })
         .join("")
-    : `<div class="empty-line">No sections for per-section entropy.</div>`;
+    : `<div class="empty-line">${escapeHtml(t("dyn.no_section_entropy", "No sections for per-section entropy."))}</div>`;
 
   $("#insp-entropy-body").innerHTML = `
     <div class="activity-block">
-      <div class="pane-head">Entropy Overview — ${escapeHtml(prof.status)}</div>
+      <div class="pane-head">${escapeHtml(t("dyn.entropy_overview", "Entropy Overview"))} — ${escapeHtml(prof.status)}</div>
       <div class="entropy-stats-row">
-        <div class="entropy-stat"><span class="k">Overall</span><span class="v">${Number(prof.overall || 0).toFixed(4)} / 8.0</span></div>
-        <div class="entropy-stat"><span class="k">Min Block</span><span class="v">${Number(prof.min || 0).toFixed(4)}</span></div>
-        <div class="entropy-stat"><span class="k">Max Block</span><span class="v">${Number(prof.max || 0).toFixed(4)}</span></div>
-        <div class="entropy-stat"><span class="k">File Size</span><span class="v">${formatBytes(r.size || 0)}</span></div>
+        <div class="entropy-stat"><span class="k">${escapeHtml(t("dyn.k_overall", "Overall"))}</span><span class="v">${Number(prof.overall || 0).toFixed(4)} / 8.0</span></div>
+        <div class="entropy-stat"><span class="k">${escapeHtml(t("dyn.k_min_block", "Min Block"))}</span><span class="v">${Number(prof.min || 0).toFixed(4)}</span></div>
+        <div class="entropy-stat"><span class="k">${escapeHtml(t("dyn.k_max_block", "Max Block"))}</span><span class="v">${Number(prof.max || 0).toFixed(4)}</span></div>
+        <div class="entropy-stat"><span class="k">${escapeHtml(t("dyn.k_file_size", "File Size"))}</span><span class="v">${formatBytes(r.size || 0)}</span></div>
       </div>
-      <div class="entropy-chart-wrap">${curveSvg || `<div class="empty-line">Not enough data for entropy graph.</div>`}</div>
+      <div class="entropy-chart-wrap">${curveSvg || `<div class="empty-line">${escapeHtml(t("dyn.not_enough_entropy", "Not enough data for entropy graph."))}</div>`}</div>
     </div>
     <div class="activity-block">
-      <div class="pane-head">Byte Frequency Distribution (0x00 – 0xFF, Log Scale)</div>
-      <div class="entropy-chart-wrap">${histSvg || `<div class="empty-line">No byte histogram available.</div>`}</div>
+      <div class="pane-head">${escapeHtml(t("dyn.byte_histogram", "Byte Frequency Distribution (0x00 – 0xFF, Log Scale)"))}</div>
+      <div class="entropy-chart-wrap">${histSvg || `<div class="empty-line">${escapeHtml(t("dyn.no_histogram", "No byte histogram available."))}</div>`}</div>
     </div>
     <div class="activity-block">
-      <div class="pane-head">Per-Section Entropy (0.0 – 8.0)</div>
+      <div class="pane-head">${escapeHtml(t("dyn.per_section_entropy", "Per-Section Entropy (0.0 – 8.0)"))}</div>
       <div>${secBars}</div>
     </div>`;
 
@@ -1469,7 +1583,7 @@ function renderExtractor(r) {
   const items = r.extractables || [];
   const tbody = $("#insp-extractor-body");
   if (!items.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="muted">No embedded PE resources or overlay data detected.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="muted">${escapeHtml(t("dyn.no_resources", "No embedded PE resources or overlay data detected."))}</td></tr>`;
     return;
   }
   tbody.innerHTML = items
@@ -1525,7 +1639,7 @@ function renderImports() {
     }
   });
   $("#imports-count").textContent = `${shown} APIs`;
-  $("#insp-imports-body").innerHTML = groups.length ? groups.join("") : `<div class="empty-line">No matching imports.</div>`;
+  $("#insp-imports-body").innerHTML = groups.length ? groups.join("") : `<div class="empty-line">${escapeHtml(t("dyn.no_matching_imports", "No matching imports."))}</div>`;
 }
 
 $("#imports-filter").addEventListener("input", renderImports);
@@ -1589,7 +1703,7 @@ $("#insp-search-form").addEventListener("submit", async (e) => {
             </tr>`
           )
           .join("")
-      : `<tr><td colspan="4" class="muted">No matches found.</td></tr>`;
+      : `<tr><td colspan="4" class="muted">${escapeHtml(t("dyn.no_matches", "No matches found."))}</td></tr>`;
     $$(".search-jump-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         switchInspectorView("hexdump");
@@ -1719,7 +1833,7 @@ $("#send-to-sandbox-btn").addEventListener("click", () => {
 
 $("#delete-sample-btn").addEventListener("click", async () => {
   if (!state.selectedSample) return;
-  if (!(await uiConfirm(`Delete binary "${state.selectedSample}" from uploads?`, { title: "Delete Binary", confirmText: "Delete", danger: true }))) return;
+  if (!(await uiConfirm(`Delete binary "${state.selectedSample}" from uploads?`, { title: t("modal.delete_binary", "Delete Binary"), confirmText: t("btn.delete", "Delete"), danger: true }))) return;
   try {
     await api(`/api/samples/${encodeURIComponent(state.selectedSample)}`, { method: "DELETE" });
     showToast(`Deleted ${state.selectedSample}`);
@@ -1737,7 +1851,7 @@ $("#delete-sample-btn").addEventListener("click", async () => {
 async function uploadFile(file) {
   const fd = new FormData();
   fd.append("file", file);
-  setLoading("#upload-dropzone", true, `Uploading ${file.name}...`);
+  setLoading("#upload-dropzone", true, `${t("loading.upload", "Uploading file...")} (${file.name})`);
   try {
     const res = await api("/api/samples/upload", { method: "POST", body: fd });
     showToast(`Uploaded ${res.filename}`);
@@ -1792,7 +1906,7 @@ $("#sandbox-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const sample = state.selectedSample;
   if (!sample) {
-    showToast("Select a binary from the left sidebar first.");
+    showToast(t("toast.select_binary", "Select a binary from the left sidebar first."));
     return;
   }
   startJob({
@@ -1829,12 +1943,12 @@ $("#stop-job-btn").addEventListener("click", async () => {
 
 function clearReportViews() {
   $("#export-report-btn").classList.add("hidden");
-  $("#job-apis-body").innerHTML = `<tr><td colspan="4" class="muted">No API calls captured.</td></tr>`;
-  $("#job-registry-body").innerHTML = `<tr><td colspan="4" class="muted">No registry activity recorded.</td></tr>`;
-  $("#job-filesnet-body").innerHTML = `<div class="empty-line">No file, resource, or network events recorded.</div>`;
-  $("#job-procs-body").innerHTML = `<tr><td colspan="4" class="muted">No process, service, or dynamic API events recorded.</td></tr>`;
-  $("#job-activity-body").innerHTML = `<div class="empty-line">No alerts, IOCs, or dynamic strings recorded.</div>`;
-  $("#job-maps-body").innerHTML = `<tr><td colspan="5" class="muted">No memory map snapshot captured.</td></tr>`;
+  $("#job-apis-body").innerHTML = `<tr><td colspan="4" class="muted">${escapeHtml(t("msg.no_apis", "No API calls captured."))}</td></tr>`;
+  $("#job-registry-body").innerHTML = `<tr><td colspan="4" class="muted">${escapeHtml(t("msg.no_registry", "No registry activity recorded."))}</td></tr>`;
+  $("#job-filesnet-body").innerHTML = `<div class="empty-line">${escapeHtml(t("msg.no_filesnet", "No file, resource, or network events recorded."))}</div>`;
+  $("#job-procs-body").innerHTML = `<tr><td colspan="4" class="muted">${escapeHtml(t("msg.no_procs", "No process, service, or dynamic API events recorded."))}</td></tr>`;
+  $("#job-activity-body").innerHTML = `<div class="empty-line">${escapeHtml(t("msg.no_activity", "No alerts, IOCs, or dynamic strings recorded."))}</div>`;
+  $("#job-maps-body").innerHTML = `<tr><td colspan="5" class="muted">${escapeHtml(t("msg.no_memmaps", "No memory map snapshot captured."))}</td></tr>`;
   $("#job-json-view").textContent = "";
 }
 
@@ -1858,7 +1972,7 @@ async function loadJobReport(jobId) {
             </tr>`
           )
           .join("")
-      : `<tr><td colspan="4" class="muted">No API calls captured.</td></tr>`;
+      : `<tr><td colspan="4" class="muted">${escapeHtml(t("msg.no_apis", "No API calls captured."))}</td></tr>`;
 
     // Registry Table
     const regs = rep.registry_access || [];
@@ -1874,7 +1988,7 @@ async function loadJobReport(jobId) {
             </tr>`
           )
           .join("")
-      : `<tr><td colspan="4" class="muted">No registry activity recorded.</td></tr>`;
+      : `<tr><td colspan="4" class="muted">${escapeHtml(t("msg.no_registry", "No registry activity recorded."))}</td></tr>`;
 
     // Files & Network
     const fnSections = [
@@ -1885,7 +1999,7 @@ async function loadJobReport(jobId) {
       ? fnSections
           .map((s) => `<div class="activity-block"><div class="pane-head">${escapeHtml(s.title)}</div><pre>${escapeHtml(JSON.stringify(s.data, null, 2))}</pre></div>`)
           .join("")
-      : `<div class="empty-line">No file, resource, or network events recorded.</div>`;
+      : `<div class="empty-line">${escapeHtml(t("msg.no_filesnet", "No file, resource, or network events recorded."))}</div>`;
 
     // Process, Services & Dynamic APIs
     const procs = rep.process_events || [];
@@ -1901,7 +2015,7 @@ async function loadJobReport(jobId) {
             </tr>`
           )
           .join("")
-      : `<tr><td colspan="4" class="muted">No process, service, or dynamic API events recorded.</td></tr>`;
+      : `<tr><td colspan="4" class="muted">${escapeHtml(t("msg.no_procs", "No process, service, or dynamic API events recorded."))}</td></tr>`;
 
     // Alerts, IOCs & Dynamic Strings
     const iocObj = rep.iocs || {};
@@ -1923,7 +2037,7 @@ async function loadJobReport(jobId) {
             </div>`
           )
           .join("")
-      : `<div class="empty-line">No alerts, IOCs, or dynamic strings recorded.</div>`;
+      : `<div class="empty-line">${escapeHtml(t("msg.no_activity", "No alerts, IOCs, or dynamic strings recorded."))}</div>`;
 
     const maps = rep.memory_maps || [];
     $("#job-maps-body").innerHTML = maps.length
@@ -1939,7 +2053,7 @@ async function loadJobReport(jobId) {
             </tr>`
           )
           .join("")
-      : `<tr><td colspan="5" class="muted">No memory map snapshot captured.</td></tr>`;
+      : `<tr><td colspan="5" class="muted">${escapeHtml(t("msg.no_memmaps", "No memory map snapshot captured."))}</td></tr>`;
 
     $("#job-json-view").textContent = JSON.stringify(rep, null, 2);
   } catch {
@@ -1986,7 +2100,7 @@ async function loadJobList() {
     const jobs = data.jobs || [];
     const container = $("#job-mini-list");
     if (!jobs.length) {
-      container.innerHTML = `<div class="empty-line">No jobs run yet.</div>`;
+      container.innerHTML = `<div class="empty-line">${escapeHtml(t("rail.no_jobs", "No jobs run yet."))}</div>`;
       return;
     }
     container.innerHTML = jobs
@@ -2018,7 +2132,7 @@ async function loadJobList() {
 $("#sc-disasm-btn").addEventListener("click", async () => {
   const hex = $("#sc-hex").value.trim();
   if (!hex) {
-    showToast("Enter hex bytes first.");
+    showToast(t("toast.enter_hex", "Enter hex bytes first."));
     return;
   }
   try {
@@ -2040,7 +2154,7 @@ $("#sc-disasm-btn").addEventListener("click", async () => {
             </tr>`
           )
           .join("")
-      : `<tr><td colspan="4" class="muted">No instructions decoded.</td></tr>`;
+      : `<tr><td colspan="4" class="muted">${escapeHtml(t("dyn.no_insns", "No instructions decoded."))}</td></tr>`;
   } catch (err) {
     showToast(`Disassembly error: ${err.message}`);
   }
@@ -2049,7 +2163,7 @@ $("#sc-disasm-btn").addEventListener("click", async () => {
 $("#sc-run-btn").addEventListener("click", () => {
   const hex = $("#sc-hex").value.trim();
   if (!hex) {
-    showToast("Enter hex bytes first.");
+    showToast(t("toast.enter_hex", "Enter hex bytes first."));
     return;
   }
   const engine = $("#sc-engine").value;
@@ -2072,7 +2186,7 @@ async function loadQdbSessions() {
     const sessions = data.sessions || [];
     const list = $("#qdb-session-list");
     if (!sessions.length) {
-      list.innerHTML = `<div class="empty-line">No recorded QDB sessions.</div>`;
+      list.innerHTML = `<div class="empty-line">${escapeHtml(t("msg.no_qdb_sessions", "No recorded QDB sessions."))}</div>`;
       return;
     }
     list.innerHTML = sessions
@@ -2101,7 +2215,7 @@ async function loadQdbSessions() {
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
         const sid = btn.dataset.del;
-        if (!(await uiConfirm(`Delete recorded QDB session "${sid}"?`, { title: "Delete Session", confirmText: "Delete", danger: true }))) return;
+        if (!(await uiConfirm(`Delete recorded QDB session "${sid}"?`, { title: t("modal.delete_session", "Delete Session"), confirmText: t("btn.delete", "Delete"), danger: true }))) return;
         try {
           await api(`/api/qdb/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
           if (state.qdbSessionId === sid) {
@@ -2194,7 +2308,7 @@ $("#qdb-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const sample = state.selectedSample;
   if (!sample) {
-    showToast("Select a binary from the left sidebar first.");
+    showToast(t("toast.select_binary", "Select a binary from the left sidebar first."));
     return;
   }
   try {
@@ -2238,7 +2352,7 @@ $("#qdb-refresh-btn").addEventListener("click", loadQdbSessions);
 
 async function sendQdbCommand(cmd, opts = {}) {
   if (!state.qdbSessionId) {
-    showToast("No active QDB session.");
+    showToast(t("toast.no_qdb", "No active QDB session."));
     return;
   }
   try {
@@ -2379,7 +2493,7 @@ async function loadQdbLog(sid) {
 /* IDA-Style Control Flow Graph (CFG) */
 async function loadCfg(filename, addr = null) {
   if (!filename) return;
-  setLoading("#win-graph .win-body", true, "Building Control Flow Graph...");
+  setLoading("#win-graph .win-body", true, t("loading.cfg", "Building Control Flow Graph..."));
   try {
     const qs = addr ? `?addr=${encodeURIComponent(addr)}` : "";
     const data = await api(`/api/cfg/${encodeURIComponent(filename)}${qs}`);
@@ -2413,7 +2527,7 @@ function renderCfgFunctions() {
           </div>`
         )
         .join("")
-    : `<div class="empty-line">No functions found.</div>`;
+    : `<div class="empty-line">${escapeHtml(t("dyn.no_functions", "No functions found."))}</div>`;
 
   $$(".fn-row").forEach((row) =>
     row.addEventListener("click", () => loadCfg(state.selectedSample, row.dataset.addr))
@@ -2595,7 +2709,7 @@ function renderCfgGraph(data) {
       loadCallGraph(state.selectedSample);
     } else {
       state.cfgMode = "cfg";
-      $("#cfg-callgraph-toggle").textContent = "Call Graph";
+      $("#cfg-callgraph-toggle").textContent = t("btn.call_graph", "Call Graph");
       if (state.cfgData) renderCfgGraph(state.cfgData);
       else loadCfg(state.selectedSample);
     }
@@ -2615,12 +2729,12 @@ function renderCfgGraph(data) {
 /* Global Call Graph */
 async function loadCallGraph(filename) {
   if (!filename) return;
-  setLoading("#win-graph .win-body", true, "Building Global Call Graph...");
+  setLoading("#win-graph .win-body", true, t("loading.callgraph", "Building Global Call Graph..."));
   try {
     const data = await api(`/api/callgraph/${encodeURIComponent(filename)}`);
     state.cgData = data;
     state.cfgMode = "callgraph";
-    $("#cfg-callgraph-toggle").textContent = "Function CFG";
+    $("#cfg-callgraph-toggle").textContent = t("btn.function_cfg", "Function CFG");
     $("#graph-empty").classList.add("hidden");
     $("#graph-workspace").classList.remove("hidden");
     renderCallGraph(data);
@@ -2653,7 +2767,7 @@ function renderCallGraph(data) {
     el.addEventListener("click", (e) => {
       e.stopPropagation();
       state.cfgMode = "cfg";
-      $("#cfg-callgraph-toggle").textContent = "Call Graph";
+      $("#cfg-callgraph-toggle").textContent = t("btn.call_graph", "Call Graph");
       loadCfg(state.selectedSample, el.dataset.addr);
     })
   );
@@ -2699,37 +2813,37 @@ function renderElfMachoViews(r) {
   const hdrRows = (arr) =>
     arr && arr.length
       ? arr.map((f) => `<tr><td><strong>${escapeHtml(f.name)}</strong></td><td class="muted">${escapeHtml(f.type)}</td><td>${escapeHtml(f.value)}</td><td class="muted">${escapeHtml(f.desc)}</td></tr>`).join("")
-      : `<tr><td colspan="4" class="muted">Not available.</td></tr>`;
+      : `<tr><td colspan="4" class="muted">${escapeHtml(t("dyn.not_available", "Not available."))}</td></tr>`;
 
   $("#insp-elf-hdr-body").innerHTML = hdrRows(r.elf_header);
   $("#insp-elf-phdrs-body").innerHTML = (r.program_headers || []).length
     ? r.program_headers
         .map((p) => `<tr><td>${p.index}</td><td><strong>${escapeHtml(p.type)}</strong></td><td>${escapeHtml(p.perms)}</td><td>${escapeHtml(p.offset)}</td><td>${escapeHtml(p.vaddr)}</td><td>${formatBytes(p.filesz)}</td><td>${formatBytes(p.memsz)}</td><td>${escapeHtml(p.align)}</td></tr>`)
         .join("")
-    : `<tr><td colspan="8" class="muted">No ELF Program Headers.</td></tr>`;
+    : `<tr><td colspan="8" class="muted">${escapeHtml(t("dyn.no_elf_phdrs", "No ELF Program Headers."))}</td></tr>`;
   $("#insp-elf-dyn-body").innerHTML = (r.dynamic || []).length
     ? r.dynamic.map((d) => `<tr><td><strong>${escapeHtml(d.tag)}</strong></td><td>${escapeHtml(d.value)}</td></tr>`).join("")
-    : `<tr><td colspan="2" class="muted">No ELF Dynamic entries.</td></tr>`;
+    : `<tr><td colspan="2" class="muted">${escapeHtml(t("dyn.no_elf_dyn", "No ELF Dynamic entries."))}</td></tr>`;
   $("#insp-elf-sym-body").innerHTML = (r.symbols || []).length
     ? r.symbols.map((s) => `<tr><td>${escapeHtml(s.name)}</td><td class="muted">${escapeHtml(s.bind)}</td><td>${escapeHtml(s.type)}</td><td>${escapeHtml(s.address)}</td><td>${formatBytes(s.size)}</td><td class="muted">${escapeHtml(s.table)}</td></tr>`).join("")
-    : `<tr><td colspan="6" class="muted">No ELF symbols parsed.</td></tr>`;
+    : `<tr><td colspan="6" class="muted">${escapeHtml(t("dyn.no_elf_syms", "No ELF symbols parsed."))}</td></tr>`;
 
   $("#insp-macho-hdr-body").innerHTML = hdrRows(r.macho_header);
   $("#insp-macho-lc-body").innerHTML = (r.load_commands_list || []).length
     ? r.load_commands_list.map((c) => `<tr><td>${c.index}</td><td><strong>${escapeHtml(c.cmd)}</strong></td><td>${formatBytes(c.size)}</td><td class="muted">${escapeHtml(c.detail)}</td></tr>`).join("")
-    : `<tr><td colspan="4" class="muted">No Mach-O Load Commands.</td></tr>`;
+    : `<tr><td colspan="4" class="muted">${escapeHtml(t("dyn.no_macho_lc", "No Mach-O Load Commands."))}</td></tr>`;
   $("#insp-macho-seg-body").innerHTML = (r.segments || []).length
     ? r.segments.map((s) => `<tr><td><strong>${escapeHtml(s.name)}</strong></td><td>${escapeHtml(s.vmaddr)}</td><td>${formatBytes(s.vmsize)}</td><td>${escapeHtml(s.fileoff)}</td><td>${formatBytes(s.filesize)}</td><td>${escapeHtml(s.perms)}</td><td>${s.nsects}</td></tr>`).join("")
-    : `<tr><td colspan="7" class="muted">No Mach-O Segments.</td></tr>`;
+    : `<tr><td colspan="7" class="muted">${escapeHtml(t("dyn.no_macho_seg", "No Mach-O Segments."))}</td></tr>`;
   $("#insp-macho-dyb-body").innerHTML = (r.dylibs || []).length
     ? r.dylibs.map((d) => `<tr><td class="muted">${escapeHtml(d.cmd)}</td><td>${escapeHtml(d.version)}</td><td>${escapeHtml(d.path)}</td></tr>`).join("")
-    : `<tr><td colspan="3" class="muted">No linked dylibs.</td></tr>`;
+    : `<tr><td colspan="3" class="muted">${escapeHtml(t("dyn.no_dylibs", "No linked dylibs."))}</td></tr>`;
 }
 
 /* Xrefs (Cross-References) */
 async function loadXrefs(filename) {
   if (!filename) return;
-  setLoading("#subtab-xrefs", true, "Scanning cross-references...");
+  setLoading("#subtab-xrefs", true, t("loading.xrefs", "Scanning cross-references..."));
   try {
     const data = await api(`/api/xrefs/${encodeURIComponent(filename)}`);
     state.xrefsData = { ...data, forSample: filename };
@@ -2762,7 +2876,7 @@ function renderXrefs() {
           </tr>`
         )
         .join("")
-    : `<tr><td colspan="6" class="muted">No Xrefs found.</td></tr>`;
+    : `<tr><td colspan="6" class="muted">${escapeHtml(t("dyn.no_xrefs", "No Xrefs found."))}</td></tr>`;
 
   $$(".xref-jump-btn").forEach((btn) =>
     btn.addEventListener("click", () => {
@@ -2841,10 +2955,10 @@ $("#diff-run-btn").addEventListener("click", async () => {
   const fileA = state.selectedSample;
   const fileB = $("#diff-target-select").value;
   if (!fileA || !fileB) {
-    showToast("Select two different binaries to compare.");
+    showToast(t("toast.select_two_bins", "Select two different binaries to compare."));
     return;
   }
-  setLoading("#subtab-diff", true, `Comparing ${fileA} vs ${fileB}...`);
+  setLoading("#subtab-diff", true, `${t("loading.diff", "Comparing binaries...")} (${fileA} vs ${fileB})`);
   try {
     const d = await api("/api/diff", {
       method: "POST",
@@ -2867,23 +2981,23 @@ $("#diff-run-btn").addEventListener("click", async () => {
       .join("");
     $("#insp-diff-body").innerHTML = `
       <div class="activity-block">
-        <div class="pane-head">Summary Comparison</div>
+        <div class="pane-head">${escapeHtml(t("dyn.summary_cmp", "Summary Comparison"))}</div>
         <pre>A: ${escapeHtml(d.a.filename)} | ${escapeHtml(d.a.format)} ${escapeHtml(d.a.arch)} | ${formatBytes(d.a.size)} | ent=${d.a.entropy} | sha256=${escapeHtml(d.a.sha256)}
 B: ${escapeHtml(d.b.filename)} | ${escapeHtml(d.b.format)} ${escapeHtml(d.b.arch)} | ${formatBytes(d.b.size)} | ent=${d.b.entropy} | sha256=${escapeHtml(d.b.sha256)}</pre>
       </div>
       <div class="activity-block">
-        <div class="pane-head">Section Diff (${d.sections.length})</div>
+        <div class="pane-head">${escapeHtml(t("dyn.section_diff", "Section Diff"))} (${d.sections.length})</div>
         <table class="grid-table mono">
-          <thead><tr><th>Section</th><th>Status</th><th>A Raw</th><th>B Raw</th><th>A Ent</th><th>B Ent</th></tr></thead>
+          <thead><tr><th>${escapeHtml(t("tbl.section", "Section"))}</th><th>${escapeHtml(t("dyn.th_status", "Status"))}</th><th>A Raw</th><th>B Raw</th><th>A Ent</th><th>B Ent</th></tr></thead>
           <tbody>${secRows}</tbody>
         </table>
       </div>
       <div class="activity-block">
-        <div class="pane-head">Import Diff (Common: ${d.imports.common_count} · Only A: ${d.imports.only_a.length} · Only B: ${d.imports.only_b.length})</div>
+        <div class="pane-head">${escapeHtml(t("dyn.import_diff", "Import Diff"))} (Common: ${d.imports.common_count} · Only A: ${d.imports.only_a.length} · Only B: ${d.imports.only_b.length})</div>
         <pre>--- Only in A ---\n${escapeHtml(d.imports.only_a.join("\n") || "(none)")}\n\n+++ Only in B +++\n${escapeHtml(d.imports.only_b.join("\n") || "(none)")}</pre>
       </div>
       <div class="activity-block">
-        <div class="pane-head">String Diff (Common: ${d.strings.common_count} · Only A: ${d.strings.only_a.length} · Only B: ${d.strings.only_b.length})</div>
+        <div class="pane-head">${escapeHtml(t("dyn.string_diff", "String Diff"))} (Common: ${d.strings.common_count} · Only A: ${d.strings.only_a.length} · Only B: ${d.strings.only_b.length})</div>
         <pre>--- Only in A ---\n${escapeHtml(d.strings.only_a.slice(0, 40).join("\n") || "(none)")}\n\n+++ Only in B +++\n${escapeHtml(d.strings.only_b.slice(0, 40).join("\n") || "(none)")}</pre>
       </div>`;
   } catch (err) {
@@ -2922,7 +3036,7 @@ function renderAnnotations(a) {
           </tr>`
         )
         .join("")
-    : `<tr><td colspan="3" class="muted">No custom function names yet.</td></tr>`;
+    : `<tr><td colspan="3" class="muted">${escapeHtml(t("dyn.no_renames", "No custom function names yet."))}</td></tr>`;
 
   const bms = a.bookmarks || [];
   $("#notes-bookmarks-body").innerHTML = bms.length
@@ -2939,7 +3053,7 @@ function renderAnnotations(a) {
           </tr>`
         )
         .join("")
-    : `<tr><td colspan="3" class="muted">No bookmarks saved.</td></tr>`;
+    : `<tr><td colspan="3" class="muted">${escapeHtml(t("dyn.no_bookmarks", "No bookmarks saved."))}</td></tr>`;
 
   $$(".ann-jump-btn").forEach((btn) =>
     btn.addEventListener("click", () => {
@@ -2988,8 +3102,8 @@ async function saveRename(address, name) {
 
 async function promptRenameFunction(address, currentName) {
   const next = await uiPrompt(`Rename function at ${address}:`, currentName || "", {
-    title: "Rename Function",
-    confirmText: "Rename",
+    title: t("modal.rename_fn", "Rename Function"),
+    confirmText: t("btn.rename", "Rename"),
     placeholder: "e.g. decrypt_config",
   });
   if (next === null) return;
@@ -3024,7 +3138,7 @@ $("#bm-add-btn").addEventListener("click", async () => {
 /* APK -> Java Project Decompiler Browser */
 async function loadApkJavaProject(filename, file = null) {
   if (!filename) return;
-  setLoading("#subtab-apk_java", true, "Decompiling APK to Java...");
+  setLoading("#subtab-apk_java", true, t("loading.apk_java", "Decompiling APK to Java..."));
   try {
     const qs = file ? `?file=${encodeURIComponent(file)}` : "";
     const data = await api(`/api/apk/java/${encodeURIComponent(filename)}${qs}`);
@@ -3054,7 +3168,7 @@ function renderApkJavaFiles() {
             `<div class="apk-java-file-row ${f.path === active ? "active" : ""}" data-path="${escapeHtml(f.path)}" title="${escapeHtml(f.path)}">${escapeHtml(f.path.replace(/^sources\//, ""))}</div>`
         )
         .join("")
-    : `<div class="empty-line">No matching files.</div>`;
+    : `<div class="empty-line">${escapeHtml(t("dyn.no_matching_files", "No matching files."))}</div>`;
   $$(".apk-java-file-row").forEach((el) =>
     el.addEventListener("click", () => loadApkJavaProject(state.selectedSample, el.dataset.path))
   );
@@ -3066,16 +3180,16 @@ $("#apk-java-copy-btn").addEventListener("click", async () => {
   if (!src) return;
   try {
     await navigator.clipboard.writeText(src);
-    showToast("Java/XML source copied");
+    showToast(t("toast.java_copied", "Java/XML source copied"));
   } catch {
-    showToast("Copy failed");
+    showToast(t("toast.copy_failed", "Copy failed"));
   }
 });
 
 /* IDA-Style Pseudo-Code Decompiler */
 async function loadDecompiler(filename, addr = null) {
   if (!filename) return;
-  setLoading("#win-decompiler .win-body", true, "Decompiling to Pseudo-Code...");
+  setLoading("#win-decompiler .win-body", true, t("loading.decompile", "Decompiling to Pseudo-Code..."));
   try {
     const qs = addr ? `?addr=${encodeURIComponent(addr)}` : "";
     const data = await api(`/api/decompile/${encodeURIComponent(filename)}${qs}`);
@@ -3109,7 +3223,7 @@ function renderDecFunctions() {
           </div>`
         )
         .join("")
-    : `<div class="empty-line">No functions found.</div>`;
+    : `<div class="empty-line">${escapeHtml(t("dyn.no_functions", "No functions found."))}</div>`;
 
   $$(".dec-fn-row").forEach((row) =>
     row.addEventListener("click", () => loadDecompiler(state.selectedSample, row.dataset.addr))
@@ -3143,7 +3257,7 @@ $("#dec-split-asm-btn").addEventListener("click", (e) => {
   const split = $("#dec-code-split");
   const showing = pane.classList.toggle("hidden");
   split.classList.toggle("with-asm", !showing);
-  e.currentTarget.textContent = showing ? "Show ASM" : "Hide ASM";
+  e.currentTarget.textContent = showing ? t("btn.show_asm", "Show ASM") : t("btn.hide_asm", "Hide ASM");
 });
 
 $("#dec-to-graph-btn").addEventListener("click", () => {
@@ -3158,9 +3272,9 @@ $("#dec-copy-btn").addEventListener("click", async () => {
   if (!code) return;
   try {
     await navigator.clipboard.writeText(code);
-    showToast("Pseudo-C copied to clipboard");
+    showToast(t("toast.pseudo_copied", "Pseudo-C copied to clipboard"));
   } catch {
-    showToast("Copy failed");
+    showToast(t("toast.copy_failed", "Copy failed"));
   }
 });
 
@@ -3271,7 +3385,7 @@ $("#ai-tools-toggle").addEventListener("click", () => {
 
 $("#ai-clear-btn").addEventListener("click", () => {
   state.aiMessages = [];
-  $("#ai-messages").innerHTML = `<div class="empty-line">Conversation cleared.</div>`;
+  $("#ai-messages").innerHTML = `<div class="empty-line">${escapeHtml(t("dyn.conv_cleared", "Conversation cleared."))}</div>`;
 });
 
 async function loadMcpTools() {
@@ -3408,7 +3522,7 @@ async function loadYaraRules() {
 
     const list = $("#yara-rule-list");
     if (!rules.length) {
-      list.innerHTML = `<div class="empty-line">No YARA rules in yara/ folder.</div>`;
+      list.innerHTML = `<div class="empty-line">${escapeHtml(t("msg.yara_empty", "No YARA rules in yara/ folder."))}</div>`;
       return;
     }
     list.innerHTML = rules
@@ -3428,7 +3542,7 @@ async function loadYaraRules() {
     $$(".yara-del-btn").forEach((btn) =>
       btn.addEventListener("click", async () => {
         const name = btn.dataset.rule;
-        if (!(await uiConfirm(`Delete YARA rule "${name}" from yara/?`, { title: "Delete YARA Rule", confirmText: "Delete", danger: true }))) return;
+        if (!(await uiConfirm(`Delete YARA rule "${name}" from yara/?`, { title: t("modal.delete_yara", "Delete YARA Rule"), confirmText: t("btn.delete", "Delete"), danger: true }))) return;
         try {
           await api(`/api/yara/rules/${encodeURIComponent(name)}`, { method: "DELETE" });
           showToast(`Deleted ${name}`);
@@ -3487,7 +3601,7 @@ $("#yara-fetch-form").addEventListener("submit", async (e) => {
 
 $("#yara-scan-btn").addEventListener("click", async () => {
   if (!state.selectedSample) {
-    showToast("Select a binary from the left sidebar first.");
+    showToast(t("toast.select_binary", "Select a binary from the left sidebar first."));
     return;
   }
   const btn = $("#yara-scan-btn");
@@ -3681,8 +3795,312 @@ function initTabCompletions() {
   );
 }
 
+/* Code Reference Popover (1.5s hover OR double-click, C examples, i18n-translated) */
+(function initCodeHoverTooltips() {
+  // [category, C equivalent code example] — descriptions come from t("ref.<key>")
+  const DB = {
+    // x86 / x86_64 instructions
+    mov: ["x86 / Data", "int dst = src;\n*ptr = dst;"],
+    movzx: ["x86 / Data", "uint32_t dst = (uint32_t)(uint8_t)src;"],
+    movsx: ["x86 / Data", "int32_t dst = (int32_t)(int16_t)src;"],
+    movsxd: ["x86_64 / Data", "int64_t dst = (int64_t)(int32_t)src;"],
+    lea: ["x86 / Address", "void *ptr = &var_18;\nint idx = base + i * 4;"],
+    push: ["x86 / Stack", "stack[--sp] = value;"],
+    pop: ["x86 / Stack", "value = stack[sp++];"],
+    call: ["x86 / Control", "int64_t ret = sub_401640(arg1, arg2);"],
+    ret: ["x86 / Control", "return rax;"],
+    jmp: ["x86 / Branch", "goto loc_401250;"],
+    je: ["x86 / Branch", "if (a == b) {\n    goto loc_401200;\n}"],
+    jz: ["x86 / Branch", "if (val == 0) {\n    goto loc_401200;\n}"],
+    jne: ["x86 / Branch", "if (a != b) {\n    goto loc_401220;\n}"],
+    jnz: ["x86 / Branch", "if (val != 0) {\n    goto loc_401220;\n}"],
+    jl: ["x86 / Branch", "if ((int)a < (int)b) {\n    goto loop_body;\n}"],
+    jle: ["x86 / Branch", "if ((int)a <= (int)b) {\n    goto loop_body;\n}"],
+    jg: ["x86 / Branch", "if ((int)a > (int)b) {\n    goto positive;\n}"],
+    jge: ["x86 / Branch", "if ((int)a >= (int)b) {\n    goto non_neg;\n}"],
+    jb: ["x86 / Branch", "if ((unsigned)a < (unsigned)b) {\n    goto below_lbl;\n}"],
+    ja: ["x86 / Branch", "if ((unsigned)a > (unsigned)b) {\n    goto above_lbl;\n}"],
+    cmp: ["x86 / Compare", "int diff = a - b;\nif (diff == 0) { /* next branch */ }"],
+    test: ["x86 / Compare", "if ((val & mask) == 0) { /* next branch */ }"],
+    xor: ["x86 / Bitwise", "eax = 0;           /* xor eax, eax */\nbyte ^= 0x5A;      /* xor al, 0x5a */"],
+    add: ["x86 / Arith", "dst = dst + src;"],
+    sub: ["x86 / Arith", "dst = dst - src;\nchar local_buf[0x28]; /* sub rsp, 0x28 */"],
+    imul: ["x86 / Arith", "int dst = a * b;"],
+    and: ["x86 / Bitwise", "uint32_t low_byte = val & 0xFF;"],
+    or: ["x86 / Bitwise", "flags = flags | 1;"],
+    shl: ["x86 / Shift", "val = val << 2; /* val * 4 */"],
+    shr: ["x86 / Shift", "uint32_t res = (uint32_t)val >> 1;"],
+    sar: ["x86 / Shift", "int32_t res = (int32_t)val >> 1;"],
+    nop: ["CPU / No-Op", "/* no operation (empty statement) */\n;"],
+    leave: ["x86 / Stack", "/* release local frame */\nreturn result;"],
+    syscall: ["x86_64 / OS", "ssize_t n = write(1, buf, len);"],
+    int: ["x86 / Interrupt", "syscall(SYS_write, 1, buf, len);"],
+
+    // Registers
+    rax: ["x86_64 / Reg", "int64_t rax = func();\nreturn rax;"],
+    eax: ["x86 / Reg", "int32_t eax = 0;\nreturn eax;"],
+    rcx: ["x86_64 / Reg", "func(rcx /* arg1 */, rdx /* arg2 */);"],
+    rdx: ["x86_64 / Reg", "func(rcx, rdx /* arg2 */);"],
+    rdi: ["x86_64 / Reg", "memcpy(rdi /* dst */, rsi /* src */, rdx);"],
+    rsi: ["x86_64 / Reg", "memcpy(rdi, rsi /* src */, rdx);"],
+    rsp: ["x86_64 / Stack", "char stack_frame[0x20];"],
+    esp: ["x86 / Stack", "int32_t arg1 = *(int32_t *)(esp + 4);"],
+    rbp: ["x86_64 / Frame", "int64_t local_var = *(int64_t *)(rbp - 8);"],
+    ebp: ["x86 / Frame", "int32_t arg1 = *(int32_t *)(ebp + 8);"],
+    rip: ["x86_64 / PC", "const char *msg = &global_str;"],
+
+    // ARM / ARM64 / MIPS / RISC-V
+    ldr: ["ARM / Memory", "uint64_t x0 = *(uint64_t *)(sp + 0x10);"],
+    str: ["ARM / Memory", "*(uint64_t *)(sp + 0x10) = x0;"],
+    stp: ["ARM64 / Stack", "stack_save(fp, lr); /* function prologue */"],
+    ldp: ["ARM64 / Stack", "stack_restore(&fp, &lr); /* epilogue */"],
+    bl: ["ARM / Control", "int64_t x0 = sub_1040(arg0);"],
+    bx: ["ARM / Control", "return r0;"],
+    cbz: ["ARM64 / Branch", "if (x0 == 0) {\n    goto loc_1020;\n}"],
+    cbnz: ["ARM64 / Branch", "if (x0 != 0) {\n    goto loc_1020;\n}"],
+    adrp: ["ARM64 / Address", "void *x0 = (void *)0x402120;"],
+    jal: ["MIPS / RISC-V", "int32_t v0 = sub_401000(a0);"],
+    jr: ["MIPS / Control", "return v0;"],
+    lui: ["MIPS / RISC-V", "uint32_t t0 = 0x40U << 16;"],
+    lw: ["MIPS / RISC-V", "int32_t v0 = *(int32_t *)(sp + 8);"],
+    sw: ["MIPS / RISC-V", "*(int32_t *)(sp + 12) = ra;"],
+    beq: ["MIPS / RISC-V", "if (a0 == 0) {\n    goto loc_48;\n}"],
+    bne: ["MIPS / RISC-V", "if (t0 != t1) {\n    goto loop;\n}"],
+
+    // Dalvik / Smali (with C equivalents)
+    "const-string": ["Dalvik / Smali", 'const char *v0 = "true";'],
+    "const/4": ["Dalvik / Smali", "int v0 = 1;"],
+    "const/16": ["Dalvik / Smali", "int v0 = 101;"],
+    "new-instance": ["Dalvik / Smali", "Foo *v0 = (Foo *)calloc(1, sizeof(Foo));\nFoo_init(v0);"],
+    "invoke-virtual": ["Dalvik / Smali", "v0->vtable->setAlpha(v0, v1);"],
+    "invoke-direct": ["Dalvik / Smali", "Object_init(v0);"],
+    "invoke-static": ["Dalvik / Smali", "bool res = Boolean_parseBoolean(v0);"],
+    "move-result": ["Dalvik / Smali", "int v0 = last_call_return_value;"],
+    "move-result-object": ["Dalvik / Smali", "void *v1 = last_call_return_ptr;"],
+    "sput-boolean": ["Dalvik / Smali", "BuildConfig_DEBUG = (bool)v0;"],
+    "sput-object": ["Dalvik / Smali", "Cls_INSTANCE = v0;"],
+    "sget-object": ["Dalvik / Smali", "void *v1 = Cls_VALUES;"],
+    "iget-object": ["Dalvik / Smali", "void *v0 = v1->view;"],
+    "iput-object": ["Dalvik / Smali", "v1->view = v0;"],
+    "if-eqz": ["Dalvik / Smali", "if (v0 == 0) {\n    goto cond_1a;\n}"],
+    "if-nez": ["Dalvik / Smali", "if (v0 != 0) {\n    goto cond_1a;\n}"],
+    "return-void": ["Dalvik / Smali", "return;"],
+    "return-object": ["Dalvik / Smali", "return v0;"],
+    ".method": ["Dalvik / Smali", "void BuildConfig_clinit(void) {\n    /* method body */\n}"],
+
+    // Pseudo-C keywords & calling conventions
+    __fastcall: ["ABI / x64", "int64_t func(int64_t rcx, int64_t rdx);"],
+    __cdecl: ["ABI / x86", "int32_t func(int32_t arg1, int32_t arg2);"],
+    __sysv_abi: ["ABI / Linux", "int64_t main(int64_t argc, char **argv);"],
+    __aapcs64: ["ABI / ARM64", "int64_t func(int64_t x0, int64_t x1);"],
+    __mips_o32: ["ABI / MIPS", "int32_t func(int32_t a0, int32_t a1);"],
+    goto: ["C / Control", "if (err != 0) {\n    goto cleanup;\n}"],
+    return: ["C / Control", "return result;"],
+    int32_t: ["C / Type", "int32_t count = -1;"],
+    int64_t: ["C / Type", "int64_t offset = 0x1000LL;"],
+    uint32_t: ["C / Type", "uint32_t flags = *(uint32_t *)0x404440;"],
+    uint64_t: ["C / Type", "uint64_t addr = *(uint64_t *)0x404440;"],
+    uintptr_t: ["C / Type", "*(uintptr_t *)(ptr + 8) = 0;"],
+  };
+
+  const card = $("#code-hover-card");
+  let timer = null;
+  let activeEl = null;
+  let pinned = false;
+
+  function localizeCExample(ex) {
+    return String(ex || "")
+      .replaceAll("/* next branch */", `/* ${t("ref.cmt_next_branch", "next branch decides")} */`)
+      .replaceAll("/* no operation (empty statement) */", `/* ${t("ref.cmt_noop", "no operation (empty statement)")} */`)
+      .replaceAll("/* release local frame */", `/* ${t("ref.cmt_release_frame", "release local stack frame")} */`)
+      .replaceAll("/* function prologue */", `/* ${t("ref.cmt_prologue", "function prologue")} */`)
+      .replaceAll("/* epilogue */", `/* ${t("ref.cmt_epilogue", "function epilogue")} */`)
+      .replaceAll("/* method body */", `/* ${t("ref.cmt_method_body", "method body")} */`)
+      .replaceAll("/* arg1 */", `/* ${t("ref.cmt_arg1", "arg1")} */`)
+      .replaceAll("/* arg2 */", `/* ${t("ref.cmt_arg2", "arg2")} */`)
+      .replaceAll("/* dst */", `/* ${t("ref.cmt_dst", "dst")} */`)
+      .replaceAll("/* src */", `/* ${t("ref.cmt_src", "src")} */`);
+  }
+
+  function lookupToken(rawText) {
+    const tok = (rawText || "").trim();
+    if (!tok) return null;
+    const low = tok.toLowerCase();
+    if (DB[low]) {
+      return {
+        tok,
+        cat: DB[low][0],
+        desc: t(`ref.${low}`, DB[low][0]),
+        ex: localizeCExample(DB[low][1]),
+      };
+    }
+    if (/^var_[0-9a-f]+$/i.test(tok)) {
+      return {
+        tok,
+        cat: t("ref.cat_var_local", "Stack Local"),
+        desc: t("ref.var_local", "Local variable stored in the function stack frame."),
+        ex: `int64_t ${tok} = 0;\n${tok} = 1;`,
+      };
+    }
+    if (/^arg_[0-9a-f]+$/i.test(tok)) {
+      return {
+        tok,
+        cat: t("ref.cat_arg_stack", "Stack Arg"),
+        desc: t("ref.arg_stack", "Function parameter passed via the stack by the caller."),
+        ex: `int32_t fn(int32_t ${tok}) {\n    return ${tok} + 1;\n}`,
+      };
+    }
+    if (/^stack_[0-9a-f]+$/i.test(tok)) {
+      return {
+        tok,
+        cat: t("ref.cat_stack_slot", "Stack Slot"),
+        desc: t("ref.stack_slot", "Temporary stack slot relative to the stack pointer."),
+        ex: `uintptr_t ${tok} = saved_reg;`,
+      };
+    }
+    if (/^(?:loc_|L_|:cond_|:goto_)[0-9a-f]+:?$/i.test(tok)) {
+      const clean = tok.replace(/:$/, "");
+      return {
+        tok,
+        cat: t("ref.cat_branch_label", "Branch Label"),
+        desc: t("ref.branch_label", "Target label for a conditional or unconditional jump."),
+        ex: `if (cond) goto ${clean};\n${clean}:\n    return 0;`,
+      };
+    }
+    if (/^#?-?0x[0-9a-f]+L?$/i.test(tok)) {
+      const n = parseInt(tok.replace(/^#/, "").replace(/L$/i, ""), 16);
+      if (Number.isFinite(n)) {
+        const ch = n >= 32 && n <= 126 ? ` '${String.fromCharCode(n)}'` : "";
+        return {
+          tok,
+          cat: t("ref.cat_hex_imm", "Hex Immediate"),
+          desc: t("ref.hex_imm", "Hexadecimal constant value."),
+          ex: `int val = ${tok.replace(/^#/, "")}; /* ${t("ref.cmt_decimal", "decimal")}: ${n}${ch} */`,
+        };
+      }
+    }
+    if (/^v\d+$|^p\d+$/i.test(tok)) {
+      return {
+        tok,
+        cat: t("ref.cat_dalvik_reg", "Dalvik Reg"),
+        desc: t("ref.dalvik_reg", "Dalvik virtual machine register."),
+        ex: `int ${tok} = 1;\nreturn ${tok};`,
+      };
+    }
+    if (/^L[A-Za-z0-9_/$]+;/.test(tok)) {
+      const cName = tok.split("->")[0].replace(/^L|;$/g, "").split("/").pop() || "Object";
+      return {
+        tok,
+        cat: t("ref.cat_dalvik_desc", "Dalvik Descriptor"),
+        desc: t("ref.dalvik_desc", "Smali class/method/field descriptor."),
+        ex: `struct ${cName} *obj;\n/* ${tok} */`,
+      };
+    }
+    return null;
+  }
+
+  function hideCard() {
+    clearTimeout(timer);
+    timer = null;
+    activeEl = null;
+    pinned = false;
+    card.classList.add("hidden");
+  }
+
+  function showCard(el, info) {
+    card.innerHTML = `
+      <div class="code-hover-head">
+        <span class="code-hover-tok">${escapeHtml(info.tok)}</span>
+        <span class="code-hover-cat">${escapeHtml(info.cat)}</span>
+      </div>
+      <div class="code-hover-desc">${escapeHtml(info.desc)}</div>
+      <div class="code-hover-ex-label">${escapeHtml(t("ref.c_example", "C Equivalent"))}</div>
+      <pre class="code-hover-ex">${escapeHtml(info.ex)}</pre>`;
+    card.classList.remove("hidden");
+    const r = el.getBoundingClientRect();
+    const cw = card.offsetWidth || 340;
+    const ch = card.offsetHeight || 140;
+    let left = Math.min(window.innerWidth - cw - 12, Math.max(12, r.left));
+    let top = r.bottom + 8;
+    if (top + ch > window.innerHeight - 12) {
+      top = Math.max(12, r.top - ch - 8);
+    }
+    card.style.left = `${left}px`;
+    card.style.top = `${top}px`;
+  }
+
+  const TOKEN_SEL = "[class*='asm-mnem-'], .asm-reg, .asm-reg-sp, .asm-reg-simd, .asm-imm, .c-kw, .c-cc, .c-type, .c-lbl, .c-var, .c-num, .c-fn";
+
+  document.addEventListener("mouseover", (e) => {
+    const el = e.target.closest?.(TOKEN_SEL);
+    if (!el || el === activeEl || pinned) return;
+    hideCard();
+    const info = lookupToken(el.textContent);
+    if (!info) return;
+    activeEl = el;
+    timer = setTimeout(() => {
+      if (activeEl === el && !pinned) showCard(el, info);
+    }, 1500);
+  });
+
+  document.addEventListener("mouseout", (e) => {
+    if (pinned) return;
+    if (activeEl && !activeEl.contains(e.relatedTarget) && !card.contains(e.relatedTarget)) {
+      hideCard();
+    }
+  });
+
+  document.addEventListener("dblclick", (e) => {
+    const el = e.target.closest?.(TOKEN_SEL);
+    if (!el) return;
+    const info = lookupToken(el.textContent);
+    if (!info) return;
+    clearTimeout(timer);
+    timer = null;
+    activeEl = el;
+    pinned = true;
+    showCard(el, info);
+  });
+
+  document.addEventListener("mousedown", (e) => {
+    if (e.target.closest?.("#code-hover-card")) return;
+    hideCard();
+  });
+  document.addEventListener("scroll", hideCard, true);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideCard(); });
+})();
+
 /* Init */
+$("#lang-select")?.addEventListener("change", (e) => {
+  loadLanguage(e.target.value, true);
+});
+
+$("#level-select")?.addEventListener("change", (e) => {
+  setUserLevel(e.target.value, true, e.target.value === "beginner");
+});
+
+$$(".beginner-tip-close").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const winId = btn.dataset.dismissTip;
+    if (winId) {
+      state.dismissedTips.add(winId);
+      applyLevelVisibility();
+    }
+  });
+});
+
 (async function init() {
+  const cookieLang = getCookie(LANG_COOKIE);
+  const legacyLang = (() => { try { return localStorage.getItem(LANG_KEY); } catch (_) { return null; } })();
+  const initialLang = SUPPORTED_LANGS.includes(cookieLang)
+    ? cookieLang
+    : (SUPPORTED_LANGS.includes(legacyLang) ? legacyLang : "en");
+
+  const cookieLevel = getCookie(LEVEL_COOKIE);
+  const initialLevel = SUPPORTED_LEVELS.includes(cookieLevel) ? cookieLevel : "expert";
+
+  await loadLanguage(initialLang, !cookieLang && initialLang !== "en");
+  setUserLevel(initialLevel, false);
   initWindowManager();
   initTabCompletions();
   try {
