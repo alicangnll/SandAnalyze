@@ -1,4 +1,4 @@
-"""Sandbox job manager & environment diagnostics for SandAnalyze."""
+"""Sandbox job manager, dual-backend profiles (Qiling + Speakeasy), and report storage."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import threading
@@ -14,77 +15,113 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+
 
 ANALYSIS_PROFILES = [
     {
+        "id": "speakeasy_pe",
+        "engine": "speakeasy",
+        "name": "Windows PE / DLL / Driver (Speakeasy)",
+        "os": "Windows",
+        "archs": ["auto"],
+        "description": "Emulate Windows EXE, DLL (all exports + DllMain), or SYS drivers using Mandiant Speakeasy without needing Windows DLLs.",
+    },
+    {
         "id": "windows_sandbox",
-        "name": "Windows PE Sandbox",
+        "engine": "qiling",
+        "name": "Windows PE Sandbox (Qiling)",
         "os": "Windows",
         "archs": ["auto", "x86_64", "x86"],
-        "description": "Emulate Windows PE (.exe/.dll) binaries with automatic 32/64-bit detection, optional GetProcAddress hooking, and GDB/QDB debugging.",
+        "description": "Emulate Windows PE binaries in Qiling with QL_INTERCEPT API telemetry, rootfs DLLs, and GDB/QDB debugger support.",
     },
     {
         "id": "windows_disk",
-        "name": "Windows Disk / Raw Analyzer",
+        "engine": "qiling",
+        "name": "Windows Disk / Raw Analyzer (Qiling)",
         "os": "Windows",
         "archs": ["x86"],
         "description": "Emulate disk-level malware or raw .bin payloads with a virtualized \\\\.\\PHYSICALDRIVE mapper.",
     },
     {
         "id": "android_arm64",
-        "name": "Android ARM64",
+        "engine": "qiling",
+        "name": "Android ARM64 (Qiling)",
         "os": "Android",
         "archs": ["arm64"],
-        "description": "Emulate Android 64-bit ARM ELF binaries with FakeMaps (/proc/self/task/2000/maps) and close() syscall protection.",
+        "description": "Emulate Android 64-bit ARM ELF binaries with FakeMaps and close() syscall protection.",
     },
     {
         "id": "android_arm",
-        "name": "Android ARM (32-bit)",
+        "engine": "qiling",
+        "name": "Android ARM 32-bit (Qiling)",
         "os": "Android",
         "archs": ["arm"],
         "description": "Emulate Android 32-bit ARM ELF binaries with multithreaded Qiling OS32 profile.",
     },
     {
         "id": "ios_arm64",
-        "name": "iOS ARM64",
+        "engine": "qiling",
+        "name": "iOS ARM64 (Qiling)",
         "os": "iOS",
         "archs": ["arm64"],
-        "description": "Emulate iOS ARM64 Mach-O binaries inside the arm64_ios rootfs with syscall & memory map hooks.",
+        "description": "Emulate iOS ARM64 Mach-O binaries inside arm64_ios rootfs.",
+    },
+    {
+        "id": "macos_x86_64",
+        "engine": "qiling",
+        "name": "macOS x86_64 (Qiling)",
+        "os": "macOS",
+        "archs": ["x86_64"],
+        "description": "Emulate macOS x86_64 Mach-O binaries inside x8664_macos rootfs.",
     },
     {
         "id": "linux_x86_64",
-        "name": "Linux x86_64 ELF",
+        "engine": "qiling",
+        "name": "Linux x86_64 ELF (Qiling)",
         "os": "Linux",
         "archs": ["x86_64"],
-        "description": "Emulate Linux x86_64 ELF binaries with optional runtime memory/library patching (ql.patch).",
+        "description": "Emulate Linux x86_64 ELF binaries with optional ql.patch and state snapshots.",
     },
     {
         "id": "linux_x86",
-        "name": "Linux x86 ELF",
+        "engine": "qiling",
+        "name": "Linux x86 ELF (Qiling)",
         "os": "Linux",
         "archs": ["x86"],
         "description": "Emulate 32-bit Linux x86 ELF binaries.",
     },
     {
         "id": "linux_arm",
-        "name": "Linux ARM Static",
+        "engine": "qiling",
+        "name": "Linux ARM Static (Qiling)",
         "os": "Linux",
         "archs": ["arm"],
-        "description": "Emulate static Linux ARM ELF binaries with optional memory snapshot save/restore.",
+        "description": "Emulate static Linux ARM ELF binaries with optional state save/restore.",
     },
     {
         "id": "freebsd_x86_64",
-        "name": "FreeBSD x86_64",
+        "engine": "qiling",
+        "name": "FreeBSD x86_64 (Qiling)",
         "os": "FreeBSD",
         "archs": ["x86_64"],
-        "description": "Emulate FreeBSD x86_64 ELF binaries with dump-level instruction tracing.",
+        "description": "Emulate FreeBSD x86_64 ELF binaries.",
     },
     {
         "id": "shellcode",
-        "name": "Shellcode Runner",
+        "engine": "qiling",
+        "name": "Shellcode Runner (Qiling)",
         "os": "Multi-OS",
         "archs": ["x86", "x86_64", "arm", "arm64"],
-        "description": "Disassemble and emulate raw hex shellcode for Windows or Linux targets.",
+        "description": "Emulate raw shellcode for Linux or Windows using Qiling.",
+    },
+    {
+        "id": "speakeasy_shellcode",
+        "engine": "speakeasy",
+        "name": "Windows Shellcode (Speakeasy)",
+        "os": "Windows",
+        "archs": ["x86", "x86_64"],
+        "description": "Emulate Windows x86/x64 shellcode using Mandiant Speakeasy with full API & string telemetry.",
     },
 ]
 
@@ -92,9 +129,11 @@ ANALYSIS_PROFILES = [
 @dataclass
 class SandboxJob:
     id: str
+    engine: str
     mode: str
     target: str
     debugger: str
+    report_path: str
     status: str = "running"  # running | completed | failed | stopped
     created_at: float = field(default_factory=time.time)
     finished_at: float | None = None
@@ -106,6 +145,7 @@ class SandboxJob:
     def to_dict(self, include_logs: bool = True) -> dict[str, Any]:
         payload = {
             "id": self.id,
+            "engine": self.engine,
             "mode": self.mode,
             "target": self.target,
             "debugger": self.debugger,
@@ -114,6 +154,7 @@ class SandboxJob:
             "finished_at": self.finished_at,
             "return_code": self.return_code,
             "log_count": len(self.logs),
+            "has_report": os.path.isfile(self.report_path),
         }
         if include_logs:
             payload["logs"] = self.logs
@@ -124,14 +165,17 @@ class SandboxManager:
     def __init__(self, project_root: str) -> None:
         self.project_root = os.path.abspath(project_root)
         self.uploads_dir = os.path.join(self.project_root, "uploads")
+        self.reports_dir = os.path.join(self.project_root, "reports")
         self.rootfs_dir = os.path.join(self.project_root, "examples", "rootfs")
         self._jobs: dict[str, SandboxJob] = {}
         self._lock = threading.Lock()
         os.makedirs(self.uploads_dir, exist_ok=True)
+        os.makedirs(self.reports_dir, exist_ok=True)
 
     def get_environment_status(self) -> dict[str, Any]:
         deps = {
             "qiling": importlib.util.find_spec("qiling") is not None,
+            "speakeasy": importlib.util.find_spec("speakeasy") is not None,
             "capstone": importlib.util.find_spec("capstone") is not None,
             "pefile": importlib.util.find_spec("pefile") is not None,
             "flask": importlib.util.find_spec("flask") is not None,
@@ -168,13 +212,7 @@ class SandboxManager:
             full = os.path.join(self.uploads_dir, name)
             if os.path.isfile(full):
                 stat = os.stat(full)
-                samples.append(
-                    {
-                        "name": name,
-                        "size": stat.st_size,
-                        "modified": stat.st_mtime,
-                    }
-                )
+                samples.append({"name": name, "size": stat.st_size, "modified": stat.st_mtime})
         return samples
 
     def resolve_sample_path(self, filename: str) -> str:
@@ -189,24 +227,30 @@ class SandboxManager:
     def start_job(self, config: dict[str, Any]) -> SandboxJob:
         job_id = uuid.uuid4().hex[:10]
         mode = config.get("mode", "windows_sandbox")
-        debugger = config.get("debugger", "nodebug")
+        engine = "speakeasy" if mode.startswith("speakeasy_") else "qiling"
+        debugger = "none" if engine == "speakeasy" else config.get("debugger", "nodebug")
+        report_path = os.path.join(self.reports_dir, f"{job_id}.json")
 
         worker_cfg = dict(config)
+        worker_cfg["engine"] = engine
         worker_cfg["rootfs_base"] = self.rootfs_dir
+        worker_cfg["report_path"] = report_path
 
-        if mode != "shellcode":
+        if mode not in ("shellcode", "speakeasy_shellcode"):
             sample_name = config.get("filename", "")
             sample_path = self.resolve_sample_path(sample_name)
             worker_cfg["file_path"] = sample_path
             target_label = os.path.basename(sample_path)
         else:
-            target_label = f"shellcode ({config.get('target_os', 'linux')}/{config.get('arch', 'x86')})"
+            target_label = f"shellcode ({config.get('target_os', 'windows' if engine == 'speakeasy' else 'linux')}/{config.get('arch', 'x86')})"
 
         job = SandboxJob(
             id=job_id,
+            engine=engine,
             mode=mode,
             target=target_label,
             debugger=debugger,
+            report_path=report_path,
             config=worker_cfg,
         )
 
@@ -231,8 +275,9 @@ class SandboxManager:
         try:
             assert proc.stdout is not None
             for line in proc.stdout:
+                clean_line = ANSI_ESCAPE_RE.sub("", line).rstrip("\n")
                 with self._lock:
-                    job.logs.append(line.rstrip("\n"))
+                    job.logs.append(clean_line)
                     if len(job.logs) > 2000:
                         job.logs = job.logs[-2000:]
         finally:
@@ -250,7 +295,7 @@ class SandboxManager:
                 return None
             if job._process and job._process.poll() is None:
                 job.status = "stopped"
-                job.logs.append("[!] Terminating sandbox job by user request...")
+                job.logs.append("[!] Terminating job...")
                 job._process.terminate()
                 try:
                     job._process.wait(timeout=3)
@@ -261,6 +306,13 @@ class SandboxManager:
     def get_job(self, job_id: str) -> SandboxJob | None:
         with self._lock:
             return self._jobs.get(job_id)
+
+    def get_job_report(self, job_id: str) -> dict[str, Any] | None:
+        job = self.get_job(job_id)
+        if not job or not os.path.isfile(job.report_path):
+            return None
+        with open(job.report_path, "r", encoding="utf-8") as f:
+            return json.load(f)
 
     def list_jobs(self) -> list[dict[str, Any]]:
         with self._lock:

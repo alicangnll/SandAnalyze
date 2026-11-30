@@ -1,4 +1,5 @@
 flask
 qiling
+speakeasy-emulator
 capstone
 pefile

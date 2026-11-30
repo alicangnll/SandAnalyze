@@ -14,6 +14,7 @@
       <nav class="nav-tabs" role="tablist">
         <button class="nav-tab active" data-tab="inspector">Inspector</button>
         <button class="nav-tab" data-tab="sandbox">Sandbox</button>
+        <button class="nav-tab" data-tab="qdb">QDB</button>
         <button class="nav-tab" data-tab="shellcode">Shellcode</button>
         <button class="nav-tab" data-tab="environment">Environment</button>
       </nav>
@@ -157,7 +158,7 @@
                 <span class="field-help" id="sb-mode-desc"></span>
               </div>
 
-              <div class="row-2">
+              <div class="row-2" id="opt-qiling-arch-dbg">
                 <div class="field">
                   <label for="sb-arch">Architecture</label>
                   <select id="sb-arch">
@@ -179,7 +180,7 @@
               </div>
 
               <div class="row-2">
-                <div class="field">
+                <div class="field" id="opt-qiling-verbose">
                   <label for="sb-verbose">Verbosity</label>
                   <select id="sb-verbose">
                     <option value="debug">DEBUG</option>
@@ -195,10 +196,36 @@
                 </div>
               </div>
 
+              <div id="opt-speakeasy" class="opt-box hidden">
+                <label class="check">
+                  <input type="checkbox" id="sb-se-alleps" checked />
+                  <span>Emulate all entrypoints (DLL exports, TLS, DriverEntry)</span>
+                </label>
+                <label class="check">
+                  <input type="checkbox" id="sb-se-hammering" checked />
+                  <span>Enable API hammering detection</span>
+                </label>
+                <div class="field">
+                  <label for="sb-se-maxapi">Max API Calls (0 = default)</label>
+                  <input type="number" id="sb-se-maxapi" value="0" min="0" step="100" />
+                </div>
+              </div>
+
+              <div id="opt-qiling-common" class="opt-box">
+                <label class="check">
+                  <input type="checkbox" id="sb-telemetry" checked />
+                  <span>Capture API &amp; block telemetry (QL_INTERCEPT)</span>
+                </label>
+                <div class="field">
+                  <label for="sb-argv">Target Arguments (argv)</label>
+                  <input type="text" id="sb-argv" />
+                </div>
+              </div>
+
               <div id="opt-windows-sandbox" class="opt-box">
                 <label class="check">
                   <input type="checkbox" id="sb-hook-gpa" />
-                  <span>Hook <code>GetProcAddress</code></span>
+                  <span>Log <code>GetProcAddress</code> to console</span>
                 </label>
               </div>
 
@@ -240,12 +267,185 @@
           <div class="console-pane">
             <div class="pane-head console-head">
               <div>
-                <span>Output</span>
+                <span>Execution</span>
                 <span class="mono muted" id="active-job-meta"></span>
               </div>
-              <span class="status-tag" id="active-job-status">idle</span>
+              <div class="console-head-right">
+                <a class="btn-xs hidden" id="export-report-btn" href="#" download>Export JSON</a>
+                <span class="status-tag" id="active-job-status">idle</span>
+              </div>
             </div>
-            <pre class="console-output" id="job-console"></pre>
+            <div class="subbar">
+              <div class="subtabs">
+                <button class="jtab active" data-jtab="console">Console</button>
+                <button class="jtab" data-jtab="apis">API Calls</button>
+                <button class="jtab" data-jtab="activity">Activity</button>
+                <button class="jtab" data-jtab="memmaps">Memory Maps</button>
+                <button class="jtab" data-jtab="json">Report JSON</button>
+              </div>
+            </div>
+
+            <div class="jview active" id="jtab-console">
+              <pre class="console-output" id="job-console"></pre>
+            </div>
+
+            <div class="jview" id="jtab-apis">
+              <div class="table-scroll">
+                <table class="grid-table mono">
+                  <thead>
+                    <tr>
+                      <th style="width: 170px">API</th>
+                      <th>Arguments</th>
+                      <th style="width: 110px">Return</th>
+                      <th style="width: 100px">PC</th>
+                    </tr>
+                  </thead>
+                  <tbody id="job-apis-body">
+                    <tr><td colspan="4" class="muted">No API calls captured.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="jview" id="jtab-activity">
+              <div class="activity-scroll" id="job-activity-body">
+                <div class="empty-line">No behavioral activity recorded.</div>
+              </div>
+            </div>
+
+            <div class="jview" id="jtab-memmaps">
+              <div class="table-scroll">
+                <table class="grid-table mono">
+                  <thead>
+                    <tr>
+                      <th style="width: 110px">Start</th>
+                      <th style="width: 110px">End</th>
+                      <th style="width: 90px">Size</th>
+                      <th style="width: 70px">Perms</th>
+                      <th>Label</th>
+                    </tr>
+                  </thead>
+                  <tbody id="job-maps-body">
+                    <tr><td colspan="5" class="muted">No memory map snapshot captured.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="jview" id="jtab-json">
+              <pre class="console-output" id="job-json-view"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- QDB INTERACTIVE DEBUGGER -->
+      <section class="view" id="tab-qdb">
+        <div class="sandbox-split">
+          <div class="config-pane">
+            <div class="pane-head">New QDB Session</div>
+            <form id="qdb-form" class="form">
+              <div class="field">
+                <label for="qdb-sample">Target Binary</label>
+                <select id="qdb-sample" required></select>
+              </div>
+              <div class="field">
+                <label for="qdb-mode">Qiling Profile</label>
+                <select id="qdb-mode" required></select>
+              </div>
+              <div class="row-2">
+                <div class="field">
+                  <label for="qdb-arch">Architecture</label>
+                  <select id="qdb-arch">
+                    <option value="auto">Auto</option>
+                    <option value="x86_64">x86_64</option>
+                    <option value="x86">x86</option>
+                    <option value="arm64">ARM64</option>
+                    <option value="arm">ARM</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="qdb-argv">Arguments</label>
+                  <input type="text" id="qdb-argv" />
+                </div>
+              </div>
+              <div class="form-footer">
+                <button type="submit" class="btn btn-primary" id="qdb-start-btn">Start QDB</button>
+                <button type="button" class="btn btn-danger hidden" id="qdb-stop-btn">Stop</button>
+              </div>
+            </form>
+
+            <div class="pane-head" style="border-top: 1px solid var(--border)">
+              <span>Recorded Sessions</span>
+              <button class="btn-xs" id="qdb-refresh-btn">Refresh</button>
+            </div>
+            <div class="qdb-session-list" id="qdb-session-list">
+              <div class="empty-line">No recorded QDB sessions.</div>
+            </div>
+          </div>
+
+          <div class="console-pane">
+            <div class="pane-head console-head">
+              <div>
+                <span>QDB</span>
+                <span class="mono muted" id="qdb-active-meta"></span>
+              </div>
+              <div class="console-head-right">
+                <a class="btn-xs hidden" id="qdb-dl-cast" href="#" download>.cast</a>
+                <a class="btn-xs hidden" id="qdb-dl-log" href="#" download>.log</a>
+                <span class="status-tag" id="qdb-active-status">idle</span>
+              </div>
+            </div>
+
+            <div class="subbar">
+              <div class="subtabs">
+                <button class="qtab active" data-qtab="terminal">Terminal</button>
+                <button class="qtab" data-qtab="cast">Asciinema (.cast)</button>
+                <button class="qtab" data-qtab="log">Log (.log)</button>
+              </div>
+            </div>
+
+            <!-- Interactive Terminal -->
+            <div class="qview active" id="qtab-terminal">
+              <div class="qdb-quickbar">
+                <button class="btn-xs qdb-quick" data-cmd="r">r (regs)</button>
+                <button class="btn-xs qdb-quick" data-cmd="s">s (step)</button>
+                <button class="btn-xs qdb-quick" data-cmd="n">n (next)</button>
+                <button class="btn-xs qdb-quick" data-cmd="c">c (continue)</button>
+                <button class="btn-xs qdb-quick" data-cmd="m">m (maps)</button>
+                <button class="btn-xs qdb-quick" data-cmd="d">d (disasm)</button>
+                <button class="btn-xs qdb-quick" data-cmd="q">q (quit)</button>
+                <button class="btn-xs" id="qdb-ctrlc-btn">Ctrl+C</button>
+              </div>
+              <pre class="console-output" id="qdb-terminal-output"></pre>
+              <form id="qdb-cmd-form" class="qdb-input-bar">
+                <span class="qdb-prompt mono">qdb&gt;</span>
+                <input type="text" id="qdb-cmd-input" class="mono" placeholder="Enter QDB command..." autocomplete="off" />
+                <button type="submit" class="btn btn-primary">Send</button>
+              </form>
+            </div>
+
+            <!-- Asciinema Player -->
+            <div class="qview" id="qtab-cast">
+              <div class="cast-controls">
+                <button class="btn-xs" id="cast-play-btn">Play</button>
+                <button class="btn-xs" id="cast-pause-btn">Pause</button>
+                <button class="btn-xs" id="cast-reset-btn">Restart</button>
+                <select id="cast-speed" style="width: 72px; padding: 2px 6px;">
+                  <option value="1">1x</option>
+                  <option value="2">2x</option>
+                  <option value="4">4x</option>
+                </select>
+                <input type="range" id="cast-scrubber" min="0" max="100" value="0" />
+                <span class="mono muted" id="cast-time">0.0s / 0.0s</span>
+              </div>
+              <pre class="console-output" id="cast-screen"></pre>
+            </div>
+
+            <!-- Plain Log -->
+            <div class="qview" id="qtab-log">
+              <pre class="console-output" id="qdb-log-output"></pre>
+            </div>
           </div>
         </div>
       </section>
@@ -256,12 +456,19 @@
           <div class="config-pane">
             <div class="pane-head">Shellcode Input</div>
             <div class="form">
+              <div class="field">
+                <label for="sc-engine">Emulation Engine</label>
+                <select id="sc-engine">
+                  <option value="speakeasy">Speakeasy (Windows x86/x64)</option>
+                  <option value="qiling">Qiling (Linux / Windows)</option>
+                </select>
+              </div>
               <div class="row-2">
                 <div class="field">
                   <label for="sc-os">OS</label>
                   <select id="sc-os">
-                    <option value="linux">Linux</option>
                     <option value="windows">Windows</option>
+                    <option value="linux">Linux</option>
                   </select>
                 </div>
                 <div class="field">

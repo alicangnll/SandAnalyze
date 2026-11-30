@@ -3,23 +3,22 @@
 ## ❓ What is This? / Bu Nedir?
 
 ### ENGLISH
-**SandAnalyze** is a unified web-based binary inspection and dynamic sandbox emulation application powered by **Flask**, **Capstone**, **pefile**, and the **Qiling Framework**. It lets you statically inspect and dynamically emulate Windows, Linux, Android, iOS, and FreeBSD binaries (as well as raw shellcode) from a single WebUI with optional **GDB** and **QDB** debugging.
+**SandAnalyze** is a unified web-based binary inspection and dynamic sandbox emulation application powered by **Flask**, **Capstone**, **pefile**, **Qiling Framework**, and **Mandiant Speakeasy**. It lets you statically inspect and dynamically emulate Windows (EXE/DLL/SYS), Linux, macOS, Android, iOS, and FreeBSD binaries as well as raw shellcode from a single workbench with structured JSON behavioral reports and optional **GDB** / **QDB** debugging.
 
 ### TURKISH
-**SandAnalyze**, **Flask**, **Capstone**, **pefile** ve **Qiling Framework** tabanlı, tek bir Web arayüzü (WebUI) üzerinden Windows, Linux, Android, iOS ve FreeBSD ikili dosyalarını (ve ham shellcode'ları) hem statik olarak inceleyebileceğiniz hem de **GDB / QDB** desteğiyle dinamik olarak emüle edebileceğiniz bir analiz aracıdır.
+**SandAnalyze**, **Flask**, **Capstone**, **pefile**, **Qiling Framework** ve **Mandiant Speakeasy** tabanlı, tek bir Web arayüzü üzerinden Windows (EXE/DLL/SYS), Linux, macOS, Android, iOS ve FreeBSD ikili dosyalarını (ve ham shellcode'ları) hem statik olarak inceleyebileceğiniz hem de yapılandırılmış JSON davranış raporları ve **GDB / QDB** desteğiyle dinamik olarak emüle edebileceğiniz bir analiz aracıdır.
 
 ---
 
 ## ✨ Features / Özellikler
 
 - **Static Binary Inspector / Statik İnceleyici**: Inspect PE, ELF, Mach-O, and raw `.bin` files with MD5/SHA1/SHA256 hashes, Shannon entropy, section tables, PE imports, Capstone disassembly, searchable strings, and hex dump.
-- **Multi-Platform Qiling Sandbox / Çoklu Platform Sandbox**:
-  - **Windows PE Sandbox** (`x86` / `x86_64`) — auto architecture detection, optional `GetProcAddress` API hooking, `GDB` / `QDB` debugger support.
-  - **Windows Disk / Raw Analyzer** — virtualized `\\.\PHYSICALDRIVE{id}` (`FakeDrive`) mapper for disk-level `.bin` payloads.
-  - **Android (`ARM` / `ARM64`)** & **iOS (`ARM64`)** — `FakeMaps` (`/proc/self/task/2000/maps`) and `close()` syscall protection.
-  - **Linux (`x86`, `x86_64`, `ARM`) & FreeBSD (`x86_64`)** — runtime patching (`ql.patch`) and memory snapshot save/restore.
-- **Shellcode Lab**: Instant Capstone disassembly preview and Qiling shellcode emulation for Linux & Windows.
-- **Live Console & Job Control**: Isolated subprocess execution with live streaming logs and one-click stop.
+- **Dual-Engine Emulation / Çift Motorlu Emülasyon**:
+  - **Mandiant Speakeasy (Windows EXE / DLL / SYS / Shellcode)** — Emulates Windows binaries and all DLL exports / TLS / DriverEntry without requiring real Windows DLLs, capturing API calls, file/registry/network activity, and dynamic strings.
+  - **Qiling Framework (Multi-OS)** — Windows PE (with `QL_INTERCEPT` API telemetry & `GDB`/`QDB`), Windows Disk (`\\.\PHYSICALDRIVE` + `FakeDrive`), Android (`ARM`/`ARM64`), iOS (`ARM64`), macOS (`x86_64`), Linux (`x86`/`x86_64`/`ARM` with `ql.patch` & `ql.save()`/`restore()` snapshots), FreeBSD (`x86_64`), and multi-OS shellcode.
+- **Interactive QDB Debugger & Session Recording / İnteraktif QDB & Oturum Kaydı**: Dedicated **QDB** tab with PTY-backed interactive terminal, quick debugger buttons (`r`, `s`, `n`, `c`, `m`, `d`, `Ctrl+C`), command history, and automatic dual recording of every session into both **asciinema v2 (`.cast`)** (with built-in WebUI player + download) and plain-text **`.log`** under `sessions/`.
+- **Structured Behavioral Reports / Yapılandırılmış Raporlar**: Every job generates a normalized JSON report viewable in the WebUI (API Calls, File/Registry/Network Activity, Memory Maps, Raw JSON) with one-click JSON export.
+- **Shellcode Lab**: Instant Capstone disassembly preview and emulation via Speakeasy or Qiling.
 - **Sample Manager**: Drag-and-drop binary uploads stored in `uploads/`.
 
 ---

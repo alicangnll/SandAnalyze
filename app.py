@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import argparse
 import os
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, request, send_file
 from werkzeug.utils import secure_filename
 
 from sandanalyze import __version__
 from sandanalyze.engine import SandboxManager
 from sandanalyze.inspector import disassemble_bytes, inspect_binary
+from sandanalyze.qdb_manager import QdbManager
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -21,6 +22,7 @@ app = Flask(
 app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # 100 MB upload limit
 
 manager = SandboxManager(BASE_DIR)
+qdb_manager = QdbManager(BASE_DIR, manager.uploads_dir, manager.rootfs_dir)
 
 
 @app.route("/")
@@ -126,6 +128,117 @@ def api_stop_job(job_id: str):
     if not job:
         return jsonify({"error": "Job not found"}), 404
     return jsonify(job.to_dict(include_logs=True))
+
+
+@app.route("/api/jobs/<job_id>/report", methods=["GET"])
+def api_get_job_report(job_id: str):
+    report = manager.get_job_report(job_id)
+    if report is None:
+        return jsonify({"error": "Report not available yet"}), 404
+    return jsonify(report)
+
+
+@app.route("/api/jobs/<job_id>/report/download", methods=["GET"])
+def api_download_job_report(job_id: str):
+    job = manager.get_job(job_id)
+    if not job or not os.path.isfile(job.report_path):
+        return jsonify({"error": "Report not found"}), 404
+    return send_file(job.report_path, as_attachment=True, download_name=f"sandanalyze_{job_id}_report.json")
+
+
+# ---------------------------------------------------------------------------
+# Interactive QDB Sessions & Asciinema (.cast) / Plain Log (.log) Endpoints
+# ---------------------------------------------------------------------------
+@app.route("/api/qdb/sessions", methods=["GET"])
+def api_qdb_list_sessions():
+    return jsonify({"sessions": qdb_manager.list_sessions()})
+
+
+@app.route("/api/qdb/sessions", methods=["POST"])
+def api_qdb_start_session():
+    payload = request.get_json(silent=True) or {}
+    try:
+        sess = qdb_manager.start_session(payload)
+        return jsonify(sess.to_meta()), 201
+    except (FileNotFoundError, ValueError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Failed to start QDB session: {exc}"}), 500
+
+
+@app.route("/api/qdb/sessions/<session_id>", methods=["GET"])
+def api_qdb_get_session(session_id: str):
+    try:
+        state = qdb_manager.get_session_state(session_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if state is None:
+        return jsonify({"error": "QDB session not found"}), 404
+    return jsonify(state)
+
+
+@app.route("/api/qdb/sessions/<session_id>/input", methods=["POST"])
+def api_qdb_send_input(session_id: str):
+    payload = request.get_json(silent=True) or {}
+    try:
+        meta = qdb_manager.send_input(
+            session_id,
+            data=str(payload.get("data", "")),
+            newline=bool(payload.get("newline", True)),
+            ctrl_c=bool(payload.get("ctrl_c", False)),
+        )
+        return jsonify(meta)
+    except FileNotFoundError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except (RuntimeError, ValueError) as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/api/qdb/sessions/<session_id>/stop", methods=["POST"])
+def api_qdb_stop_session(session_id: str):
+    meta = qdb_manager.stop_session(session_id)
+    if meta is None:
+        return jsonify({"error": "Active QDB session not found"}), 404
+    return jsonify(meta)
+
+
+@app.route("/api/qdb/sessions/<session_id>", methods=["DELETE"])
+def api_qdb_delete_session(session_id: str):
+    try:
+        deleted = qdb_manager.delete_session(session_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not deleted:
+        return jsonify({"error": "QDB session not found"}), 404
+    return jsonify({"message": f"Deleted session {session_id}"})
+
+
+@app.route("/api/qdb/sessions/<session_id>/cast", methods=["GET"])
+def api_qdb_get_cast(session_id: str):
+    try:
+        cast_path = qdb_manager.get_cast_path(session_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not cast_path:
+        return jsonify({"error": "Asciinema recording not found"}), 404
+    if request.args.get("download") == "1":
+        return send_file(cast_path, as_attachment=True, download_name=f"{session_id}.cast", mimetype="application/x-asciicast")
+    parsed = qdb_manager.get_cast_parsed(session_id)
+    return jsonify(parsed)
+
+
+@app.route("/api/qdb/sessions/<session_id>/log", methods=["GET"])
+def api_qdb_get_log(session_id: str):
+    try:
+        log_path = qdb_manager.get_log_path(session_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not log_path:
+        return jsonify({"error": "Log file not found"}), 404
+    if request.args.get("download") == "1":
+        return send_file(log_path, as_attachment=True, download_name=f"{session_id}.log", mimetype="text/plain")
+    with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+        return jsonify({"id": session_id, "log": f.read()})
 
 
 def main() -> None:

@@ -11,8 +11,10 @@ __pycache__/
 venv/
 env/
 
-# Uploaded binaries & local samples
+# Uploaded binaries, generated reports, QDB sessions & local samples
 uploads/
+reports/
+sessions/
 exefiles/
 
 # Collected OS rootfs DLLs/registry

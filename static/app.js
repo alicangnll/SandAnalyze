@@ -5,6 +5,15 @@ const state = {
   inspection: null,
   activeJobId: null,
   pollTimer: null,
+  qdbSessionId: null,
+  qdbPollTimer: null,
+  qdbHistory: [],
+  qdbHistoryIdx: -1,
+  castEvents: [],
+  castDuration: 0,
+  castPlaying: false,
+  castIndex: 0,
+  castTimer: null,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -47,10 +56,27 @@ function switchTab(tabName) {
 }
 
 $$(".nav-tab").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
+
 $$(".subtab").forEach((btn) => {
   btn.addEventListener("click", () => {
     $$(".subtab").forEach((b) => b.classList.toggle("active", b === btn));
     $$(".subview").forEach((v) => v.classList.toggle("active", v.id === `subtab-${btn.dataset.subtab}`));
+  });
+});
+
+$$(".jtab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    $$(".jtab").forEach((b) => b.classList.toggle("active", b === btn));
+    $$(".jview").forEach((v) => v.classList.toggle("active", v.id === `jtab-${btn.dataset.jtab}`));
+  });
+});
+
+$$(".qtab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    $$(".qtab").forEach((b) => b.classList.toggle("active", b === btn));
+    $$(".qview").forEach((v) => v.classList.toggle("active", v.id === `qtab-${btn.dataset.qtab}`));
+    if (btn.dataset.qtab === "cast" && state.qdbSessionId) loadQdbCast(state.qdbSessionId);
+    if (btn.dataset.qtab === "log" && state.qdbSessionId) loadQdbLog(state.qdbSessionId);
   });
 });
 
@@ -63,6 +89,7 @@ async function loadEnvironment() {
 
     $("#env-status-bar").innerHTML = `
       <span class="status-item"><span class="dot ${deps.qiling ? "dot-ok" : "dot-warn"}"></span>qiling</span>
+      <span class="status-item"><span class="dot ${deps.speakeasy ? "dot-ok" : "dot-warn"}"></span>speakeasy</span>
       <span class="status-item"><span class="dot ${deps.capstone ? "dot-ok" : "dot-warn"}"></span>capstone</span>
       <span class="status-item"><span class="dot ${deps.pefile ? "dot-ok" : "dot-warn"}"></span>pefile</span>
       <span class="status-item">${escapeHtml(env.os)}</span>
@@ -70,15 +97,22 @@ async function loadEnvironment() {
 
     const modeSelect = $("#sb-mode");
     modeSelect.innerHTML = env.profiles
-      .filter((p) => p.id !== "shellcode")
+      .filter((p) => p.id !== "shellcode" && p.id !== "speakeasy_shellcode")
       .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
       .join("");
     updateProfileOptions();
+
+    const qdbMode = $("#qdb-mode");
+    qdbMode.innerHTML = env.profiles
+      .filter((p) => p.engine === "qiling" && p.id !== "shellcode")
+      .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
+      .join("");
 
     $("#env-detail-cards").innerHTML = `
       <div class="kv"><span class="k">Python</span><span class="v mono">${escapeHtml(env.python_version)}</span></div>
       <div class="kv"><span class="k">Host</span><span class="v mono">${escapeHtml(env.os)} / ${escapeHtml(env.arch)}</span></div>
       <div class="kv"><span class="k">Qiling</span><span class="v">${deps.qiling ? "Installed" : "Not installed"}</span></div>
+      <div class="kv"><span class="k">Speakeasy</span><span class="v">${deps.speakeasy ? "Installed" : "Not installed"}</span></div>
       <div class="kv"><span class="k">Capstone</span><span class="v">${deps.capstone ? "Installed" : "Not installed"}</span></div>
       <div class="kv"><span class="k">Windows DLLs</span><span class="v">${env.windows_rootfs_ready ? "Present" : "Missing"}</span></div>
     `;
@@ -94,8 +128,13 @@ async function loadEnvironment() {
 function updateProfileOptions() {
   const mode = $("#sb-mode").value;
   const profile = state.env?.profiles?.find((p) => p.id === mode);
+  const isSpeakeasy = mode.startsWith("speakeasy_");
   $("#sb-mode-desc").textContent = profile ? profile.description : "";
 
+  $("#opt-speakeasy").classList.toggle("hidden", !isSpeakeasy);
+  $("#opt-qiling-common").classList.toggle("hidden", isSpeakeasy);
+  $("#opt-qiling-arch-dbg").classList.toggle("hidden", isSpeakeasy);
+  $("#opt-qiling-verbose").classList.toggle("hidden", isSpeakeasy);
   $("#opt-windows-sandbox").classList.toggle("hidden", mode !== "windows_sandbox");
   $("#opt-windows-disk").classList.toggle("hidden", mode !== "windows_disk");
   $("#opt-linux").classList.toggle("hidden", !mode.startsWith("linux_") && !mode.startsWith("freebsd_"));
@@ -124,18 +163,19 @@ async function loadSamples() {
     $$(".file-row").forEach((el) => el.addEventListener("click", () => selectSample(el.dataset.name)));
   }
 
-  const sbSelect = $("#sb-sample");
-  const prev = sbSelect.value;
-  if (!state.samples.length) {
-    sbSelect.innerHTML = `<option value="">No uploaded binaries</option>`;
-  } else {
-    sbSelect.innerHTML = state.samples
-      .map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}</option>`)
-      .join("");
-    if (prev && state.samples.some((s) => s.name === prev)) {
-      sbSelect.value = prev;
-    } else if (state.selectedSample) {
-      sbSelect.value = state.selectedSample;
+  for (const sel of [$("#sb-sample"), $("#qdb-sample")]) {
+    const prev = sel.value;
+    if (!state.samples.length) {
+      sel.innerHTML = `<option value="">No uploaded binaries</option>`;
+    } else {
+      sel.innerHTML = state.samples
+        .map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}</option>`)
+        .join("");
+      if (prev && state.samples.some((s) => s.name === prev)) {
+        sel.value = prev;
+      } else if (state.selectedSample) {
+        sel.value = state.selectedSample;
+      }
     }
   }
 }
@@ -237,10 +277,11 @@ $("#send-to-sandbox-btn").addEventListener("click", () => {
 
   const hint = state.inspection.platform_hint;
   const arch = (state.inspection.arch || "").toLowerCase();
-  let mode = "windows_sandbox";
+  let mode = state.env?.dependencies?.speakeasy ? "speakeasy_pe" : "windows_sandbox";
   if (hint === "windows_disk") mode = "windows_disk";
   else if (hint === "android") mode = arch === "arm64" ? "android_arm64" : "android_arm";
   else if (hint === "ios") mode = "ios_arm64";
+  else if (hint === "macos") mode = "macos_x86_64";
   else if (hint === "freebsd") mode = "freebsd_x86_64";
   else if (hint === "linux") mode = arch === "arm" ? "linux_arm" : arch === "x86" ? "linux_x86" : "linux_x86_64";
 
@@ -298,7 +339,7 @@ dropzone.addEventListener("drop", (e) => {
 
 $("#refresh-samples-btn").addEventListener("click", loadSamples);
 
-/* Jobs */
+/* Jobs & Structured Reports */
 async function startJob(payload) {
   try {
     const job = await api("/api/jobs", {
@@ -309,6 +350,7 @@ async function startJob(payload) {
     state.activeJobId = job.id;
     switchTab("sandbox");
     renderJob(job);
+    clearReportViews();
     startPollingJob(job.id);
     loadJobList();
   } catch (err) {
@@ -330,6 +372,11 @@ $("#sandbox-form").addEventListener("submit", (e) => {
     debugger: $("#sb-debugger").value,
     verbose: $("#sb-verbose").value,
     timeout: Number($("#sb-timeout").value) || 0,
+    all_entrypoints: $("#sb-se-alleps").checked,
+    api_hammering: $("#sb-se-hammering").checked,
+    max_api_count: Number($("#sb-se-maxapi").value) || 0,
+    capture_telemetry: $("#sb-telemetry").checked,
+    argv: $("#sb-argv").value.trim(),
     hook_getprocaddress: $("#sb-hook-gpa").checked,
     drive_id: Number($("#sb-drive-id").value) || 0,
     patch_addr: $("#sb-patch-addr").value.trim() || null,
@@ -350,8 +397,80 @@ $("#stop-job-btn").addEventListener("click", async () => {
   }
 });
 
+function clearReportViews() {
+  $("#export-report-btn").classList.add("hidden");
+  $("#job-apis-body").innerHTML = `<tr><td colspan="4" class="muted">No API calls captured.</td></tr>`;
+  $("#job-activity-body").innerHTML = `<div class="empty-line">No behavioral activity recorded.</div>`;
+  $("#job-maps-body").innerHTML = `<tr><td colspan="5" class="muted">No memory map snapshot captured.</td></tr>`;
+  $("#job-json-view").textContent = "";
+}
+
+async function loadJobReport(jobId) {
+  try {
+    const rep = await api(`/api/jobs/${jobId}/report`);
+    const exp = $("#export-report-btn");
+    exp.href = `/api/jobs/${jobId}/report/download`;
+    exp.classList.remove("hidden");
+
+    const apis = rep.apis || [];
+    $("#job-apis-body").innerHTML = apis.length
+      ? apis
+          .map(
+            (a) => `
+            <tr>
+              <td class="asm-mnem">${escapeHtml(a.api)}</td>
+              <td>${escapeHtml(typeof a.args === "object" ? JSON.stringify(a.args) : String(a.args ?? ""))}</td>
+              <td class="muted">${escapeHtml(a.ret_val ?? "—")}</td>
+              <td class="asm-addr">${escapeHtml(a.pc ?? "—")}</td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="4" class="muted">No API calls captured.</td></tr>`;
+
+    const sections = [
+      { title: `File Access (${(rep.file_access || []).length})`, data: rep.file_access || [] },
+      { title: `Registry Access (${(rep.registry_access || []).length})`, data: rep.registry_access || [] },
+      { title: `Network Events (${(rep.network_events || []).length})`, data: rep.network_events || [] },
+      { title: `Dynamic Strings (${(rep.dynamic_strings || []).length})`, data: rep.dynamic_strings || [] },
+      { title: `Errors (${(rep.errors || []).length})`, data: rep.errors || [] },
+    ].filter((s) => s.data.length > 0);
+
+    $("#job-activity-body").innerHTML = sections.length
+      ? sections
+          .map(
+            (s) => `
+            <div class="activity-block">
+              <div class="pane-head">${escapeHtml(s.title)}</div>
+              <pre>${escapeHtml(JSON.stringify(s.data, null, 2))}</pre>
+            </div>`
+          )
+          .join("")
+      : `<div class="empty-line">No behavioral activity recorded.</div>`;
+
+    const maps = rep.memory_maps || [];
+    $("#job-maps-body").innerHTML = maps.length
+      ? maps
+          .map(
+            (m) => `
+            <tr>
+              <td class="asm-addr">${escapeHtml(m.start)}</td>
+              <td class="asm-addr">${escapeHtml(m.end)}</td>
+              <td>${formatBytes(m.size)}</td>
+              <td>${escapeHtml(m.perms)}</td>
+              <td>${escapeHtml(m.label)}</td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="5" class="muted">No memory map snapshot captured.</td></tr>`;
+
+    $("#job-json-view").textContent = JSON.stringify(rep, null, 2);
+  } catch {
+    // Report not written yet
+  }
+}
+
 function renderJob(job) {
-  $("#active-job-meta").textContent = `#${job.id} ${job.mode} ${job.target}`;
+  $("#active-job-meta").textContent = `#${job.id} [${job.engine}] ${job.mode} ${job.target}`;
   const tag = $("#active-job-status");
   tag.textContent = job.status;
   tag.className = `status-tag ${job.status}`;
@@ -360,6 +479,10 @@ function renderJob(job) {
   const term = $("#job-console");
   term.textContent = (job.logs || []).join("\n");
   term.scrollTop = term.scrollHeight;
+
+  if (job.has_report) {
+    loadJobReport(job.id);
+  }
 }
 
 function startPollingJob(jobId) {
@@ -371,6 +494,7 @@ function startPollingJob(jobId) {
       if (job.status !== "running") {
         clearInterval(state.pollTimer);
         loadJobList();
+        loadJobReport(jobId);
       }
     } catch {
       clearInterval(state.pollTimer);
@@ -401,6 +525,7 @@ async function loadJobList() {
       el.addEventListener("click", async () => {
         const job = await api(`/api/jobs/${el.dataset.job}`);
         state.activeJobId = job.id;
+        clearReportViews();
         renderJob(job);
         switchTab("sandbox");
         if (job.status === "running") startPollingJob(job.id);
@@ -449,9 +574,11 @@ $("#sc-run-btn").addEventListener("click", () => {
     showToast("Enter hex bytes first.");
     return;
   }
+  const engine = $("#sc-engine").value;
   startJob({
-    mode: "shellcode",
-    target_os: $("#sc-os").value,
+    mode: engine === "speakeasy" ? "speakeasy_shellcode" : "shellcode",
+    engine,
+    target_os: engine === "speakeasy" ? "windows" : $("#sc-os").value,
     arch: $("#sc-arch").value,
     shellcode_hex: hex,
     debugger: "nodebug",
@@ -460,7 +587,301 @@ $("#sc-run-btn").addEventListener("click", () => {
   });
 });
 
+/* QDB Interactive Debugger & Asciinema (.cast) / Log (.log) */
+async function loadQdbSessions() {
+  try {
+    const data = await api("/api/qdb/sessions");
+    const sessions = data.sessions || [];
+    const list = $("#qdb-session-list");
+    if (!sessions.length) {
+      list.innerHTML = `<div class="empty-line">No recorded QDB sessions.</div>`;
+      return;
+    }
+    list.innerHTML = sessions
+      .map(
+        (s) => `
+        <div class="qdb-session-row ${state.qdbSessionId === s.id ? "active" : ""}" data-sid="${escapeHtml(s.id)}">
+          <div class="qdb-session-meta">
+            <span class="file-name">${escapeHtml(s.target)}</span>
+            <span class="qdb-session-sub">${escapeHtml(s.mode)} · ${s.duration}s · ${s.command_count || 0} cmds</span>
+          </div>
+          <div class="qdb-session-actions">
+            <span class="status-tag ${escapeHtml(s.status)}">${escapeHtml(s.status)}</span>
+            <button class="btn-xs qdb-del-btn" data-del="${escapeHtml(s.id)}" title="Delete session">x</button>
+          </div>
+        </div>`
+      )
+      .join("");
+
+    $$(".qdb-session-row").forEach((row) =>
+      row.addEventListener("click", (e) => {
+        if (e.target.closest(".qdb-del-btn")) return;
+        selectQdbSession(row.dataset.sid);
+      })
+    );
+    $$(".qdb-del-btn").forEach((btn) =>
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const sid = btn.dataset.del;
+        if (!confirm(`Delete recorded session ${sid}?`)) return;
+        try {
+          await api(`/api/qdb/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
+          if (state.qdbSessionId === sid) {
+            state.qdbSessionId = null;
+            clearInterval(state.qdbPollTimer);
+            pauseCast();
+            $("#qdb-terminal-output").textContent = "";
+            $("#cast-screen").textContent = "";
+            $("#qdb-log-output").textContent = "";
+            $("#qdb-active-meta").textContent = "";
+            $("#qdb-active-status").textContent = "idle";
+            $("#qdb-dl-cast").classList.add("hidden");
+            $("#qdb-dl-log").classList.add("hidden");
+          }
+          loadQdbSessions();
+        } catch (err) {
+          showToast(`Delete failed: ${err.message}`);
+        }
+      })
+    );
+  } catch {
+    // ignore
+  }
+}
+
+async function selectQdbSession(sid) {
+  state.qdbSessionId = sid;
+  pauseCast();
+  $$(".qdb-session-row").forEach((el) => el.classList.toggle("active", el.dataset.sid === sid));
+
+  try {
+    const s = await api(`/api/qdb/sessions/${encodeURIComponent(sid)}`);
+    renderQdbSession(s);
+    loadQdbCast(sid);
+    loadQdbLog(sid);
+    if (s.status === "running") {
+      startPollingQdb(sid);
+    } else {
+      clearInterval(state.qdbPollTimer);
+    }
+  } catch (err) {
+    showToast(`Failed to load QDB session: ${err.message}`);
+  }
+}
+
+function renderQdbSession(s) {
+  $("#qdb-active-meta").textContent = `${s.id} · ${s.target} (${s.mode})`;
+  const tag = $("#qdb-active-status");
+  tag.textContent = s.status;
+  tag.className = `status-tag ${s.status}`;
+  $("#qdb-stop-btn").classList.toggle("hidden", s.status !== "running");
+
+  const castLink = $("#qdb-dl-cast");
+  const logLink = $("#qdb-dl-log");
+  if (s.has_cast) {
+    castLink.href = `/api/qdb/sessions/${encodeURIComponent(s.id)}/cast?download=1`;
+    castLink.classList.remove("hidden");
+  }
+  if (s.has_log) {
+    logLink.href = `/api/qdb/sessions/${encodeURIComponent(s.id)}/log?download=1`;
+    logLink.classList.remove("hidden");
+  }
+
+  const term = $("#qdb-terminal-output");
+  const nearBottom = term.scrollHeight - term.scrollTop - term.clientHeight < 40;
+  term.textContent = s.output || "";
+  if (nearBottom) term.scrollTop = term.scrollHeight;
+}
+
+function startPollingQdb(sid) {
+  clearInterval(state.qdbPollTimer);
+  state.qdbPollTimer = setInterval(async () => {
+    try {
+      const s = await api(`/api/qdb/sessions/${encodeURIComponent(sid)}`);
+      if (state.qdbSessionId === sid) renderQdbSession(s);
+      if (s.status !== "running") {
+        clearInterval(state.qdbPollTimer);
+        loadQdbSessions();
+        loadQdbCast(sid);
+        loadQdbLog(sid);
+      }
+    } catch {
+      clearInterval(state.qdbPollTimer);
+    }
+  }, 500);
+}
+
+$("#qdb-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const sample = $("#qdb-sample").value;
+  if (!sample) {
+    showToast("Upload and select a target binary first.");
+    return;
+  }
+  try {
+    const sess = await api("/api/qdb/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: sample,
+        mode: $("#qdb-mode").value,
+        arch: $("#qdb-arch").value,
+        argv: $("#qdb-argv").value.trim(),
+      }),
+    });
+    state.qdbSessionId = sess.id;
+    await loadQdbSessions();
+    await selectQdbSession(sess.id);
+    $("#qdb-cmd-input").focus();
+  } catch (err) {
+    showToast(`QDB start failed: ${err.message}`);
+  }
+});
+
+$("#qdb-stop-btn").addEventListener("click", async () => {
+  if (!state.qdbSessionId) return;
+  try {
+    await api(`/api/qdb/sessions/${encodeURIComponent(state.qdbSessionId)}/stop`, { method: "POST" });
+    await selectQdbSession(state.qdbSessionId);
+    loadQdbSessions();
+  } catch (err) {
+    showToast(`Stop failed: ${err.message}`);
+  }
+});
+
+$("#qdb-refresh-btn").addEventListener("click", loadQdbSessions);
+
+async function sendQdbCommand(cmd, opts = {}) {
+  if (!state.qdbSessionId) {
+    showToast("No active QDB session.");
+    return;
+  }
+  try {
+    await api(`/api/qdb/sessions/${encodeURIComponent(state.qdbSessionId)}/input`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ data: cmd, newline: true, ctrl_c: !!opts.ctrl_c }),
+    });
+    if (cmd && !opts.ctrl_c) {
+      state.qdbHistory.push(cmd);
+      state.qdbHistoryIdx = state.qdbHistory.length;
+    }
+  } catch (err) {
+    showToast(`Input failed: ${err.message}`);
+  }
+}
+
+$("#qdb-cmd-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const inp = $("#qdb-cmd-input");
+  const cmd = inp.value;
+  inp.value = "";
+  sendQdbCommand(cmd);
+});
+
+$("#qdb-cmd-input").addEventListener("keydown", (e) => {
+  if (e.key === "ArrowUp" && state.qdbHistory.length) {
+    e.preventDefault();
+    state.qdbHistoryIdx = Math.max(0, state.qdbHistoryIdx - 1);
+    e.target.value = state.qdbHistory[state.qdbHistoryIdx] || "";
+  } else if (e.key === "ArrowDown") {
+    e.preventDefault();
+    state.qdbHistoryIdx = Math.min(state.qdbHistory.length, state.qdbHistoryIdx + 1);
+    e.target.value = state.qdbHistory[state.qdbHistoryIdx] || "";
+  }
+});
+
+$$(".qdb-quick").forEach((btn) =>
+  btn.addEventListener("click", () => sendQdbCommand(btn.dataset.cmd))
+);
+$("#qdb-ctrlc-btn").addEventListener("click", () => sendQdbCommand("", { ctrl_c: true }));
+
+/* Built-in Asciinema v2 (.cast) Player & Log Viewer */
+async function loadQdbCast(sid) {
+  pauseCast();
+  try {
+    const data = await api(`/api/qdb/sessions/${encodeURIComponent(sid)}/cast`);
+    state.castEvents = data.events || [];
+    state.castDuration = state.castEvents.length ? state.castEvents[state.castEvents.length - 1][0] : 0;
+    state.castIndex = state.castEvents.length;
+    renderCastUpTo(state.castIndex);
+  } catch {
+    state.castEvents = [];
+    state.castDuration = 0;
+    $("#cast-screen").textContent = "";
+    $("#cast-time").textContent = "0.0s / 0.0s";
+  }
+}
+
+function renderCastUpTo(idx) {
+  const out = [];
+  for (let i = 0; i < Math.min(idx, state.castEvents.length); i++) {
+    const [, type, text] = state.castEvents[i];
+    if (type === "o") out.push(text);
+    else if (type === "i") out.push(text);
+  }
+  const scr = $("#cast-screen");
+  scr.textContent = out.join("");
+  scr.scrollTop = scr.scrollHeight;
+
+  const curT = idx > 0 && state.castEvents[idx - 1] ? state.castEvents[idx - 1][0] : 0;
+  $("#cast-time").textContent = `${curT.toFixed(1)}s / ${state.castDuration.toFixed(1)}s`;
+  $("#cast-scrubber").value = state.castEvents.length ? Math.round((idx / state.castEvents.length) * 100) : 0;
+}
+
+function pauseCast() {
+  state.castPlaying = false;
+  clearTimeout(state.castTimer);
+}
+
+function playCastStep() {
+  if (!state.castPlaying) return;
+  if (state.castIndex >= state.castEvents.length) {
+    pauseCast();
+    return;
+  }
+  const prevT = state.castIndex > 0 ? state.castEvents[state.castIndex - 1][0] : 0;
+  const nextT = state.castEvents[state.castIndex][0];
+  const speed = Number($("#cast-speed").value) || 1;
+  const delayMs = Math.min(2000, Math.max(15, ((nextT - prevT) * 1000) / speed));
+
+  state.castTimer = setTimeout(() => {
+    state.castIndex += 1;
+    renderCastUpTo(state.castIndex);
+    playCastStep();
+  }, delayMs);
+}
+
+$("#cast-play-btn").addEventListener("click", () => {
+  if (!state.castEvents.length) return;
+  if (state.castIndex >= state.castEvents.length) state.castIndex = 0;
+  renderCastUpTo(state.castIndex);
+  state.castPlaying = true;
+  playCastStep();
+});
+$("#cast-pause-btn").addEventListener("click", pauseCast);
+$("#cast-reset-btn").addEventListener("click", () => {
+  pauseCast();
+  state.castIndex = 0;
+  renderCastUpTo(0);
+});
+$("#cast-scrubber").addEventListener("input", (e) => {
+  pauseCast();
+  const pct = Number(e.target.value) / 100;
+  state.castIndex = Math.round(pct * state.castEvents.length);
+  renderCastUpTo(state.castIndex);
+});
+
+async function loadQdbLog(sid) {
+  try {
+    const data = await api(`/api/qdb/sessions/${encodeURIComponent(sid)}/log`);
+    $("#qdb-log-output").textContent = data.log || "";
+  } catch {
+    $("#qdb-log-output").textContent = "";
+  }
+}
+
 /* Init */
 (async function init() {
-  await Promise.all([loadEnvironment(), loadSamples(), loadJobList()]);
+  await Promise.all([loadEnvironment(), loadSamples(), loadJobList(), loadQdbSessions()]);
 })();

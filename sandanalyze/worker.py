@@ -1,11 +1,7 @@
-"""Isolated Qiling worker executed as a subprocess by sandanalyze.engine.
+"""Isolated emulation worker supporting both Qiling Framework and Mandiant Speakeasy.
 
-Consolidates all emulation profiles previously spread across:
-- classes/Windows_X86_64.py
-- classes/Linux_X86_64.py
-- classes/Linux_ARM.py
-- classes/Android.py
-- classes/iOS.py
+Produces a unified behavioral JSON report (API calls, file/registry/network activity,
+memory maps, dynamic strings, and execution statistics) alongside live console output.
 """
 
 from __future__ import annotations
@@ -13,10 +9,79 @@ from __future__ import annotations
 import json
 import os
 import platform
+import shlex
 import shutil
 import sys
+import time
 from collections import defaultdict
 from typing import Any
+
+
+WINDOWS_MONITORED_APIS = [
+    "LoadLibraryA",
+    "LoadLibraryW",
+    "LoadLibraryExA",
+    "LoadLibraryExW",
+    "GetProcAddress",
+    "VirtualAlloc",
+    "VirtualProtect",
+    "CreateFileA",
+    "CreateFileW",
+    "WriteFile",
+    "DeleteFileA",
+    "DeleteFileW",
+    "RegOpenKeyExA",
+    "RegOpenKeyExW",
+    "RegSetValueExA",
+    "RegSetValueExW",
+    "CreateProcessA",
+    "CreateProcessW",
+    "WinExec",
+    "ShellExecuteA",
+    "ShellExecuteW",
+    "InternetOpenA",
+    "InternetOpenW",
+    "InternetOpenUrlA",
+    "InternetOpenUrlW",
+    "URLDownloadToFileA",
+    "URLDownloadToFileW",
+    "WSAStartup",
+    "connect",
+]
+
+
+def _write_report(report_path: str | None, report: dict[str, Any]) -> None:
+    if not report_path:
+        return
+    os.makedirs(os.path.dirname(report_path), exist_ok=True)
+    with open(report_path, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2, default=str)
+
+
+def _new_report(engine: str, mode: str, target: str) -> dict[str, Any]:
+    return {
+        "engine": engine,
+        "mode": mode,
+        "target": target,
+        "host_os": platform.system(),
+        "timestamp": time.time(),
+        "summary": {
+            "api_count": 0,
+            "file_events": 0,
+            "registry_events": 0,
+            "network_events": 0,
+            "basic_blocks": 0,
+            "entry_points": 0,
+        },
+        "apis": [],
+        "file_access": [],
+        "registry_access": [],
+        "network_events": [],
+        "dynamic_strings": [],
+        "memory_maps": [],
+        "entry_points": [],
+        "errors": [],
+    }
 
 
 def _ensure_bin_copy(src_path: str, rootfs: str) -> str:
@@ -44,51 +109,185 @@ def _apply_debugger(ql: Any, debugger: str | None) -> None:
         ql.debugger = str(debugger)
 
 
-def _patch_imports_guard() -> None:
-    """Make the PE loader tolerate DLLs with an unparseable import directory.
-
-    Some PE files (e.g. recent wine-built system DLLs, and rare real Windows
-    ones) declare an import directory whose contents pefile cannot turn into
-    DIRECTORY_ENTRY_IMPORT. Qiling's init_imports crashes with AttributeError
-    on those, aborting emulation. Wrap it so the import stage is skipped
-    instead. The failure happens before the first import is processed, so no
-    partial IAT state needs to be undone.
-    """
-    from qiling.loader import pe as ql_pe
-
-    if getattr(ql_pe.Process.init_imports, "_imports_guard", False):
-        return
-    original = ql_pe.Process.init_imports
-
-    def init_imports_safe(self, pe: Any, is_driver: bool) -> None:
-        try:
-            return original(self, pe, is_driver)
-        except AttributeError as exc:
-            if "DIRECTORY_ENTRY_IMPORT" not in str(exc):
-                raise
-            self.ql.log.debug("Import directory present but not parseable by pefile; skipping imports")
-
-    init_imports_safe._imports_guard = True  # type: ignore[attr-defined]
-    ql_pe.Process.init_imports = init_imports_safe  # type: ignore[method-assign]
-
-
-def run_job(config: dict[str, Any]) -> int:
+def _patch_qiling_pe_loader() -> None:
+    """Guard Qiling's QlLoaderPE.init_imports against DLLs without DIRECTORY_ENTRY_IMPORT (e.g. ntdll.dll)."""
     try:
-        from qiling import Qiling
-        from qiling.const import QL_ARCH, QL_OS, QL_VERBOSE
-        from qiling.os.mapper import QlFsMappedObject
+        from qiling.loader.pe import QlLoaderPE  # type: ignore
+
+        orig_init_imports = QlLoaderPE.init_imports
+        if getattr(orig_init_imports, "_sandanalyze_patched", False):
+            return
+
+        def safe_init_imports(self: Any, pe: Any, *args: Any, **kwargs: Any):
+            if not hasattr(pe, "DIRECTORY_ENTRY_IMPORT"):
+                return
+            return orig_init_imports(self, pe, *args, **kwargs)
+
+        safe_init_imports._sandanalyze_patched = True  # type: ignore[attr-defined]
+        QlLoaderPE.init_imports = safe_init_imports
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Mandiant Speakeasy Backend (Windows PE / DLL / SYS / Shellcode)
+# ---------------------------------------------------------------------------
+def _run_speakeasy(config: dict[str, Any]) -> int:
+    mode = config["mode"]
+    target = os.path.basename(config.get("file_path", "shellcode"))
+    report = _new_report("speakeasy", mode, target)
+
+    try:
+        import speakeasy  # type: ignore
+        from speakeasy.winenv import arch as e_arch  # type: ignore
     except ImportError as exc:
-        print(
-            f"[!] Qiling Framework is not installed in this Python environment ({sys.executable}).\n"
-            f"    ImportError: {exc}\n"
-            "    Install it with: pip install qiling pefile capstone\n"
-            "    Note: Static inspection (PE/ELF/Mach-O headers, Capstone disassembly, strings, hex dump) "
-            "works without Qiling.",
-            flush=True,
+        msg = (
+            f"Speakeasy is not installed in this Python environment ({sys.executable}). "
+            f"Install with: pip install speakeasy-emulator ({exc})"
         )
+        print(f"[!] {msg}", flush=True)
+        report["errors"].append(msg)
+        _write_report(config.get("report_path"), report)
         return 2
 
-    _patch_imports_guard()
+    se_config: dict[str, Any] = {}
+    timeout_ms = int(config.get("timeout", 0) or 0)
+    if timeout_ms > 0:
+        se_config["timeout"] = max(1, timeout_ms // 1000)
+    max_api_count = int(config.get("max_api_count", 0) or 0)
+    if max_api_count > 0:
+        se_config["max_api_count"] = max_api_count
+    if config.get("api_hammering"):
+        se_config["api_hammering"] = {"enabled": True}
+
+    print(f"[*] Initializing Speakeasy emulator | mode={mode} | target={target}", flush=True)
+    se = speakeasy.Speakeasy(config=se_config or None)
+
+    try:
+        if mode == "speakeasy_pe":
+            src = config["file_path"]
+            all_eps = bool(config.get("all_entrypoints", True))
+            print(f"[*] Loading PE module: {src} (all_entrypoints={all_eps})", flush=True)
+            module = se.load_module(path=src)
+            se.run_module(module, all_entrypoints=all_eps)
+        elif mode == "speakeasy_shellcode":
+            hex_str = (config.get("shellcode_hex") or "").replace(" ", "").replace("\\x", "").replace("0x", "").strip()
+            if not hex_str:
+                raise ValueError("Shellcode hex payload is empty.")
+            raw = bytes.fromhex(hex_str)
+            arch_str = (config.get("arch") or "x86").lower()
+            se_arch = e_arch.ARCH_AMD64 if arch_str in ("x86_64", "amd64", "64") else e_arch.ARCH_X86
+            print(f"[*] Loading {len(raw)} bytes of Windows shellcode ({arch_str})", flush=True)
+            sc_addr = se.load_shellcode(None, se_arch, data=raw)
+            se.run_shellcode(sc_addr)
+        else:
+            raise ValueError(f"Unsupported Speakeasy mode: {mode}")
+
+        raw_report = se.get_report() or {}
+        _normalize_speakeasy_report(raw_report, report)
+        print(
+            f"[+] Speakeasy finished | APIs={report['summary']['api_count']} "
+            f"| Files={report['summary']['file_events']} "
+            f"| Registry={report['summary']['registry_events']} "
+            f"| Network={report['summary']['network_events']}",
+            flush=True,
+        )
+        return 0
+    except Exception as exc:
+        err = f"{type(exc).__name__}: {exc}"
+        print(f"[!] Speakeasy error: {err}", flush=True)
+        report["errors"].append(err)
+        try:
+            raw_report = se.get_report() or {}
+            _normalize_speakeasy_report(raw_report, report)
+        except Exception:
+            pass
+        return 1
+    finally:
+        try:
+            se.shutdown()
+        except Exception:
+            pass
+        _write_report(config.get("report_path"), report)
+
+
+def _normalize_speakeasy_report(raw: dict[str, Any], out: dict[str, Any]) -> None:
+    eps = raw.get("entry_points", [])
+    out["entry_points"] = [
+        {
+            "type": ep.get("ep_type", "unknown"),
+            "start_addr": ep.get("start_addr"),
+            "ret_val": ep.get("ret_val"),
+            "error": ep.get("error"),
+        }
+        for ep in eps
+    ]
+
+    for ep in eps:
+        ep_label = ep.get("ep_type", "ep")
+        for api in ep.get("apis", []):
+            out["apis"].append(
+                {
+                    "api": api.get("api_name", ""),
+                    "args": api.get("args", []),
+                    "ret_val": api.get("ret_val"),
+                    "pc": api.get("pc"),
+                    "context": ep_label,
+                }
+            )
+        for fa in ep.get("file_access", []):
+            out["file_access"].append(fa)
+        for ra in ep.get("registry_access", []):
+            out["registry_access"].append(ra)
+        net = ep.get("network_events", {})
+        if isinstance(net, dict):
+            for kind, events in net.items():
+                if isinstance(events, list):
+                    for ev in events:
+                        out["network_events"].append({"type": kind, **ev} if isinstance(ev, dict) else {"type": kind, "value": ev})
+        elif isinstance(net, list):
+            out["network_events"].extend(net)
+
+    strings = raw.get("strings", {})
+    if isinstance(strings, dict):
+        dyn: list[str] = []
+        for grp in ("ansi", "unicode"):
+            for item in strings.get(grp, [])[:200]:
+                dyn.append(item.get("string", str(item)) if isinstance(item, dict) else str(item))
+        out["dynamic_strings"] = dyn
+
+    out["summary"].update(
+        {
+            "api_count": len(out["apis"]),
+            "file_events": len(out["file_access"]),
+            "registry_events": len(out["registry_access"]),
+            "network_events": len(out["network_events"]),
+            "entry_points": len(out["entry_points"]),
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
+# Qiling Framework Backend (Multi-OS & Architecture)
+# ---------------------------------------------------------------------------
+def _run_qiling(config: dict[str, Any]) -> int:
+    mode = config["mode"]
+    target = os.path.basename(config.get("file_path", "shellcode"))
+    report = _new_report("qiling", mode, target)
+
+    try:
+        from qiling import Qiling
+        from qiling.const import QL_ARCH, QL_INTERCEPT, QL_OS, QL_VERBOSE
+        from qiling.os.mapper import QlFsMappedObject
+    except ImportError as exc:
+        msg = (
+            f"Qiling Framework is not installed in this Python environment ({sys.executable}). "
+            f"Install with: pip install qiling pefile capstone ({exc})"
+        )
+        print(f"[!] {msg}", flush=True)
+        report["errors"].append(msg)
+        _write_report(config.get("report_path"), report)
+        return 2
 
     class FakeDrive(QlFsMappedObject):
         def read(self, size: int) -> bytes:
@@ -119,189 +318,266 @@ def run_job(config: dict[str, Any]) -> int:
         def close(self) -> int:
             return 0
 
-    mode = config["mode"]
     debugger = config.get("debugger", "nodebug")
     verbose = _parse_verbosity(config.get("verbose", "debug"), QL_VERBOSE)
     timeout = int(config.get("timeout", 0) or 0)
     rootfs_base = config.get("rootfs_base", "examples/rootfs")
+    extra_args = shlex.split(config.get("argv") or "")
+    capture_telemetry = bool(config.get("capture_telemetry", True))
+    block_counter = {"count": 0}
 
-    print(f"[*] Starting SandAnalyze job | mode={mode} | debugger={debugger} | host={platform.system()}", flush=True)
+    def attach_telemetry(ql_inst: Qiling, is_windows: bool = False) -> None:
+        if not capture_telemetry:
+            return
 
-    # 1. Windows PE Sandbox (x86 / x86_64)
-    if mode == "windows_sandbox":
-        src = config["file_path"]
-        arch_choice = config.get("arch", "auto")
-        if arch_choice == "auto":
-            from sandanalyze.inspector import inspect_binary
+        def _on_block(_ql: Qiling, _addr: int, _size: int) -> None:
+            block_counter["count"] += 1
 
-            meta = inspect_binary(src)
-            arch_choice = "x86_64" if meta.get("bits") == 64 else "x86"
-            print(f"[+] Detected PE architecture: {arch_choice} ({meta.get('bits')}-bit)", flush=True)
+        try:
+            ql_inst.hook_block(_on_block)
+        except Exception:
+            pass
 
-        ql_arch = QL_ARCH.X8664 if arch_choice == "x86_64" else QL_ARCH.X86
-        rootfs = config.get("rootfs") or os.path.join(
-            rootfs_base, "x8664_windows" if arch_choice == "x86_64" else "x86_windows"
+        if is_windows:
+            for api_name in WINDOWS_MONITORED_APIS:
+                def _make_hook(name: str):
+                    def _hook(_ql: Qiling, address: int, params: dict[str, Any]):
+                        entry = {
+                            "api": name,
+                            "args": {k: str(v) for k, v in (params or {}).items()},
+                            "ret_val": None,
+                            "pc": hex(address) if isinstance(address, int) else str(address),
+                            "context": "qiling",
+                        }
+                        if len(report["apis"]) < 1000:
+                            report["apis"].append(entry)
+                        if "File" in name:
+                            report["file_access"].append({"api": name, "params": entry["args"]})
+                        elif "Reg" in name:
+                            report["registry_access"].append({"api": name, "params": entry["args"]})
+                        elif any(k in name for k in ("Internet", "URL", "WSA", "connect")):
+                            report["network_events"].append({"type": name, "params": entry["args"]})
+                        return address, params
+
+                    return _hook
+
+                try:
+                    ql_inst.os.set_api(api_name, _make_hook(api_name), QL_INTERCEPT.ENTER)
+                except Exception:
+                    pass
+
+    def capture_mem_maps(ql_inst: Qiling) -> None:
+        try:
+            maps = []
+            for item in ql_inst.mem.get_mapinfo():
+                lbound, ubound, perms, label = item[0], item[1], item[2], item[3]
+                maps.append(
+                    {
+                        "start": f"0x{lbound:08x}",
+                        "end": f"0x{ubound:08x}",
+                        "size": ubound - lbound,
+                        "perms": str(perms),
+                        "label": str(label),
+                    }
+                )
+            report["memory_maps"] = maps
+        except Exception:
+            pass
+
+    print(f"[*] Starting Qiling | mode={mode} | debugger={debugger} | host={platform.system()}", flush=True)
+    _patch_qiling_pe_loader()
+    ql: Any = None
+
+    try:
+        # 1. Windows PE Sandbox
+        if mode == "windows_sandbox":
+            src = config["file_path"]
+            arch_choice = config.get("arch", "auto")
+            if arch_choice == "auto":
+                from sandanalyze.inspector import inspect_binary
+
+                meta = inspect_binary(src)
+                arch_choice = "x86_64" if meta.get("bits") == 64 else "x86"
+                print(f"[+] Detected PE architecture: {arch_choice}", flush=True)
+
+            ql_arch = QL_ARCH.X8664 if arch_choice == "x86_64" else QL_ARCH.X86
+            rootfs = config.get("rootfs") or os.path.join(
+                rootfs_base, "x8664_windows" if arch_choice == "x86_64" else "x86_windows"
+            )
+            target_bin = _ensure_bin_copy(src, rootfs)
+            ql = Qiling([target_bin, *extra_args], rootfs, archtype=ql_arch, ostype=QL_OS.WINDOWS, verbose=verbose)
+            attach_telemetry(ql, is_windows=True)
+            if config.get("hook_getprocaddress"):
+                def _hook_gpa(_ql: Qiling, addr: int, params: dict[str, Any]):
+                    print(f"[HOOK] GetProcAddress -> {params}", flush=True)
+                    return addr, params
+
+                ql.os.set_api("GetProcAddress", _hook_gpa, QL_INTERCEPT.ENTER)
+            _apply_debugger(ql, debugger)
+            ql.run(timeout=timeout) if timeout > 0 else ql.run()
+
+        # 2. Windows Disk / Raw Binary
+        elif mode == "windows_disk":
+            src = config["file_path"]
+            drive_id = int(config.get("drive_id", 0))
+            rootfs = config.get("rootfs") or os.path.join(rootfs_base, "x86_windows")
+            target_bin = _ensure_bin_copy(src, rootfs)
+            print(f"[*] Mapping \\\\.\\PHYSICALDRIVE{drive_id} -> FakeDrive", flush=True)
+            ql = Qiling([target_bin, *extra_args], rootfs, archtype=QL_ARCH.X86, ostype=QL_OS.WINDOWS, verbose=verbose)
+            ql.add_fs_mapper(rf"\\.\PHYSICALDRIVE{drive_id}", FakeDrive())
+            attach_telemetry(ql, is_windows=True)
+            _apply_debugger(ql, debugger)
+            ql.run(timeout=timeout or 5000)
+
+        # 3. Android (ARM / ARM64)
+        elif mode in ("android_arm64", "android_arm"):
+            from qiling.os.posix import syscall
+
+            src = config["file_path"]
+            is_64 = mode == "android_arm64"
+            rootfs = config.get("rootfs") or os.path.join(rootfs_base, "arm64_android6")
+            target_bin = _ensure_bin_copy(src, rootfs)
+
+            def my_syscall_close(ql_inst: Qiling, fd: int) -> int:
+                return 0 if fd in (0, 1, 2) else syscall.ql_syscall_close(ql_inst, fd)
+
+            env = {"ANDROID_DATA": "/data", "ANDROID_ROOT": "/system"}
+            profile_key = "OS64" if is_64 else "OS32"
+            ql = Qiling(
+                [target_bin, *extra_args],
+                rootfs,
+                env=env,
+                profile={profile_key: {"mmap_address": 0x68000000}},
+                multithread=True,
+                verbose=verbose,
+            )
+            ql.os.set_syscall("close", my_syscall_close)
+            ql.add_fs_mapper("/proc/self/task/2000/maps", FakeMaps(ql))
+            attach_telemetry(ql)
+            _apply_debugger(ql, debugger)
+            ql.run(timeout=timeout) if timeout > 0 else ql.run()
+
+        # 4. iOS (ARM64) & macOS (x86_64)
+        elif mode in ("ios_arm64", "macos_x86_64"):
+            from qiling.os.posix import syscall
+
+            src = config["file_path"]
+            default_rtfs = "arm64_ios" if mode == "ios_arm64" else "x8664_macos"
+            rootfs = config.get("rootfs") or os.path.join(rootfs_base, default_rtfs)
+            target_bin = _ensure_bin_copy(src, rootfs)
+
+            kwargs: dict[str, Any] = {"verbose": verbose}
+            if mode == "ios_arm64":
+                kwargs["profile"] = {"OS64": {"mmap_address": 0x68000000}}
+                kwargs["multithread"] = True
+
+            ql = Qiling([target_bin, *extra_args], rootfs, **kwargs)
+            if mode == "ios_arm64":
+                def my_syscall_close(ql_inst: Qiling, fd: int) -> int:
+                    return 0 if fd in (0, 1, 2) else syscall.ql_syscall_close(ql_inst, fd)
+
+                ql.os.set_syscall("close", my_syscall_close)
+                ql.add_fs_mapper("/proc/self/task/2000/maps", FakeMaps(ql))
+            attach_telemetry(ql)
+            _apply_debugger(ql, debugger)
+            ql.run(timeout=timeout) if timeout > 0 else ql.run()
+
+        # 5. Linux / FreeBSD
+        elif mode in ("linux_x86_64", "linux_x86", "linux_arm", "freebsd_x86_64"):
+            src = config["file_path"]
+            default_rootfs = {
+                "linux_x86_64": "x8664_linux",
+                "linux_x86": "x86_linux",
+                "linux_arm": "arm_linux",
+                "freebsd_x86_64": "x8664_freebsd",
+            }[mode]
+            rootfs = config.get("rootfs") or os.path.join(rootfs_base, default_rootfs)
+            target_bin = _ensure_bin_copy(src, rootfs)
+
+            kwargs = {"verbose": verbose}
+            if mode == "linux_x86":
+                kwargs["ostype"] = QL_OS.LINUX
+                kwargs["archtype"] = QL_ARCH.X86
+
+            ql = Qiling([target_bin, *extra_args], rootfs, **kwargs)
+
+            patch_addr = config.get("patch_addr")
+            patch_hex = config.get("patch_hex")
+            patch_target = config.get("patch_target")
+            if patch_addr and patch_hex:
+                addr_int = int(str(patch_addr), 0)
+                patch_bytes = bytes.fromhex(patch_hex.replace(" ", ""))
+                print(f"[*] Applying patch at {hex(addr_int)} ({len(patch_bytes)} bytes)", flush=True)
+                if patch_target:
+                    ql.patch(addr_int, patch_bytes, target=patch_target)
+                else:
+                    ql.patch(addr_int, patch_bytes)
+
+            if config.get("mem_snapshot"):
+                print("[*] Taking and restoring Qiling state snapshot...", flush=True)
+                snap = ql.save()
+                ql.restore(snap)
+
+            attach_telemetry(ql)
+            _apply_debugger(ql, debugger)
+            ql.run(timeout=timeout) if timeout > 0 else ql.run()
+
+        # 6. Shellcode (Qiling)
+        elif mode == "shellcode":
+            hex_str = (config.get("shellcode_hex") or "").replace(" ", "").replace("\\x", "").replace("0x", "").strip()
+            if not hex_str:
+                raise ValueError("Shellcode hex payload is empty.")
+            shellcode = bytes.fromhex(hex_str)
+            target_os = (config.get("target_os") or "linux").lower()
+            arch_choice = (config.get("arch") or "x86").lower()
+
+            os_map = {"windows": QL_OS.WINDOWS, "linux": QL_OS.LINUX}
+            arch_map = {
+                "x86": QL_ARCH.X86,
+                "x86_64": QL_ARCH.X8664,
+                "arm": QL_ARCH.ARM,
+                "arm64": QL_ARCH.ARM64,
+            }
+            ql_os = os_map.get(target_os, QL_OS.LINUX)
+            ql_arch = arch_map.get(arch_choice, QL_ARCH.X86)
+            default_rtfs = f"{'x8664' if arch_choice == 'x86_64' else arch_choice}_{target_os}"
+            rootfs = config.get("rootfs") or os.path.join(rootfs_base, default_rtfs)
+
+            print(f"[*] Running {len(shellcode)} bytes of shellcode ({target_os}/{arch_choice})", flush=True)
+            ql = Qiling(code=shellcode, rootfs=rootfs, archtype=ql_arch, ostype=ql_os, verbose=verbose)
+            attach_telemetry(ql, is_windows=(target_os == "windows"))
+            _apply_debugger(ql, debugger)
+            ql.run(timeout=timeout or 5000)
+
+        else:
+            raise ValueError(f"Unsupported Qiling mode: {mode}")
+
+        return 0
+    except Exception as exc:
+        err = f"{type(exc).__name__}: {exc}"
+        print(f"[!] Qiling error: {err}", flush=True)
+        report["errors"].append(err)
+        return 1
+    finally:
+        if ql is not None:
+            capture_mem_maps(ql)
+        report["summary"].update(
+            {
+                "api_count": len(report["apis"]),
+                "file_events": len(report["file_access"]),
+                "registry_events": len(report["registry_access"]),
+                "network_events": len(report["network_events"]),
+                "basic_blocks": block_counter["count"],
+            }
         )
-        target_bin = _ensure_bin_copy(src, rootfs)
-        print(f"[*] Rootfs: {rootfs}", flush=True)
-        print(f"[*] Target: {target_bin}", flush=True)
+        _write_report(config.get("report_path"), report)
 
-        ql = Qiling([target_bin], rootfs, archtype=ql_arch, ostype=QL_OS.WINDOWS, verbose=verbose)
-        if config.get("hook_getprocaddress"):
-            def _hook_gpa(ql_inst: Qiling, addr: int, params: dict[str, Any]):
-                print(f"[HOOK] GetProcAddress -> {params}", flush=True)
-                return addr, params
 
-            ql.os.set_api("GetProcAddress", _hook_gpa)
-        _apply_debugger(ql, debugger)
-        ql.run(timeout=timeout) if timeout > 0 else ql.run()
-        return 0
-
-    # 2. Windows Disk / Raw Binary Sandbox (PhysicalDrive mapper)
-    if mode == "windows_disk":
-        src = config["file_path"]
-        drive_id = int(config.get("drive_id", 0))
-        rootfs = config.get("rootfs") or os.path.join(rootfs_base, "x86_windows")
-        target_bin = _ensure_bin_copy(src, rootfs)
-        print(f"[*] Rootfs: {rootfs} | FakeDrive: \\\\.\\PHYSICALDRIVE{drive_id}", flush=True)
-
-        ql = Qiling([target_bin], rootfs, archtype=QL_ARCH.X86, ostype=QL_OS.WINDOWS, verbose=verbose)
-        ql.add_fs_mapper(rf"\\.\PHYSICALDRIVE{drive_id}", FakeDrive())
-        _apply_debugger(ql, debugger)
-        ql.run(timeout=timeout or 5000)
-        return 0
-
-    # 3. Android (ARM / ARM64)
-    if mode in ("android_arm64", "android_arm"):
-        from qiling.os.posix import syscall
-
-        src = config["file_path"]
-        is_64 = mode == "android_arm64"
-        rootfs = config.get("rootfs") or os.path.join(rootfs_base, "arm64_android6")
-        target_bin = _ensure_bin_copy(src, rootfs)
-
-        def my_syscall_close(ql_inst: Qiling, fd: int) -> int:
-            if fd in (0, 1, 2):
-                return 0
-            return syscall.ql_syscall_close(ql_inst, fd)
-
-        env = {"ANDROID_DATA": "/data", "ANDROID_ROOT": "/system"}
-        profile_key = "OS64" if is_64 else "OS32"
-        ql = Qiling(
-            [target_bin],
-            rootfs,
-            env=env,
-            profile={profile_key: {"mmap_address": 0x68000000}},
-            multithread=True,
-            verbose=verbose,
-        )
-        ql.os.set_syscall("close", my_syscall_close)
-        ql.add_fs_mapper("/proc/self/task/2000/maps", FakeMaps(ql))
-        _apply_debugger(ql, debugger)
-        ql.run(timeout=timeout) if timeout > 0 else ql.run()
-        return 0
-
-    # 4. iOS (ARM64)
-    if mode == "ios_arm64":
-        from qiling.os.posix import syscall
-
-        src = config["file_path"]
-        rootfs = config.get("rootfs") or os.path.join(rootfs_base, "arm64_ios")
-        target_bin = _ensure_bin_copy(src, rootfs)
-
-        def my_syscall_close(ql_inst: Qiling, fd: int) -> int:
-            if fd in (0, 1, 2):
-                return 0
-            return syscall.ql_syscall_close(ql_inst, fd)
-
-        env = {"ANDROID_DATA": "/data", "ANDROID_ROOT": "/system"}
-        ql = Qiling(
-            [target_bin],
-            rootfs,
-            env=env,
-            profile={"OS64": {"mmap_address": 0x68000000}},
-            multithread=True,
-            verbose=verbose,
-        )
-        ql.os.set_syscall("close", my_syscall_close)
-        ql.add_fs_mapper("/proc/self/task/2000/maps", FakeMaps(ql))
-        _apply_debugger(ql, debugger)
-        ql.run(timeout=timeout) if timeout > 0 else ql.run()
-        return 0
-
-    # 5. Linux x86 / x86_64 / ARM / FreeBSD
-    if mode in ("linux_x86_64", "linux_x86", "linux_arm", "freebsd_x86_64"):
-        src = config["file_path"]
-        default_rootfs = {
-            "linux_x86_64": "x8664_linux",
-            "linux_x86": "x86_linux",
-            "linux_arm": "arm_linux",
-            "freebsd_x86_64": "x8664_freebsd",
-        }[mode]
-        rootfs = config.get("rootfs") or os.path.join(rootfs_base, default_rootfs)
-        target_bin = _ensure_bin_copy(src, rootfs)
-
-        kwargs: dict[str, Any] = {"verbose": verbose}
-        if mode == "linux_x86":
-            kwargs["ostype"] = QL_OS.LINUX
-            kwargs["archtype"] = QL_ARCH.X86
-
-        ql = Qiling([target_bin], rootfs, **kwargs)
-
-        # Optional binary/library patching (from original Linux_X86_64.py)
-        patch_addr = config.get("patch_addr")
-        patch_hex = config.get("patch_hex")
-        patch_target = config.get("patch_target")
-        if patch_addr and patch_hex:
-            addr_int = int(str(patch_addr), 0)
-            patch_bytes = bytes.fromhex(patch_hex.replace(" ", ""))
-            print(f"[*] Applying patch at {hex(addr_int)} ({len(patch_bytes)} bytes)", flush=True)
-            if patch_target:
-                ql.patch(addr_int, patch_bytes, target=patch_target)
-            else:
-                ql.patch(addr_int, patch_bytes)
-
-        # Optional memory snapshot save/restore test (from original Linux_ARM.py)
-        if config.get("mem_snapshot"):
-            print("[*] Taking and restoring memory snapshot...", flush=True)
-            snap = ql.mem.save()
-            ql.mem.restore(snap)
-
-        _apply_debugger(ql, debugger)
-        ql.run(timeout=timeout) if timeout > 0 else ql.run()
-        return 0
-
-    # 6. Shellcode Runner (Windows / Linux)
-    if mode == "shellcode":
-        hex_str = (config.get("shellcode_hex") or "").replace(" ", "").replace("\\x", "").replace("0x", "").strip()
-        if not hex_str:
-            print("[!] Shellcode hex payload is empty.", flush=True)
-            return 1
-        shellcode = bytes.fromhex(hex_str)
-        target_os = (config.get("target_os") or "linux").lower()
-        arch_choice = (config.get("arch") or "x86").lower()
-
-        os_map = {"windows": QL_OS.WINDOWS, "linux": QL_OS.LINUX}
-        arch_map = {
-            "x86": QL_ARCH.X86,
-            "x86_64": QL_ARCH.X8664,
-            "arm": QL_ARCH.ARM,
-            "arm64": QL_ARCH.ARM64,
-        }
-        ql_os = os_map.get(target_os, QL_OS.LINUX)
-        ql_arch = arch_map.get(arch_choice, QL_ARCH.X86)
-
-        default_rtfs = f"{'x8664' if arch_choice == 'x86_64' else arch_choice}_{target_os}"
-        rootfs = config.get("rootfs") or os.path.join(rootfs_base, default_rtfs)
-        print(f"[*] Running {len(shellcode)} bytes of shellcode ({target_os}/{arch_choice})", flush=True)
-
-        ql = Qiling(code=shellcode, rootfs=rootfs, archtype=ql_arch, ostype=ql_os, verbose=verbose)
-        _apply_debugger(ql, debugger)
-        ql.run(timeout=timeout or 5000)
-        return 0
-
-    print(f"[!] Unsupported analysis mode: {mode}", flush=True)
-    return 1
+def run_job(config: dict[str, Any]) -> int:
+    mode = config.get("mode", "")
+    if mode.startswith("speakeasy_") or config.get("engine") == "speakeasy":
+        return _run_speakeasy(config)
+    return _run_qiling(config)
 
 
 if __name__ == "__main__":
@@ -310,8 +586,7 @@ if __name__ == "__main__":
         sys.exit(1)
     try:
         cfg = json.loads(sys.argv[1])
-        code = run_job(cfg)
-        sys.exit(code)
+        sys.exit(run_job(cfg))
     except Exception as exc:
         print(f"[ERROR] {type(exc).__name__}: {exc}", flush=True)
         sys.exit(1)
