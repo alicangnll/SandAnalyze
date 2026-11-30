@@ -17,10 +17,6 @@ reports/
 sessions/
 exefiles/
 
-# Collected OS rootfs DLLs/registry
-examples/rootfs/x86_windows/
-examples/rootfs/x8664_windows/
-
 # Local config & logs
 .env
 *.log
@@ -32,9 +28,10 @@ Thumbs.db
 .idea/
 
 
-# Collected OS rootfs DLLs/registry
+# Collected OS rootfs DLLs/dylibs/registry
 examples/rootfs/x86_windows/
 examples/rootfs/x8664_windows/
+examples/rootfs/arm64_ios/usr/
 
 # Local config & logs
 .env

@@ -520,6 +520,14 @@ def _run_qiling(config: dict[str, Any]) -> int:
             rootfs = config.get("rootfs") or os.path.join(rootfs_base, default_rtfs)
             target_bin = _ensure_bin_copy(src, rootfs)
 
+            dyld_path = os.path.join(rootfs, "usr", "lib", "dyld")
+            if not os.path.isfile(dyld_path):
+                print(
+                    f"[!] Warning: {dyld_path} not found. Dynamically linked Mach-O binaries require Apple's dyld "
+                    f"(extract from an iOS IPSW / device for arm64_ios, or run ./dylibcollector_macos.sh for x8664_macos).",
+                    flush=True,
+                )
+
             kwargs: dict[str, Any] = {"verbose": verbose}
             if mode == "ios_arm64":
                 kwargs["profile"] = {"OS64": {"mmap_address": 0x68000000}}
