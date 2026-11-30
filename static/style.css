@@ -307,6 +307,22 @@ code, .mono { font-family: var(--mono); }
   letter-spacing: 0.01em;
 }
 
+.win-title-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.win.pane-collapsed .sandbox-split,
+.win.pane-collapsed .graph-split {
+  grid-template-columns: 1fr;
+}
+
+.win.pane-collapsed .config-pane,
+.win.pane-collapsed .graph-funcs-pane {
+  display: none;
+}
+
 .win-controls {
   display: flex;
   align-items: center;

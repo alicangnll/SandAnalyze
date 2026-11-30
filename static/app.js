@@ -231,6 +231,13 @@ function initWindowManager() {
       closeWindow(winId);
     });
 
+    winEl.querySelector(".win-pane-toggle")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const collapsed = winEl.classList.toggle("pane-collapsed");
+      e.currentTarget.textContent = collapsed ? "»" : "«";
+      if (winId === "graph" && state.cfgData) requestAnimationFrame(fitCfgToViewport);
+    });
+
     // Drag window by titlebar
     titlebar.addEventListener("mousedown", (e) => {
       if (e.target.closest("button")) return;
