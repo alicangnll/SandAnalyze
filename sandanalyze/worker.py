@@ -542,6 +542,18 @@ def _run_qiling(config: dict[str, Any]) -> int:
 
             ql = Qiling([target_bin, *extra_args], rootfs, **kwargs)
             if mode == "ios_arm64":
+                # Enable ARM64 FP/NEON so SIMD/FP instructions (e.g. stp d9, d8) do not trap with EXCP_UDEF
+                try:
+                    if hasattr(ql.arch, "enable_vfp"):
+                        ql.arch.enable_vfp()
+                    else:
+                        from unicorn.arm64_const import UC_ARM64_REG_CPACR_EL1  # type: ignore
+
+                        cpacr = ql.uc.reg_read(UC_ARM64_REG_CPACR_EL1)
+                        ql.uc.reg_write(UC_ARM64_REG_CPACR_EL1, cpacr | (0x3 << 20))
+                except Exception:
+                    pass
+
                 def my_syscall_close(ql_inst: Qiling, fd: int) -> int:
                     return 0 if fd in (0, 1, 2) else syscall.ql_syscall_close(ql_inst, fd)
 
@@ -624,6 +636,13 @@ def _run_qiling(config: dict[str, Any]) -> int:
         return 0
     except Exception as exc:
         err = f"{type(exc).__name__}: {exc}"
+        if ql is not None:
+            try:
+                pc = ql.arch.regs.arch_pc
+                code_bytes = bytes(ql.mem.read(pc, 4))
+                err += f" | pc={hex(pc)} bytes={code_bytes.hex()}"
+            except Exception:
+                pass
         print(f"[!] Qiling error: {err}", flush=True)
         report["errors"].append(err)
         return 1
