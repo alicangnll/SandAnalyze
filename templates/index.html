@@ -1531,6 +1531,24 @@
     </main>
   </div>
 
+  <!-- Workbench Modal Dialog (Confirm / Prompt / Alert) -->
+  <div id="ui-modal-backdrop" class="ui-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="ui-modal" id="ui-modal">
+      <div class="ui-modal-head">
+        <span class="ui-modal-title" id="ui-modal-title">Confirm</span>
+        <button type="button" class="win-btn win-close" id="ui-modal-x" title="Close">x</button>
+      </div>
+      <div class="ui-modal-body">
+        <p class="ui-modal-msg" id="ui-modal-msg"></p>
+        <input type="text" id="ui-modal-input" class="mono hidden" autocomplete="off" />
+      </div>
+      <div class="ui-modal-foot">
+        <button type="button" class="btn btn-sm" id="ui-modal-cancel">Cancel</button>
+        <button type="button" class="btn btn-sm btn-primary" id="ui-modal-ok">Confirm</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>

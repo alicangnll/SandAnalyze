@@ -32,12 +32,92 @@ const state = {
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
-function showToast(msg) {
+function showToast(msg, variant = null) {
   const el = $("#toast");
-  el.textContent = msg;
-  el.classList.remove("hidden");
+  const text = String(msg ?? "");
+  const mode = variant || (/error|failed|denied|invalid|not found/i.test(text) ? "error" : /saved|uploaded|deleted|copied|imported|extracted|unpacked|renamed|applied/i.test(text) ? "ok" : "info");
+  el.textContent = text;
+  el.className = `toast ${mode === "error" ? "toast-error" : mode === "ok" ? "toast-ok" : ""}`;
   clearTimeout(el._timer);
-  el._timer = setTimeout(() => el.classList.add("hidden"), 2800);
+  el._timer = setTimeout(() => el.classList.add("hidden"), mode === "error" ? 4200 : 2800);
+}
+
+/* Custom Matte Dark Workbench Modal (replaces browser alert/confirm/prompt) */
+function openUiModal({ title = "Confirm", message = "", mode = "confirm", defaultValue = "", placeholder = "", confirmText = "Confirm", cancelText = "Cancel", danger = false } = {}) {
+  return new Promise((resolve) => {
+    const backdrop = $("#ui-modal-backdrop");
+    const modal = $("#ui-modal");
+    const titleEl = $("#ui-modal-title");
+    const msgEl = $("#ui-modal-msg");
+    const inp = $("#ui-modal-input");
+    const okBtn = $("#ui-modal-ok");
+    const cancelBtn = $("#ui-modal-cancel");
+    const xBtn = $("#ui-modal-x");
+
+    modal.classList.toggle("danger", !!danger);
+    titleEl.textContent = title;
+    msgEl.textContent = message;
+    okBtn.textContent = confirmText;
+    cancelBtn.textContent = cancelText;
+    okBtn.className = `btn btn-sm ${danger ? "btn-danger-solid" : "btn-primary"}`;
+    cancelBtn.classList.toggle("hidden", mode === "alert");
+
+    if (mode === "prompt") {
+      inp.classList.remove("hidden");
+      inp.value = defaultValue;
+      inp.placeholder = placeholder;
+    } else {
+      inp.classList.add("hidden");
+      inp.value = "";
+    }
+
+    backdrop.classList.remove("hidden");
+
+    const cleanup = (val) => {
+      backdrop.classList.add("hidden");
+      okBtn.removeEventListener("click", onOk);
+      cancelBtn.removeEventListener("click", onCancel);
+      xBtn.removeEventListener("click", onCancel);
+      backdrop.removeEventListener("click", onBackdrop);
+      document.removeEventListener("keydown", onKey);
+      resolve(val);
+    };
+
+    const onOk = () => cleanup(mode === "prompt" ? inp.value : true);
+    const onCancel = () => cleanup(mode === "prompt" ? null : false);
+    const onBackdrop = (e) => { if (e.target === backdrop) onCancel(); };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); onCancel(); }
+      else if (e.key === "Enter") { e.preventDefault(); onOk(); }
+    };
+
+    okBtn.addEventListener("click", onOk);
+    cancelBtn.addEventListener("click", onCancel);
+    xBtn.addEventListener("click", onCancel);
+    backdrop.addEventListener("click", onBackdrop);
+    document.addEventListener("keydown", onKey);
+
+    requestAnimationFrame(() => {
+      if (mode === "prompt") {
+        inp.focus();
+        inp.select();
+      } else {
+        okBtn.focus();
+      }
+    });
+  });
+}
+
+function uiConfirm(message, { title = "Confirm Action", confirmText = "Delete", danger = true } = {}) {
+  return openUiModal({ title, message, mode: "confirm", confirmText, danger });
+}
+
+function uiPrompt(message, defaultValue = "", { title = "Input", confirmText = "Save", placeholder = "" } = {}) {
+  return openUiModal({ title, message, mode: "prompt", defaultValue, confirmText, placeholder, danger: false });
+}
+
+function uiAlert(message, { title = "Notice", danger = false } = {}) {
+  return openUiModal({ title, message, mode: "alert", confirmText: "OK", danger });
 }
 
 function formatBytes(bytes) {
@@ -1616,7 +1696,7 @@ $("#send-to-sandbox-btn").addEventListener("click", () => {
 
 $("#delete-sample-btn").addEventListener("click", async () => {
   if (!state.selectedSample) return;
-  if (!confirm(`Delete ${state.selectedSample}?`)) return;
+  if (!(await uiConfirm(`Delete binary "${state.selectedSample}" from uploads?`, { title: "Delete Binary", confirmText: "Delete", danger: true }))) return;
   try {
     await api(`/api/samples/${encodeURIComponent(state.selectedSample)}`, { method: "DELETE" });
     showToast(`Deleted ${state.selectedSample}`);
@@ -1995,7 +2075,7 @@ async function loadQdbSessions() {
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
         const sid = btn.dataset.del;
-        if (!confirm(`Delete recorded session ${sid}?`)) return;
+        if (!(await uiConfirm(`Delete recorded QDB session "${sid}"?`, { title: "Delete Session", confirmText: "Delete", danger: true }))) return;
         try {
           await api(`/api/qdb/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
           if (state.qdbSessionId === sid) {
@@ -2864,8 +2944,12 @@ async function saveRename(address, name) {
   }
 }
 
-function promptRenameFunction(address, currentName) {
-  const next = prompt(`Rename function at ${address}:`, currentName || "");
+async function promptRenameFunction(address, currentName) {
+  const next = await uiPrompt(`Rename function at ${address}:`, currentName || "", {
+    title: "Rename Function",
+    confirmText: "Rename",
+    placeholder: "e.g. decrypt_config",
+  });
   if (next === null) return;
   saveRename(address, next.trim());
 }
@@ -3296,7 +3380,7 @@ async function loadYaraRules() {
     $$(".yara-del-btn").forEach((btn) =>
       btn.addEventListener("click", async () => {
         const name = btn.dataset.rule;
-        if (!confirm(`Delete ${name} from yara/?`)) return;
+        if (!(await uiConfirm(`Delete YARA rule "${name}" from yara/?`, { title: "Delete YARA Rule", confirmText: "Delete", danger: true }))) return;
         try {
           await api(`/api/yara/rules/${encodeURIComponent(name)}`, { method: "DELETE" });
           showToast(`Deleted ${name}`);

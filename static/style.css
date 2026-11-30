@@ -1929,18 +1929,116 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
 .c-var  { color: #a5b8d0; }
 .c-op   { color: #8b8b96; }
 
+/* Workbench Modal Dialog (Confirm / Prompt / Alert) */
+.ui-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(6, 6, 8, 0.72);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+}
+
+.ui-modal {
+  width: min(420px, calc(100vw - 32px));
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.7);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.ui-modal.danger {
+  border-color: #5c2828;
+}
+
+.ui-modal-head {
+  height: 32px;
+  padding: 0 8px 0 12px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ui-modal.danger .ui-modal-head {
+  border-bottom-color: #3f1d1d;
+}
+
+.ui-modal-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0.01em;
+}
+
+.ui-modal.danger .ui-modal-title {
+  color: #f0a1a1;
+}
+
+.ui-modal-body {
+  padding: 14px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ui-modal-msg {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.ui-modal-foot {
+  padding: 10px 14px;
+  background: #101013;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.btn-danger-solid {
+  background: #5c2323;
+  border-color: #7f2d2d;
+  color: #fca5a5;
+}
+.btn-danger-solid:hover {
+  background: #732b2b;
+  color: #ffffff;
+}
+
 /* Toast */
 .toast {
   position: fixed;
-  bottom: 14px;
-  right: 14px;
+  bottom: 16px;
+  right: 16px;
+  max-width: min(440px, calc(100vw - 32px));
   background: var(--surface-2);
   border: 1px solid var(--border-strong);
+  border-left: 3px solid #a1a1aa;
   color: var(--text);
-  padding: 7px 12px;
+  padding: 8px 13px;
   border-radius: 3px;
   font-size: 12px;
-  z-index: 100;
+  line-height: 1.4;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  z-index: 9998;
+}
+.toast.toast-error {
+  border-left-color: #d98282;
+  border-color: #4a2323;
+  color: #f5bcbc;
+}
+.toast.toast-ok {
+  border-left-color: #8cb89f;
 }
 
 @media (max-width: 900px) {
