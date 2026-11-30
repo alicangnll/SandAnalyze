@@ -8,12 +8,15 @@ from flask import Flask, jsonify, render_template, request, send_file
 from werkzeug.utils import secure_filename
 
 from sandanalyze import __version__
+from sandanalyze.ai_agent import get_providers_status, load_dotenv, run_ai_chat
 from sandanalyze.cfg import analyze_cfg
 from sandanalyze.engine import SandboxManager
 from sandanalyze.inspector import disassemble_bytes, inspect_binary
+from sandanalyze.mcp_server import SandAnalyzeMCP
 from sandanalyze.qdb_manager import QdbManager
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(BASE_DIR)
 
 app = Flask(
     __name__,
@@ -24,6 +27,7 @@ app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # 100 MB upload limit
 
 manager = SandboxManager(BASE_DIR)
 qdb_manager = QdbManager(BASE_DIR, manager.uploads_dir, manager.rootfs_dir)
+mcp_server = SandAnalyzeMCP(manager, qdb_manager)
 
 
 @app.route("/")
@@ -255,6 +259,55 @@ def api_qdb_get_log(session_id: str):
         return send_file(log_path, as_attachment=True, download_name=f"{session_id}.log", mimetype="text/plain")
     with open(log_path, "r", encoding="utf-8", errors="replace") as f:
         return jsonify({"id": session_id, "log": f.read()})
+
+
+# ---------------------------------------------------------------------------
+# MCP JSON-RPC 2.0 Server & AI Assistant Endpoints
+# ---------------------------------------------------------------------------
+@app.route("/mcp", methods=["POST"])
+def api_mcp_jsonrpc():
+    payload = request.get_json(silent=True) or {}
+    return jsonify(mcp_server.handle_jsonrpc(payload))
+
+
+@app.route("/api/ai/tools", methods=["GET"])
+def api_ai_tools():
+    return jsonify(
+        {
+            "endpoint": "/mcp",
+            "stdio_cmd": "python3 -m sandanalyze.mcp_server",
+            "tools": mcp_server.list_tools(),
+            "providers": get_providers_status(),
+        }
+    )
+
+
+@app.route("/api/ai/providers", methods=["GET"])
+def api_ai_providers():
+    return jsonify({"providers": get_providers_status()})
+
+
+@app.route("/api/ai/tool-call", methods=["POST"])
+def api_ai_tool_call():
+    payload = request.get_json(silent=True) or {}
+    name = payload.get("name", "")
+    args = payload.get("arguments") or {}
+    if not name:
+        return jsonify({"error": "Missing tool name"}), 400
+    res = mcp_server.call_tool(name, args)
+    return jsonify(res)
+
+
+@app.route("/api/ai/chat", methods=["POST"])
+def api_ai_chat():
+    payload = request.get_json(silent=True) or {}
+    try:
+        result = run_ai_chat(mcp_server, payload)
+        return jsonify(result)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"AI Assistant error: {exc}"}), 500
 
 
 def main() -> None:

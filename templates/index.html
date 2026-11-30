@@ -12,13 +12,19 @@
       <span class="wordmark">SandAnalyze</span>
       <span class="version">v{{ version }}</span>
       <nav class="nav-tabs" role="tablist">
-        <button class="nav-tab active" data-tab="inspector">Inspector</button>
-        <button class="nav-tab" data-tab="graph">Graph</button>
-        <button class="nav-tab" data-tab="sandbox">Sandbox</button>
-        <button class="nav-tab" data-tab="qdb">QDB</button>
-        <button class="nav-tab" data-tab="shellcode">Shellcode</button>
-        <button class="nav-tab" data-tab="environment">Environment</button>
+        <button class="nav-tab active" data-win="inspector">Inspector</button>
+        <button class="nav-tab" data-win="graph">Graph</button>
+        <button class="nav-tab" data-win="sandbox">Sandbox</button>
+        <button class="nav-tab" data-win="qdb">QDB</button>
+        <button class="nav-tab" data-win="shellcode">Shellcode</button>
+        <button class="nav-tab active" data-win="ai">AI Assistant</button>
+        <button class="nav-tab" data-win="environment">Env</button>
       </nav>
+      <div class="layout-presets">
+        <button class="btn-xs" id="layout-split-btn" title="Split open windows left/right">Split</button>
+        <button class="btn-xs" id="layout-grid-btn" title="Tile open windows in 2x2 grid">2x2</button>
+        <button class="btn-xs" id="layout-cascade-btn" title="Cascade open windows">Cascade</button>
+      </div>
       <span class="active-target-pill hidden" id="global-target-indicator"></span>
     </div>
     <div class="menubar-right" id="env-status-bar"></div>
@@ -52,9 +58,23 @@
       </div>
     </aside>
 
-    <main class="main">
-      <!-- INSPECTOR -->
-      <section class="view active" id="tab-inspector">
+    <main class="main desktop" id="desktop">
+      <!-- INSPECTOR WINDOW -->
+      <section class="win open" id="win-inspector" data-win="inspector">
+        <div class="win-titlebar">
+          <span class="win-title">Inspector</span>
+          <div class="win-controls">
+            <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
+            <button class="win-btn" data-snap="tr" title="Top-Right">TR</button>
+            <button class="win-btn" data-snap="bl" title="Bottom-Left">BL</button>
+            <button class="win-btn" data-snap="br" title="Bottom-Right">BR</button>
+            <button class="win-btn" data-snap="left" title="Left Half">L</button>
+            <button class="win-btn" data-snap="right" title="Right Half">R</button>
+            <button class="win-btn" data-snap="max" title="Maximize">Max</button>
+            <button class="win-btn win-close" data-close="inspector" title="Hide">x</button>
+          </div>
+        </div>
+        <div class="win-body">
         <div id="inspector-empty" class="empty-pane">
           <p class="empty-title">No binary selected</p>
           <p class="empty-sub">Upload a PE, ELF, Mach-O, or raw binary from the sidebar to inspect headers, sections, disassembly, strings, and hex.</p>
@@ -141,10 +161,26 @@
             <pre class="mono-view" id="insp-hexdump-box"></pre>
           </div>
         </div>
+        </div>
+        <div class="win-resize"></div>
       </section>
 
-      <!-- GRAPH (IDA-STYLE CFG) -->
-      <section class="view" id="tab-graph">
+      <!-- GRAPH (IDA-STYLE CFG) WINDOW -->
+      <section class="win" id="win-graph" data-win="graph">
+        <div class="win-titlebar">
+          <span class="win-title">Graph (CFG)</span>
+          <div class="win-controls">
+            <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
+            <button class="win-btn" data-snap="tr" title="Top-Right">TR</button>
+            <button class="win-btn" data-snap="bl" title="Bottom-Left">BL</button>
+            <button class="win-btn" data-snap="br" title="Bottom-Right">BR</button>
+            <button class="win-btn" data-snap="left" title="Left Half">L</button>
+            <button class="win-btn" data-snap="right" title="Right Half">R</button>
+            <button class="win-btn" data-snap="max" title="Maximize">Max</button>
+            <button class="win-btn win-close" data-close="graph" title="Hide">x</button>
+          </div>
+        </div>
+        <div class="win-body">
         <div id="graph-empty" class="empty-pane">
           <p class="empty-title">No binary selected</p>
           <p class="empty-sub">Select a binary from the left sidebar to build and explore its Control Flow Graph.</p>
@@ -186,10 +222,26 @@
             </div>
           </div>
         </div>
+        </div>
+        <div class="win-resize"></div>
       </section>
 
-      <!-- SANDBOX -->
-      <section class="view" id="tab-sandbox">
+      <!-- SANDBOX WINDOW -->
+      <section class="win" id="win-sandbox" data-win="sandbox">
+        <div class="win-titlebar">
+          <span class="win-title">Sandbox</span>
+          <div class="win-controls">
+            <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
+            <button class="win-btn" data-snap="tr" title="Top-Right">TR</button>
+            <button class="win-btn" data-snap="bl" title="Bottom-Left">BL</button>
+            <button class="win-btn" data-snap="br" title="Bottom-Right">BR</button>
+            <button class="win-btn" data-snap="left" title="Left Half">L</button>
+            <button class="win-btn" data-snap="right" title="Right Half">R</button>
+            <button class="win-btn" data-snap="max" title="Maximize">Max</button>
+            <button class="win-btn win-close" data-close="sandbox" title="Hide">x</button>
+          </div>
+        </div>
+        <div class="win-body">
         <div class="sandbox-split">
           <div class="config-pane">
             <div class="pane-head">Run Configuration</div>
@@ -383,10 +435,26 @@
             </div>
           </div>
         </div>
+        </div>
+        <div class="win-resize"></div>
       </section>
 
-      <!-- QDB INTERACTIVE DEBUGGER -->
-      <section class="view" id="tab-qdb">
+      <!-- QDB INTERACTIVE DEBUGGER WINDOW -->
+      <section class="win" id="win-qdb" data-win="qdb">
+        <div class="win-titlebar">
+          <span class="win-title">QDB Debugger</span>
+          <div class="win-controls">
+            <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
+            <button class="win-btn" data-snap="tr" title="Top-Right">TR</button>
+            <button class="win-btn" data-snap="bl" title="Bottom-Left">BL</button>
+            <button class="win-btn" data-snap="br" title="Bottom-Right">BR</button>
+            <button class="win-btn" data-snap="left" title="Left Half">L</button>
+            <button class="win-btn" data-snap="right" title="Right Half">R</button>
+            <button class="win-btn" data-snap="max" title="Maximize">Max</button>
+            <button class="win-btn win-close" data-close="qdb" title="Hide">x</button>
+          </div>
+        </div>
+        <div class="win-body">
         <div class="sandbox-split">
           <div class="config-pane">
             <div class="pane-head">New QDB Session</div>
@@ -494,10 +562,26 @@
             </div>
           </div>
         </div>
+        </div>
+        <div class="win-resize"></div>
       </section>
 
-      <!-- SHELLCODE -->
-      <section class="view" id="tab-shellcode">
+      <!-- SHELLCODE WINDOW -->
+      <section class="win" id="win-shellcode" data-win="shellcode">
+        <div class="win-titlebar">
+          <span class="win-title">Shellcode</span>
+          <div class="win-controls">
+            <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
+            <button class="win-btn" data-snap="tr" title="Top-Right">TR</button>
+            <button class="win-btn" data-snap="bl" title="Bottom-Left">BL</button>
+            <button class="win-btn" data-snap="br" title="Bottom-Right">BR</button>
+            <button class="win-btn" data-snap="left" title="Left Half">L</button>
+            <button class="win-btn" data-snap="right" title="Right Half">R</button>
+            <button class="win-btn" data-snap="max" title="Maximize">Max</button>
+            <button class="win-btn win-close" data-close="shellcode" title="Hide">x</button>
+          </div>
+        </div>
+        <div class="win-body">
         <div class="sandbox-split">
           <div class="config-pane">
             <div class="pane-head">Shellcode Input</div>
@@ -557,10 +641,90 @@
             </div>
           </div>
         </div>
+        </div>
+        <div class="win-resize"></div>
       </section>
 
-      <!-- ENVIRONMENT -->
-      <section class="view" id="tab-environment">
+      <!-- AI ASSISTANT (MCP-CONNECTED) WINDOW -->
+      <section class="win open" id="win-ai" data-win="ai">
+        <div class="win-titlebar">
+          <span class="win-title">AI Assistant (MCP)</span>
+          <div class="win-controls">
+            <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
+            <button class="win-btn" data-snap="tr" title="Top-Right">TR</button>
+            <button class="win-btn" data-snap="bl" title="Bottom-Left">BL</button>
+            <button class="win-btn" data-snap="br" title="Bottom-Right">BR</button>
+            <button class="win-btn" data-snap="left" title="Left Half">L</button>
+            <button class="win-btn" data-snap="right" title="Right Half">R</button>
+            <button class="win-btn" data-snap="max" title="Maximize">Max</button>
+            <button class="win-btn win-close" data-close="ai" title="Hide">x</button>
+          </div>
+        </div>
+        <div class="win-body ai-body">
+          <div class="ai-topbar">
+            <div class="ai-mcp-meta">
+              <span class="dot dot-ok"></span>
+              <span class="mono">MCP /mcp</span>
+              <span class="mono muted" id="ai-mcp-count">0 tools</span>
+            </div>
+            <div class="ai-topbar-actions">
+              <button class="btn-xs" id="ai-tools-toggle">MCP Tools</button>
+              <button class="btn-xs" id="ai-settings-toggle">Settings</button>
+              <button class="btn-xs" id="ai-clear-btn">Clear</button>
+            </div>
+          </div>
+
+          <div class="ai-settings" id="ai-settings-panel">
+            <div class="row-2">
+              <div class="field">
+                <label for="ai-provider">Provider (.env)</label>
+                <select id="ai-provider"></select>
+              </div>
+              <div class="field">
+                <label for="ai-model">Model (optional override)</label>
+                <input type="text" id="ai-model" placeholder="Default from .env" />
+              </div>
+            </div>
+            <div class="mono muted" id="ai-provider-status" style="font-size: 11px;"></div>
+          </div>
+
+          <div class="ai-tools-drawer hidden" id="ai-tools-panel"></div>
+
+          <div class="ai-quickbar">
+            <button class="btn-xs ai-prompt-btn" data-prompt="Inspect the currently selected binary and summarize its format, architecture, imports, and suspicious strings.">Inspect binary</button>
+            <button class="btn-xs ai-prompt-btn" data-prompt="Analyze the Control Flow Graph of the selected binary and describe its key functions.">Analyze CFG</button>
+            <button class="btn-xs ai-prompt-btn" data-prompt="Start a QDB session for the selected binary, inspect registers (r) and disassembly (d), and report what you see.">QDB + Regs</button>
+            <button class="btn-xs ai-prompt-btn" data-prompt="Run the selected binary in the sandbox and summarize its API calls and behavioral report.">Run Sandbox</button>
+          </div>
+
+          <div class="ai-messages" id="ai-messages">
+            <div class="empty-line">Connected to SandAnalyze MCP server. Ask the assistant to inspect binaries, analyze CFGs, run sandbox jobs, or drive QDB directly.</div>
+          </div>
+
+          <form id="ai-chat-form" class="qdb-input-bar">
+            <input type="text" id="ai-chat-input" placeholder="Ask AI (uses MCP tools automatically)..." autocomplete="off" />
+            <button type="submit" class="btn btn-primary" id="ai-send-btn">Send</button>
+          </form>
+        </div>
+        <div class="win-resize"></div>
+      </section>
+
+      <!-- ENVIRONMENT WINDOW -->
+      <section class="win" id="win-environment" data-win="environment">
+        <div class="win-titlebar">
+          <span class="win-title">Environment</span>
+          <div class="win-controls">
+            <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
+            <button class="win-btn" data-snap="tr" title="Top-Right">TR</button>
+            <button class="win-btn" data-snap="bl" title="Bottom-Left">BL</button>
+            <button class="win-btn" data-snap="br" title="Bottom-Right">BR</button>
+            <button class="win-btn" data-snap="left" title="Left Half">L</button>
+            <button class="win-btn" data-snap="right" title="Right Half">R</button>
+            <button class="win-btn" data-snap="max" title="Maximize">Max</button>
+            <button class="win-btn win-close" data-close="environment" title="Hide">x</button>
+          </div>
+        </div>
+        <div class="win-body">
         <div class="env-wrap">
           <div class="kv-strip" id="env-detail-cards"></div>
           <div class="pane">
@@ -572,10 +736,13 @@
             <div class="notes">
               <p><strong>Windows DLLs:</strong> Run <code>dllscollector.bat</code> as Administrator on Windows to populate <code>examples/rootfs/x8664_windows</code> and <code>x86_windows</code>.</p>
               <p><strong>macOS Dylibs:</strong> Run <code>./dylibcollector_macos.sh</code> on macOS to populate <code>examples/rootfs/x8664_macos</code>.</p>
-              <p><strong>Packages:</strong> Install <code>pip3 install -r requirements.txt</code> for dynamic Qiling emulation and full PE import parsing.</p>
+              <p><strong>Packages:</strong> Install <code>pip3 install -r requirements.txt</code> for dynamic Qiling/Speakeasy emulation and full PE import parsing.</p>
+              <p><strong>External MCP:</strong> Connect Claude Desktop, Cursor, or any MCP client via <code>POST /mcp</code> or stdio <code>python3 -m sandanalyze.mcp_server</code>.</p>
             </div>
           </div>
         </div>
+        </div>
+        <div class="win-resize"></div>
       </section>
     </main>
   </div>

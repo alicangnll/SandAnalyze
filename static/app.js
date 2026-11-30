@@ -19,6 +19,8 @@ const state = {
   cfgPanX: 20,
   cfgPanY: 20,
   cfgZoom: 1,
+  topZ: 20,
+  aiMessages: [],
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -54,16 +56,277 @@ async function api(url, options = {}) {
   return data;
 }
 
-/* Navigation */
-function switchTab(tabName) {
-  $$(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
-  $$(".view").forEach((v) => v.classList.toggle("active", v.id === `tab-${tabName}`));
-  if (tabName === "graph" && state.selectedSample && state.cfgLoadedFor !== state.selectedSample) {
+/* Floating / Draggable / Resizable / Snappable Window Manager */
+const LAYOUT_KEY = "sandanalyze_win_layout_v1";
+
+function focusWindow(winId) {
+  const el = $(`#win-${winId}`);
+  if (!el) return;
+  state.topZ += 1;
+  el.style.zIndex = String(state.topZ);
+  $$(".win").forEach((w) => w.classList.toggle("focused", w === el));
+}
+
+function syncNavTabs() {
+  $$(".nav-tab").forEach((btn) => {
+    const w = $(`#win-${btn.dataset.win}`);
+    btn.classList.toggle("active", !!(w && w.classList.contains("open")));
+  });
+}
+
+function saveWindowLayout() {
+  const layout = {};
+  $$(".win").forEach((w) => {
+    layout[w.dataset.win] = {
+      open: w.classList.contains("open"),
+      left: w.style.left,
+      top: w.style.top,
+      width: w.style.width,
+      height: w.style.height,
+      z: w.style.zIndex,
+    };
+  });
+  try {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+  } catch {
+    // ignore
+  }
+}
+
+function snapWindow(winId, pos) {
+  const desktop = $("#desktop");
+  const w = $(`#win-${winId}`);
+  if (!desktop || !w) return;
+  const dw = desktop.clientWidth || 1000;
+  const dh = desktop.clientHeight || 680;
+  const pad = 6;
+  const halfW = Math.floor((dw - pad * 3) / 2);
+  const halfH = Math.floor((dh - pad * 3) / 2);
+  const fullW = dw - pad * 2;
+  const fullH = dh - pad * 2;
+
+  const rects = {
+    left: [pad, pad, halfW, fullH],
+    right: [pad * 2 + halfW, pad, halfW, fullH],
+    tl: [pad, pad, halfW, halfH],
+    tr: [pad * 2 + halfW, pad, halfW, halfH],
+    bl: [pad, pad * 2 + halfH, halfW, halfH],
+    br: [pad * 2 + halfW, pad * 2 + halfH, halfW, halfH],
+    max: [pad, pad, fullW, fullH],
+  };
+  const [x, y, width, height] = rects[pos] || rects.max;
+  w.style.left = `${x}px`;
+  w.style.top = `${y}px`;
+  w.style.width = `${width}px`;
+  w.style.height = `${height}px`;
+  focusWindow(winId);
+  saveWindowLayout();
+  if (winId === "graph" && state.cfgData) requestAnimationFrame(fitCfgToViewport);
+}
+
+function openWindow(winId, snapIfHidden = null) {
+  const w = $(`#win-${winId}`);
+  if (!w) return;
+  const wasOpen = w.classList.contains("open");
+  w.classList.add("open");
+  if (!wasOpen && (!w.style.width || snapIfHidden)) {
+    const desktop = $("#desktop");
+    const dw = desktop.clientWidth || 1000;
+    const dh = desktop.clientHeight || 680;
+    if (snapIfHidden) {
+      snapWindow(winId, snapIfHidden);
+    } else {
+      const idx = $$(".win.open").length;
+      w.style.left = `${24 + (idx % 6) * 28}px`;
+      w.style.top = `${20 + (idx % 6) * 24}px`;
+      w.style.width = `${Math.min(720, Math.floor(dw * 0.58))}px`;
+      w.style.height = `${Math.min(540, Math.floor(dh * 0.78))}px`;
+    }
+  }
+  focusWindow(winId);
+  syncNavTabs();
+  saveWindowLayout();
+  if (winId === "graph" && state.selectedSample && state.cfgLoadedFor !== state.selectedSample) {
     loadCfg(state.selectedSample);
   }
 }
 
-$$(".nav-tab").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
+function closeWindow(winId) {
+  const w = $(`#win-${winId}`);
+  if (!w) return;
+  w.classList.remove("open", "focused");
+  syncNavTabs();
+  saveWindowLayout();
+}
+
+function switchTab(winId) {
+  openWindow(winId);
+}
+
+function initWindowManager() {
+  const desktop = $("#desktop");
+
+  // Top menubar window toggles
+  $$(".nav-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.win;
+      const w = $(`#win-${id}`);
+      if (w.classList.contains("open") && w.classList.contains("focused")) {
+        closeWindow(id);
+      } else {
+        openWindow(id);
+      }
+    });
+  });
+
+  // Layout presets
+  $("#layout-split-btn").addEventListener("click", () => {
+    const openWins = $$(".win.open");
+    if (!openWins.length) return;
+    if (openWins.length === 1) {
+      snapWindow(openWins[0].dataset.win, "max");
+    } else {
+      snapWindow(openWins[0].dataset.win, "left");
+      snapWindow(openWins[1].dataset.win, "right");
+    }
+  });
+
+  $("#layout-grid-btn").addEventListener("click", () => {
+    const openWins = $$(".win.open");
+    const slots = ["tl", "tr", "bl", "br"];
+    openWins.slice(0, 4).forEach((w, i) => snapWindow(w.dataset.win, slots[i]));
+  });
+
+  $("#layout-cascade-btn").addEventListener("click", () => {
+    const openWins = $$(".win.open");
+    const dw = desktop.clientWidth || 1000;
+    const dh = desktop.clientHeight || 680;
+    openWins.forEach((w, i) => {
+      w.style.left = `${16 + i * 30}px`;
+      w.style.top = `${16 + i * 28}px`;
+      w.style.width = `${Math.floor(dw * 0.6)}px`;
+      w.style.height = `${Math.floor(dh * 0.72)}px`;
+      focusWindow(w.dataset.win);
+    });
+    saveWindowLayout();
+  });
+
+  // Drag, resize, snap, focus, close per window
+  $$(".win").forEach((winEl) => {
+    const winId = winEl.dataset.win;
+    const titlebar = winEl.querySelector(".win-titlebar");
+    const resizeHandle = winEl.querySelector(".win-resize");
+
+    winEl.addEventListener("mousedown", () => focusWindow(winId));
+
+    winEl.querySelectorAll("[data-snap]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        snapWindow(winId, btn.dataset.snap);
+      });
+    });
+
+    winEl.querySelector("[data-close]")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeWindow(winId);
+    });
+
+    // Drag window by titlebar
+    titlebar.addEventListener("mousedown", (e) => {
+      if (e.target.closest("button")) return;
+      e.preventDefault();
+      focusWindow(winId);
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const origLeft = winEl.offsetLeft;
+      const origTop = winEl.offsetTop;
+
+      const onMove = (ev) => {
+        const nextL = Math.max(0, origLeft + (ev.clientX - startX));
+        const nextT = Math.max(0, origTop + (ev.clientY - startY));
+        winEl.style.left = `${nextL}px`;
+        winEl.style.top = `${nextT}px`;
+      };
+      const onUp = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        saveWindowLayout();
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+
+    // Resize window by bottom-right grip
+    resizeHandle.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      focusWindow(winId);
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const origW = winEl.offsetWidth;
+      const origH = winEl.offsetHeight;
+
+      const onMove = (ev) => {
+        winEl.style.width = `${Math.max(300, origW + (ev.clientX - startX))}px`;
+        winEl.style.height = `${Math.max(220, origH + (ev.clientY - startY))}px`;
+      };
+      const onUp = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        saveWindowLayout();
+        if (winId === "graph" && state.cfgData) requestAnimationFrame(fitCfgToViewport);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+  });
+
+  // Restore saved layout or apply default Split (Inspector Left + AI Assistant Right)
+  let restored = false;
+  try {
+    const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) || "null");
+    if (saved && typeof saved === "object") {
+      Object.entries(saved).forEach(([id, cfg]) => {
+        const w = $(`#win-${id}`);
+        if (!w) return;
+        w.classList.toggle("open", !!cfg.open);
+        if (cfg.left) w.style.left = cfg.left;
+        if (cfg.top) w.style.top = cfg.top;
+        if (cfg.width) w.style.width = cfg.width;
+        if (cfg.height) w.style.height = cfg.height;
+        if (cfg.z) {
+          w.style.zIndex = cfg.z;
+          state.topZ = Math.max(state.topZ, Number(cfg.z) || 20);
+        }
+      });
+      restored = true;
+    }
+  } catch {
+    // ignore
+  }
+
+  if (!restored) {
+    const dw = desktop.clientWidth || 1100;
+    const dh = desktop.clientHeight || 680;
+    const leftW = Math.floor((dw - 18) * 0.62);
+    const rightW = dw - 18 - leftW;
+    const insp = $("#win-inspector");
+    const ai = $("#win-ai");
+    insp.classList.add("open");
+    insp.style.left = "6px";
+    insp.style.top = "6px";
+    insp.style.width = `${leftW}px`;
+    insp.style.height = `${dh - 12}px`;
+
+    ai.classList.add("open");
+    ai.style.left = `${leftW + 12}px`;
+    ai.style.top = "6px";
+    ai.style.width = `${rightW}px`;
+    ai.style.height = `${dh - 12}px`;
+    focusWindow("inspector");
+  }
+  syncNavTabs();
+}
 
 $$(".subtab").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -243,7 +506,7 @@ async function selectSample(filename) {
     renderInspection(report);
     updateSelectedTargetUI();
     state.cfgLoadedFor = null;
-    if ($("#tab-graph").classList.contains("active")) {
+    if ($("#win-graph").classList.contains("open")) {
       loadCfg(filename);
     }
   } catch (err) {
@@ -1133,7 +1396,184 @@ function renderCfgGraph(data) {
   $("#cfg-fit-btn").addEventListener("click", fitCfgToViewport);
 })();
 
+/* AI Assistant (MCP-Connected, .env-only credentials) */
+const AI_CFG_KEY = "sandanalyze_ai_cfg_v2";
+let aiProviders = [];
+
+function loadAiSettings() {
+  try {
+    const cfg = JSON.parse(localStorage.getItem(AI_CFG_KEY) || "{}");
+    if (cfg.provider && $("#ai-provider").querySelector(`option[value="${cfg.provider}"]`)) {
+      $("#ai-provider").value = cfg.provider;
+    }
+    if (cfg.model) $("#ai-model").value = cfg.model;
+  } catch {
+    // ignore
+  }
+  updateAiProviderStatus();
+}
+
+function saveAiSettings() {
+  try {
+    localStorage.setItem(
+      AI_CFG_KEY,
+      JSON.stringify({
+        provider: $("#ai-provider").value,
+        model: $("#ai-model").value.trim(),
+      })
+    );
+  } catch {
+    // ignore
+  }
+}
+
+function updateAiProviderStatus() {
+  const pid = $("#ai-provider").value;
+  const p = aiProviders.find((x) => x.id === pid);
+  const el = $("#ai-provider-status");
+  if (!p) {
+    el.textContent = "";
+    return;
+  }
+  $("#ai-model").placeholder = p.default_model || "Default from .env";
+  el.textContent = p.configured
+    ? `${p.label}: ready (${p.default_model})`
+    : `${p.label}: missing ${p.key_env} in .env`;
+}
+
+$("#ai-provider").addEventListener("change", () => {
+  saveAiSettings();
+  updateAiProviderStatus();
+});
+$("#ai-model").addEventListener("change", saveAiSettings);
+
+$("#ai-settings-toggle").addEventListener("click", () => {
+  $("#ai-settings-panel").classList.toggle("hidden");
+});
+
+$("#ai-tools-toggle").addEventListener("click", () => {
+  $("#ai-tools-panel").classList.toggle("hidden");
+});
+
+$("#ai-clear-btn").addEventListener("click", () => {
+  state.aiMessages = [];
+  $("#ai-messages").innerHTML = `<div class="empty-line">Conversation cleared.</div>`;
+});
+
+async function loadMcpTools() {
+  try {
+    const data = await api("/api/ai/tools");
+    const tools = data.tools || [];
+    aiProviders = data.providers || [];
+    $("#ai-mcp-count").textContent = `${tools.length} tools`;
+
+    const sel = $("#ai-provider");
+    sel.innerHTML = aiProviders
+      .map(
+        (p) =>
+          `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label)}${p.configured ? "" : " (not in .env)"}</option>`
+      )
+      .join("");
+    loadAiSettings();
+
+    $("#ai-tools-panel").innerHTML = tools
+      .map(
+        (t) => `
+        <div class="mcp-tool-row">
+          <strong>${escapeHtml(t.name)}</strong>
+          <div>${escapeHtml(t.description)}</div>
+        </div>`
+      )
+      .join("");
+  } catch {
+    $("#ai-mcp-count").textContent = "offline";
+  }
+}
+
+function appendAiMessage(role, text, toolCalls = []) {
+  const box = $("#ai-messages");
+  const empty = box.querySelector(".empty-line");
+  if (empty) empty.remove();
+
+  if (toolCalls && toolCalls.length) {
+    for (const tc of toolCalls) {
+      const det = document.createElement("details");
+      det.className = "ai-tool-call";
+      det.innerHTML = `
+        <summary>MCP -> ${escapeHtml(tc.tool)}(${escapeHtml(JSON.stringify(tc.arguments || {}))})</summary>
+        <pre>${escapeHtml(tc.output || "")}</pre>
+      `;
+      box.appendChild(det);
+    }
+  }
+
+  const div = document.createElement("div");
+  div.className = `ai-msg ${role}`;
+  div.innerHTML = `<div class="ai-msg-role">${escapeHtml(role)}</div><div>${escapeHtml(text)}</div>`;
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+}
+
+async function sendAiPrompt(promptText) {
+  const text = promptText.trim();
+  if (!text) return;
+  saveAiSettings();
+
+  state.aiMessages.push({ role: "user", content: text });
+  appendAiMessage("user", text);
+
+  const sendBtn = $("#ai-send-btn");
+  sendBtn.disabled = true;
+  sendBtn.textContent = "...";
+
+  try {
+    const res = await api("/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        provider: $("#ai-provider").value,
+        model: $("#ai-model").value.trim(),
+        selected_binary: state.selectedSample,
+        active_qdb_session: state.qdbSessionId,
+        messages: state.aiMessages,
+      }),
+    });
+
+    const reply = res.reply || "(no response)";
+    state.aiMessages.push({ role: "assistant", content: reply });
+    appendAiMessage("assistant", reply, res.tool_calls || []);
+
+    const usedTools = (res.tool_calls || []).map((t) => t.tool);
+    if (usedTools.some((t) => t.startsWith("qdb_"))) {
+      loadQdbSessions();
+      if (state.qdbSessionId) selectQdbSession(state.qdbSessionId);
+    }
+    if (usedTools.includes("run_sandbox")) {
+      loadJobList();
+    }
+  } catch (err) {
+    appendAiMessage("assistant", `Error: ${err.message}`);
+  } finally {
+    sendBtn.disabled = false;
+    sendBtn.textContent = "Send";
+  }
+}
+
+$("#ai-chat-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const inp = $("#ai-chat-input");
+  const val = inp.value;
+  inp.value = "";
+  sendAiPrompt(val);
+});
+
+$$(".ai-prompt-btn").forEach((btn) =>
+  btn.addEventListener("click", () => sendAiPrompt(btn.dataset.prompt))
+);
+
 /* Init */
 (async function init() {
-  await Promise.all([loadEnvironment(), loadSamples(), loadJobList(), loadQdbSessions()]);
+  initWindowManager();
+  loadAiSettings();
+  await Promise.all([loadEnvironment(), loadSamples(), loadJobList(), loadQdbSessions(), loadMcpTools()]);
 })();
