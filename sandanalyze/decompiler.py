@@ -429,6 +429,42 @@ def _format_operand(
     return s
 
 
+_KNOWN_CALL_ARITY: dict[str, int] = {
+    # C / POSIX (from r2dec-js db/c_calls.js)
+    "exit": 1, "_exit": 1, "puts": 1, "strlen": 1, "wcslen": 1, "malloc": 1,
+    "free": 1, "fclose": 1, "atoi": 1, "atol": 1, "getenv": 1, "system": 1,
+    "sleep": 1, "usleep": 1, "close": 1, "unlink": 1, "remove": 1, "chdir": 1,
+    "fopen": 2, "strcmp": 2, "wcscmp": 2, "strcpy": 2, "strcat": 2, "strchr": 2,
+    "strstr": 2, "access": 2, "calloc": 2, "realloc": 2, "chmod": 2, "mkdir": 2,
+    "rename": 2, "kill": 2, "signal": 2, "setlocale": 2, "bindtextdomain": 2,
+    "memcpy": 3, "memmove": 3, "memset": 3, "memcmp": 3, "strncmp": 3, "strncpy": 3,
+    "fgets": 3, "read": 3, "write": 3, "open": 3, "socket": 3, "connect": 3,
+    "bind": 3, "mprotect": 3, "lseek": 3,
+    "fread": 4, "fwrite": 4, "send": 4, "recv": 4, "ptrace": 4,
+    "mmap": 6, "libc_start_main": 7, "__libc_start_main": 7,
+    # Windows APIs
+    "GetLastError": 0, "GetCurrentProcess": 0, "GetCurrentProcessId": 0,
+    "GetTickCount": 0, "IsDebuggerPresent": 0, "GetCommandLineA": 0, "GetCommandLineW": 0,
+    "Sleep": 1, "ExitProcess": 1, "CloseHandle": 1, "GetModuleHandleA": 1,
+    "GetModuleHandleW": 1, "LoadLibraryA": 1, "LoadLibraryW": 1, "FreeLibrary": 1,
+    "GetProcAddress": 2, "DeleteFileA": 1, "DeleteFileW": 1,
+    "WinExec": 2, "TerminateProcess": 2, "OpenProcess": 3, "VirtualFree": 3,
+    "MessageBoxA": 4, "MessageBoxW": 4, "VirtualAlloc": 4, "VirtualProtect": 4,
+    "ReadFile": 5, "WriteFile": 5, "WriteProcessMemory": 5, "ReadProcessMemory": 5,
+    "RegOpenKeyExA": 5, "RegOpenKeyExW": 5, "RegSetValueExA": 6, "RegSetValueExW": 6,
+    "CreateFileA": 7, "CreateFileW": 7, "CreateRemoteThread": 7, "CreateProcessA": 10,
+}
+
+_CMOV_SET_COND: dict[str, str] = {
+    "e": "==", "z": "==", "eq": "==",
+    "ne": "!=", "nz": "!=",
+    "l": "<", "lt": "<", "b": "<", "c": "<", "lo": "<", "cc": ">=",
+    "le": "<=", "be": "<=", "na": "<=", "ls": "<=",
+    "g": ">", "gt": ">", "a": ">", "nbe": ">", "hi": ">",
+    "ge": ">=", "ae": ">=", "nb": ">=", "nc": ">=", "hs": ">=", "cs": "<",
+    "s": "< 0", "mi": "< 0", "ns": ">= 0", "pl": ">= 0",
+}
+
 _COND_INV = {
     "==": "!=",
     "!=": "==",
@@ -827,10 +863,12 @@ def decompile_function(
                 body_lines.append(f"  return {ret_reg};")
                 continue
 
-            # 10. Unconditional Jumps
+            # 10. Unconditional Jumps (with r2dec-js self-loop & tail-call detection)
             if m in ("jmp", "b", "j", "c.j", "ba", "br", "jr", "c.jr"):
                 target = (ins.get("target") or (ops[0] if ops else "")).lower()
-                if target in fn_map:
+                if target and target == ins["address"].lower():
+                    body_lines.append("  while (1) { /* halt */ }")
+                elif target in fn_map:
                     body_lines.append(f"  return {fn_map[target]}(); // tailcall")
                 elif target.startswith("0x"):
                     note = " // loop back-edge" if (blk_addr, target) in back_edges else ""
@@ -853,8 +891,18 @@ def decompile_function(
                 else:
                     callee = "indirect_call"
 
-                if pushed_args:
-                    call_args = ", ".join(reversed(pushed_args[-6:]))
+                short_name = callee.split("!")[-1].lstrip("_")
+                arity = _KNOWN_CALL_ARITY.get(callee)
+                if arity is None:
+                    arity = _KNOWN_CALL_ARITY.get(short_name)
+
+                if arity == 0:
+                    call_args = ""
+                    pushed_args.clear()
+                    reg_args_written.clear()
+                elif pushed_args:
+                    take = arity if arity is not None else min(len(pushed_args), 6)
+                    call_args = ", ".join(reversed(pushed_args[-take:]))
                     pushed_args.clear()
                 elif reg_args_written:
                     ordered_args = []
@@ -863,6 +911,8 @@ def decompile_function(
                             ordered_args.append(reg_args_written[ar.lower()])
                         elif ordered_args:
                             break
+                    if arity is not None:
+                        ordered_args = ordered_args[:arity]
                     call_args = ", ".join(ordered_args)
                     reg_args_written.clear()
                 else:
@@ -979,32 +1029,113 @@ def decompile_function(
                 body_lines.append(f"  {fmt(ops[0])} = (int64_t){fmt(ops[1])};")
                 continue
 
-            # 17. Special Bitwise / Rotate / Swap / Count Ops
+            # 17. Special Bitwise / Rotate / Swap / Count / Conditional-Move Ops (r2dec-js rules)
+            if m.startswith("cmov") and len(ops) >= 2:
+                cc = _CMOV_SET_COND.get(m[4:], "!= 0")
+                cond_expr = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp and cc not in ("< 0", ">= 0") else f"flags {cc}"
+                dst = fmt(ops[0])
+                body_lines.append(f"  {dst} = ({cond_expr}) ? {fmt(ops[1])} : {dst};")
+                continue
+            if m.startswith("set") and m[3:] in _CMOV_SET_COND and ops:
+                cc = _CMOV_SET_COND[m[3:]]
+                cond_expr = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp and cc not in ("< 0", ">= 0") else f"flags {cc}"
+                body_lines.append(f"  {fmt(ops[0])} = ({cond_expr}) ? 1 : 0;")
+                continue
+            if m in ("csel", "csinc", "cneg") and len(ops) >= 3:
+                cc = _CMOV_SET_COND.get(ops[-1].lower(), "!= 0")
+                cond_expr = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp and cc not in ("< 0", ">= 0") else f"flags {cc}"
+                if m == "cneg":
+                    body_lines.append(f"  {fmt(ops[0])} = ({cond_expr}) ? -{fmt(ops[1])} : {fmt(ops[1])};")
+                else:
+                    alt = f"({fmt(ops[2])} + 1)" if m == "csinc" else fmt(ops[2])
+                    body_lines.append(f"  {fmt(ops[0])} = ({cond_expr}) ? {fmt(ops[1])} : {alt};")
+                continue
+            if m == "cset" and len(ops) >= 2:
+                cc = _CMOV_SET_COND.get(ops[1].lower(), "!= 0")
+                cond_expr = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp and cc not in ("< 0", ">= 0") else f"flags {cc}"
+                body_lines.append(f"  {fmt(ops[0])} = ({cond_expr}) ? 1 : 0;")
+                continue
+            if m in ("slt", "slti", "sltu", "sltiu") and len(ops) >= 3:
+                cast = "(uint64_t)" if m.endswith("u") else ""
+                body_lines.append(f"  {fmt(ops[0])} = ({cast}{fmt(ops[1])} < {cast}{fmt(ops[2])}) ? 1 : 0;")
+                continue
+            if m in ("movn", "movz") and len(ops) >= 3:
+                op_c = "!=" if m == "movn" else "=="
+                body_lines.append(f"  if ({fmt(ops[2])} {op_c} 0) {fmt(ops[0])} = {fmt(ops[1])};")
+                continue
+            if m in ("rem", "remu", "remw", "remuw") and len(ops) >= 3:
+                body_lines.append(f"  {fmt(ops[0])} = {fmt(ops[1])} % {fmt(ops[2])};")
+                continue
+            if m == "auipc" and len(ops) >= 2:
+                body_lines.append(f"  {fmt(ops[0])} = {ins['address']} + ({fmt(ops[1])} << 12);")
+                continue
+            if m == "sethi" and len(ops) >= 2:
+                body_lines.append(f"  {fmt(ops[1])} = ({fmt(ops[0])} << 10);")
+                continue
+            if m == "sext.w" and len(ops) >= 2:
+                body_lines.append(f"  {fmt(ops[0])} = (int64_t)(int32_t){fmt(ops[1])};")
+                continue
+            if m in ("bt", "bts", "btr", "btc") and len(ops) >= 2:
+                a, b = fmt(ops[0]), fmt(ops[1])
+                if m == "bt":
+                    last_cmp = ("test", f"(({a} >> {b}) & 1)", "1")
+                elif m == "bts":
+                    body_lines.append(f"  {a} |= (1ULL << {b});")
+                elif m == "btr":
+                    body_lines.append(f"  {a} &= ~(1ULL << {b});")
+                else:
+                    body_lines.append(f"  {a} ^= (1ULL << {b});")
+                continue
+            if m in ("adc", "sbb") and len(ops) >= 2:
+                op_s = "+" if m == "adc" else "-"
+                body_lines.append(f"  {fmt(ops[0])} {op_s}= {fmt(ops[1])} + cf;")
+                continue
+            if m in ("xnor", "xnorcc") and len(ops) >= 3:
+                body_lines.append(f"  {fmt(ops[0])} = ~({fmt(ops[1])} ^ {fmt(ops[2])});")
+                continue
+            if m == "eon" and len(ops) >= 3:
+                body_lines.append(f"  {fmt(ops[0])} = {fmt(ops[1])} ^ ~{fmt(ops[2])};")
+                continue
             if m == "nor" and len(ops) >= 3:
                 body_lines.append(f"  {fmt(ops[0])} = ~({fmt(ops[1])} | {fmt(ops[2])});")
                 continue
-            if m in ("bic", "andn") and len(ops) >= 3:
+            if m in ("bic", "bics", "andn", "andncc") and len(ops) >= 3:
                 body_lines.append(f"  {fmt(ops[0])} = {fmt(ops[1])} & ~{fmt(ops[2])};")
                 continue
-            if m == "orn" and len(ops) >= 3:
+            if m in ("orn", "orncc") and len(ops) >= 3:
                 body_lines.append(f"  {fmt(ops[0])} = {fmt(ops[1])} | ~{fmt(ops[2])};")
+                continue
+            if m in ("ubfx", "sbfx") and len(ops) >= 4:
+                body_lines.append(f"  {fmt(ops[0])} = ({fmt(ops[1])} >> {fmt(ops[2])}) & ((1ULL << {fmt(ops[3])}) - 1);")
                 continue
             if m in ("rol", "ror") and len(ops) >= 2:
                 dst = fmt(ops[0])
-                fn_rot = f"__{m}{profile['bits']}"
+                fn_rot = f"rotate_{'left' if m == 'rol' else 'right'}{profile['bits']}"
                 body_lines.append(f"  {dst} = {fn_rot}({dst}, {fmt(ops[-1])});")
                 continue
-            if m in ("bswap", "rev", "rev32") and ops:
+            if m in ("bswap", "rev", "rev32", "rev16") and ops:
                 v = fmt(ops[0])
-                body_lines.append(f"  {v} = __builtin_bswap{profile['bits']}({fmt(ops[-1])});")
+                bits_s = 16 if m == "rev16" else profile["bits"]
+                body_lines.append(f"  {v} = SWAP{bits_s}({fmt(ops[-1])});")
                 continue
-            if m in ("clz", "lzcnt") and len(ops) >= 2:
+            if m in ("clz", "lzcnt", "cntlzw", "cntlz") and len(ops) >= 2:
                 body_lines.append(f"  {fmt(ops[0])} = __builtin_clz({fmt(ops[1])});")
+                continue
+            if m in ("bsf", "tzcnt") and len(ops) >= 2:
+                body_lines.append(f"  {fmt(ops[0])} = __builtin_ctz({fmt(ops[1])});")
+                continue
+            if m == "popcnt" and len(ops) >= 2:
+                body_lines.append(f"  {fmt(ops[0])} = __builtin_popcount({fmt(ops[1])});")
                 continue
             if m == "xchg" and len(ops) >= 2:
                 body_lines.append(f"  swap({fmt(ops[0])}, {fmt(ops[1])});")
                 continue
-            if m in ("cdq", "cqo", "cdqe", "cwde"):
+            if m in ("cdq", "cqo", "cdqe", "cwde", "cbw"):
+                continue
+            if m.startswith(("pac", "aut")) and family == "arm":
+                continue
+            if m in ("hlt", "ud2", "int3", "ebreak"):
+                body_lines.append(f"  __trap(); // {m}")
                 continue
 
             # 18. General Binary Arithmetic / Bitwise / Shift Ops (2-op & 3-op)
