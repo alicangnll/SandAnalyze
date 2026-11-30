@@ -10,6 +10,14 @@
 
 ---
 
+## Pictures
+
+<img width="2896" height="1510" alt="image" src="https://github.com/user-attachments/assets/5c8c22c1-f6ee-4745-9cfa-3164e4d6d3dc" />
+
+---
+
+<img width="2940" height="1546" alt="image" src="https://github.com/user-attachments/assets/4e40c0b5-ad47-430c-80b7-a0a43d4459cf" />
+
 ## Features / Özellikler
 
 - **Multi-Window Workbench / Çoklu Pencere Arayüzü**: Every module (`Inspector`, `Graph`, `Sandbox`, `QDB`, `Shellcode`, `AI Assistant`, `Env`) runs as a movable, resizable, snappable window (`TL`, `TR`, `BL`, `BR`, `L`, `R`, `Max`) with `Split`, `2x2`, and `Cascade` layout presets saved in `localStorage`. Selecting a binary once in the left sidebar automatically syncs it across all windows.
