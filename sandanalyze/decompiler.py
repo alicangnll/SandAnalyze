@@ -679,16 +679,18 @@ def decompile_function(
     fn_name = active_fn.get("name", "sub_0")
     blocks = sorted(cfg.get("blocks", []), key=lambda b: int(b["address"], 16))
 
-    # Map CFG block IDs ("bb_401000") -> normalized hex addresses ("0x401000")
+    # Map CFG block IDs ("blk_401000") -> normalized hex addresses ("0x401000")
     blk_id_to_addr = {b["id"].lower(): b["address"].lower() for b in blocks}
 
-    # Identify jump targets and loop headers (back-edges: dst <= src)
+    # Identify jump targets, predecessors (for CFG stack-state propagation), and loop headers
     jumped_targets: set[str] = set()
     loop_headers: set[str] = set()
     back_edges: set[tuple[str, str]] = set()
+    preds_map: dict[str, list[str]] = {}
     for e in cfg.get("edges", []):
         src_a = blk_id_to_addr.get(e["from"].lower(), e["from"].lower())
         dst_a = blk_id_to_addr.get(e["to"].lower(), e["to"].lower())
+        preds_map.setdefault(dst_a, []).append(src_a)
         if e.get("kind") != "fallthrough":
             jumped_targets.add(dst_a)
         try:
@@ -711,12 +713,31 @@ def decompile_function(
     body_lines: list[str] = []
     asm_lines: list[dict[str, str]] = []
     emitted_labels: list[dict[str, Any]] = []
-    pushed_args: list[str] = []
-    reg_args_written: dict[str, str] = {}
-    last_cmp: tuple[str, str, str] | None = None
+    block_exit_state: dict[str, dict[str, Any]] = {}
 
     for blk in blocks:
         blk_addr = blk["address"].lower()
+        # Propagate pushed_args / reg_args / last_cmp cleanly from CFG predecessors (prevents if/else arg stealing!)
+        in_preds = [p for p in preds_map.get(blk_addr, []) if p in block_exit_state and (p, blk_addr) not in back_edges]
+        if len(in_preds) == 1:
+            st = block_exit_state[in_preds[0]]
+            pushed_args = list(st["pushed"])
+            reg_args_written = dict(st["regs"])
+            last_cmp = st["cmp"]
+        elif len(in_preds) > 1:
+            # Merge point (e.g. if/else branches pushing different args before a shared call)
+            st0 = block_exit_state[in_preds[0]]
+            st1 = block_exit_state[in_preds[-1]]
+            pushed_args = list(st0["pushed"])
+            if st0["pushed"] and st1["pushed"] and st0["pushed"][-1] != st1["pushed"][-1]:
+                pushed_args[-1] = f"({st0['pushed'][-1]} /* or {st1['pushed'][-1]} */)"
+            reg_args_written = dict(st0["regs"])
+            last_cmp = st0["cmp"]
+        else:
+            pushed_args = []
+            reg_args_written = {}
+            last_cmp = None
+
         lbl_name = f"loc_{blk_addr.replace('0x', '')}"
         if blk_addr in loop_headers:
             body_lines.append("")
@@ -1225,6 +1246,13 @@ def decompile_function(
 
             # 20. Fallback inline asm for esoteric instructions
             body_lines.append(f'  __asm("{ins["mnemonic"]} {ins["op_str"]}"); // {ins["address"]}')
+
+        # Save block exit stack/register/flag state for successor CFG blocks
+        block_exit_state[blk_addr] = {
+            "pushed": list(pushed_args),
+            "regs": dict(reg_args_written),
+            "cmp": last_cmp,
+        }
 
     def _off_key(v: str) -> tuple[int, str]:
         try:
