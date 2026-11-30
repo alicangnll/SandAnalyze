@@ -872,18 +872,26 @@ def decompile_function(
                 body_lines.append(f"  return {ret_reg};")
                 continue
 
-            # 10. Unconditional Jumps (with r2dec-js self-loop & tail-call detection)
+            # 10. Unconditional Jumps (self-loop, IAT thunk, tail-call, or local goto)
             if m in ("jmp", "b", "j", "c.j", "ba", "br", "jr", "c.jr"):
                 target = (ins.get("target") or (ops[0] if ops else "")).lower()
                 if target and target == ins["address"].lower():
                     body_lines.append("  while (1) { /* halt */ }")
                 elif target in fn_map:
-                    body_lines.append(f"  return {fn_map[target]}(); // tailcall")
+                    t_args = ", ".join(reversed(pushed_args[-6:])) if pushed_args else ""
+                    pushed_args.clear()
+                    body_lines.append(f"  return {fn_map[target]}({t_args}); // tailcall")
+                elif target.startswith("0x") and int(target, 16) in iat_map:
+                    body_lines.append(f"  return {iat_map[int(target, 16)]}(); // IAT thunk")
                 elif target.startswith("0x"):
                     note = " // loop back-edge" if (blk_addr, target) in back_edges else ""
                     body_lines.append(f"  goto loc_{target.replace('0x', '')};{note}")
                 else:
-                    body_lines.append(f"  goto {fmt(ops[0]) if ops else 'unknown'};")
+                    resolved = fmt(ops[0]) if ops else "unknown"
+                    if "!" in resolved or resolved in _KNOWN_CALL_ARITY:
+                        body_lines.append(f"  return {resolved}(); // IAT thunk")
+                    else:
+                        body_lines.append(f"  goto {resolved};")
                 continue
 
             # 11. Function Calls (x86 call, ARM bl/blx/blr, MIPS jal/jalr/bal, RISC-V jal/jalr/c.jal, PPC bl/bctrl)
@@ -891,7 +899,7 @@ def decompile_function(
                 raw_target = (ins.get("target") or "").lower()
                 if raw_target and raw_target in fn_map:
                     callee = fn_map[raw_target]
-                elif raw_target and int(raw_target, 16) in iat_map:
+                elif raw_target.startswith("0x") and int(raw_target, 16) in iat_map:
                     callee = iat_map[int(raw_target, 16)]
                 elif ops:
                     callee = fmt(ops[-1])
@@ -907,12 +915,11 @@ def decompile_function(
 
                 if arity == 0:
                     call_args = ""
-                    pushed_args.clear()
                     reg_args_written.clear()
                 elif pushed_args:
                     take = arity if arity is not None else min(len(pushed_args), 6)
                     call_args = ", ".join(reversed(pushed_args[-take:]))
-                    pushed_args.clear()
+                    del pushed_args[-take:]
                 elif reg_args_written:
                     ordered_args = []
                     for ar in profile["arg_regs"]:
@@ -927,30 +934,35 @@ def decompile_function(
                 else:
                     call_args = ""
                 body_lines.append(f"  {ret_reg} = {callee}({call_args});")
+                last_cmp = None
                 continue
 
-            # 12. Conditional Move / Set (x86 cmov*/set*, ARM64 csel/cset)
+            # 12. Conditional Move / Set (x86 cmov*/set*, ARM64 csel/cset/csinc/cneg)
             if m.startswith("cmov") and len(ops) >= 2:
                 cc = _CC_SUFFIX.get(m[4:], "!= 0")
-                cond = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp else f"/* {m} */"
+                cond = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp and cc not in ("< 0", ">= 0") else f"{ret_reg} {cc} 0"
                 dst, src = fmt(ops[0]), fmt(ops[1])
                 body_lines.append(f"  {dst} = ({cond}) ? {src} : {dst};")
                 track_arg(dst, src)
                 continue
             if m.startswith("set") and len(ops) == 1 and m[3:] in _CC_SUFFIX:
                 cc = _CC_SUFFIX[m[3:]]
-                cond = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp else f"/* {m} */"
+                cond = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp and cc not in ("< 0", ">= 0") else f"{ret_reg} {cc} 0"
                 dst = fmt(ops[0])
                 body_lines.append(f"  {dst} = ({cond}) ? 1 : 0;")
                 continue
-            if m == "csel" and len(ops) >= 4:
-                cc = _CC_SUFFIX.get(ops[3].lower(), "==")
-                cond = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp else ops[3]
-                body_lines.append(f"  {fmt(ops[0])} = ({cond}) ? {fmt(ops[1])} : {fmt(ops[2])};")
+            if m in ("csel", "csinc", "cneg") and len(ops) >= 3:
+                cc = _CC_SUFFIX.get(ops[-1].lower(), "==")
+                cond = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp and cc not in ("< 0", ">= 0") else f"{ret_reg} {cc} 0"
+                if m == "cneg":
+                    body_lines.append(f"  {fmt(ops[0])} = ({cond}) ? -{fmt(ops[1])} : {fmt(ops[1])};")
+                else:
+                    alt = f"({fmt(ops[2])} + 1)" if m == "csinc" else fmt(ops[2])
+                    body_lines.append(f"  {fmt(ops[0])} = ({cond}) ? {fmt(ops[1])} : {alt};")
                 continue
             if m == "cset" and len(ops) >= 2:
                 cc = _CC_SUFFIX.get(ops[1].lower(), "==")
-                cond = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp else ops[1]
+                cond = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp and cc not in ("< 0", ">= 0") else f"{ret_reg} {cc} 0"
                 body_lines.append(f"  {fmt(ops[0])} = ({cond}) ? 1 : 0;")
                 continue
 
@@ -1038,36 +1050,7 @@ def decompile_function(
                 body_lines.append(f"  {fmt(ops[0])} = (int64_t){fmt(ops[1])};")
                 continue
 
-            # 17. Special Bitwise / Rotate / Swap / Count / Conditional-Move Ops (r2dec-js rules)
-            if m.startswith("cmov") and len(ops) >= 2:
-                cc = _CMOV_SET_COND.get(m[4:], "!= 0")
-                cond_expr = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp and cc not in ("< 0", ">= 0") else f"flags {cc}"
-                dst = fmt(ops[0])
-                body_lines.append(f"  {dst} = ({cond_expr}) ? {fmt(ops[1])} : {dst};")
-                continue
-            if m.startswith("set") and m[3:] in _CMOV_SET_COND and ops:
-                cc = _CMOV_SET_COND[m[3:]]
-                cond_expr = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp and cc not in ("< 0", ">= 0") else f"flags {cc}"
-                body_lines.append(f"  {fmt(ops[0])} = ({cond_expr}) ? 1 : 0;")
-                continue
-            if m in ("csel", "csinc", "cneg") and len(ops) >= 3:
-                cc = _CMOV_SET_COND.get(ops[-1].lower(), "!= 0")
-                cond_expr = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp and cc not in ("< 0", ">= 0") else f"flags {cc}"
-                if m == "cneg":
-                    body_lines.append(f"  {fmt(ops[0])} = ({cond_expr}) ? -{fmt(ops[1])} : {fmt(ops[1])};")
-                else:
-                    alt = f"({fmt(ops[2])} + 1)" if m == "csinc" else fmt(ops[2])
-                    body_lines.append(f"  {fmt(ops[0])} = ({cond_expr}) ? {fmt(ops[1])} : {alt};")
-                continue
-            if m == "cset" and len(ops) >= 2:
-                cc = _CMOV_SET_COND.get(ops[1].lower(), "!= 0")
-                cond_expr = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp and cc not in ("< 0", ">= 0") else f"flags {cc}"
-                body_lines.append(f"  {fmt(ops[0])} = ({cond_expr}) ? 1 : 0;")
-                continue
-            if m in ("slt", "slti", "sltu", "sltiu") and len(ops) >= 3:
-                cast = "(uint64_t)" if m.endswith("u") else ""
-                body_lines.append(f"  {fmt(ops[0])} = ({cast}{fmt(ops[1])} < {cast}{fmt(ops[2])}) ? 1 : 0;")
-                continue
+            # 17. Special Bitwise / Rotate / Swap / Count Ops (r2dec-js rules)
             if m in ("movn", "movz") and len(ops) >= 3:
                 op_c = "!=" if m == "movn" else "=="
                 body_lines.append(f"  if ({fmt(ops[2])} {op_c} 0) {fmt(ops[0])} = {fmt(ops[1])};")
