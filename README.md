@@ -22,29 +22,35 @@
 
 ## Features / Özellikler
 
-- **Multi-Window Workbench / Çoklu Pencere Arayüzü**:
-  - Every module (`Inspector`, `Graph`, `Pseudo-Code`, `YARA`, `Sandbox`, `QDB`, `Shellcode`, `AI Assistant`, `Env`) runs as a movable, resizable, snappable window (`TL`, `TR`, `BL`, `BR`, `L`, `R`, `Max`) with `Split`, `2x2`, and `Cascade` layout presets persisted in `localStorage`.
-  - Selecting a binary once in the left sidebar automatically syncs it across all windows. All sidebars and inner panes have `Hide/Show` toggles, and command/filter inputs support Bash-style `Tab` autocomplete.
+- **Multi-Window Workbench, 6 Languages & Experience Levels / Çoklu Pencere, 6 Dil ve Seviye Modu**:
+  - Every module (`Inspector`, `Graph`, `Pseudo-Code`, `YARA`, `Sandbox`, `QDB`, `Shellcode`, `AI Assistant`, `Env`) runs as a movable, **8-direction resizable** (all 4 edges & 4 corners), snappable window (`TL`, `TR`, `BL`, `BR`, `L`, `R`, `Max`, or double-click titlebar) with `Split`, `2x2`, and `Cascade` layout presets persisted in `localStorage`.
+  - **6-Language Internationalization (i18n)**: Full UI localization in **English (`en`, default)**, **Turkish (`tr`)**, **Arabic (`ar`, RTL layout with strict LTR protection for hex/code/tables/graphs)**, **Russian (`ru`)**, **Spanish (`es`)**, and **Portuguese (`pt`)** via `static/locales/*.json` (577 keys), persisted in secure cookies (`SameSite=Lax`).
+  - **Experience Level Mode (`Expert` / `Beginner`)**: Top-bar `Level` selector (defaults to `Expert`, persisted in secure cookies). Switching to `Beginner` enables dismissible educational guides across every window and all **36 Inspector sub-menus** (Entropy, Hex, Disasm, Memory Map, Xrefs, PE/ELF/Mach-O/APK headers, etc.).
+  - **Interactive Code Reference Popover (Simple C Equivalents)**: Hovering (`1.5s`) or **double-clicking** any Assembly, Dalvik/Smali, register, or Pseudo-Code token opens a localized reference card explaining what it does with a beginner-friendly **C code snippet**.
+  - Selecting a binary once in the left sidebar automatically syncs it across all windows, with custom matte dark modals (`Confirm`/`Prompt`/`Alert`), loading overlays, `Hide/Show` pane toggles, and Bash-style `Tab` autocomplete.
 - **DIE-Style Static Binary Inspector (`Inspector`)**:
-  - Collapsible left PE/binary structure tree: **Hex** (interactive offset jump & paging), **Disasm**, **Summary** (`CRC32`, `MD5`, `SHA1`, `SHA256`, `SHA512`, `Imphash`, security mitigations, `VS_VERSIONINFO`), **Strings** (ASCII + UTF-16LE with live filter), **Signatures** (packer/compiler/linker heuristics, Rich Header parser, and **Authenticode** X.509 certificate chain), **Memory Map**, **Entropy**, **Extractor**, **Search**, **Tools**, **`IMAGE_DOS_HEADER`**, **DOS Stub** (hex + 16-bit disassembly), **`IMAGE_NT_HEADERS`** (`IMAGE_FILE_HEADER`, `IMAGE_OPTIONAL_HEADER`, all 16 `IMAGE_DIRECTORY_ENTRIES`), **Sections** + Info, **Imports** + Info, **Exports**, **Exceptions** (`.pdata`), and **TLS / TLS Callbacks**.
-  - **Interactive Entropy Charts**: 128-block Shannon entropy curve with PE section bands, `7.0` packed threshold, hover crosshair + click-to-Hex, 256-byte log-scale frequency histogram (`NULL` / `ASCII` / `Control` / `High`), and per-section entropy bars.
-  - **Interactive Memory Map Charts**: Proportional virtual address space map colored by permissions (`r-x`, `rw-`, `r--`, `rwx`) with Entry Point (`EP`) marker, click-to-Hex navigation, and Virtual vs. Raw (Disk) size comparison bars.
-  - **Extractor, Binary Search & Tools**: Download or one-click load embedded PE resources & overlays directly into `uploads/` for recursive analysis; search `ASCII`, `UTF-16LE`, or `Hex` byte patterns with jump-to-Hex hits; convert `File Offset ↔ RVA ↔ VA` and decode `Base64 / Hex / XOR`.
-- **IDA-Style Control Flow Graph (`Graph`) & Multi-CPU Pseudo-Code Decompiler (`Pseudo-Code`)**:
-  - Supports **x86, x86_64, ARM (ARM/Thumb), ARM64 (AArch64), MIPS (32/64), RISC-V (32/64), PowerPC (32/64), and SPARC**.
-  - **Graph (CFG)**: Automatic function discovery (`entry_point`, `sub_*`), smooth pan & zoom without text selection, color-coded edges (`True`, `False`, `Jump`, loop back-edges), clickable `call` links, and one-click jump to `Pseudo-C`.
-  - **Pseudo-Code Decompiler**: Left function list (click any function to decompile), ABI/calling-convention awareness (`__cdecl`, `__fastcall`, `__sysv_abi`, `__aapcs`, `__aapcs64`, `__mips_o32`, `__riscv`, `__ppc_sysv`), stack variable recovery (`var_*`, `arg_*`), PE IAT & inline ASCII/UTF-16LE string resolution, loop back-edge annotations, SIMD/FP & syscall lifting, optional side-by-side **Split ASM**, and theme-matched multi-arch Assembly & Pseudo-C syntax highlighting.
+  - Supports **PE (EXE/DLL)**, **ELF (32/64)**, **Mach-O**, **Android APK / Multi-DEX**, and raw binaries.
+  - Collapsible left structure tree: **Hex** (interactive offset jump & paging), **Disasm**, **Summary** (`CRC32`, `MD5`, `SHA1`, `SHA256`, `SHA512`, `Imphash`, security mitigations, `VS_VERSIONINFO`), **Strings** (ASCII + UTF-16LE with live filter), **Signatures** (packer/compiler/linker heuristics, Rich Header parser, and **Authenticode** X.509 certificate chain), **Memory Map**, **Entropy**, **Extractor / Unpack**, **Xrefs**, **Search**, **Patcher**, **Binary Diff**, **Notes & Bookmarks**, **Tools**, PE headers (`IMAGE_DOS_HEADER`, DOS Stub, `IMAGE_NT_HEADERS`, `IMAGE_FILE_HEADER`, `IMAGE_OPTIONAL_HEADER`, 16 `IMAGE_DIRECTORY_ENTRIES`, Sections, Imports, Exports, `.pdata` Exceptions, TLS Callbacks), **ELF** (`ELF Header`, `Program Headers`, `Dynamic`, `Symbols`), **Mach-O** (`Mach-O Header`, `Load Commands`, `Segments`, `Linked Dylibs`), and **APK → Java Project**.
+  - **Built-in Pure-Python UPX Unpacker & Payload Carver**: Zero external CLI dependencies (`brew`/`apt` not required) — pure-Python **NRV2B / NRV2D / NRV2E** (8/16/32-bit) + **UPX LZMA** decompressor, x86 Call-Trick unfilter, and **Unicorn OEP memory dumper** fallback, plus embedded PE/ZIP payload carving and resource/overlay extraction.
+  - **Interactive Entropy & Memory Map Charts**: 128-block Shannon entropy curve with section bands, `7.0` packed threshold, hover crosshair + click-to-Hex, 256-byte log-scale frequency histogram, proportional virtual address space map (`r-x`, `rw-`, `r--`, `rwx` + `EP` marker), and Virtual vs. Raw size bars.
+  - **Xrefs, Patcher, Binary Diff, Persistent Annotations & Tools**: Cross-reference scanner (APIs, strings, calls), Hex/NOP binary patcher saving patched copies to `uploads/`, side-by-side Binary Diff, disk-persisted analyst notes/function renames/bookmarks (`annotations/`), `File Offset ↔ RVA ↔ VA` converter, and `Base64 / Hex / XOR` decoder.
+- **Android APK / Multi-DEX Reverse Engineering**:
+  - Full **Multi-DEX** (`classes.dex`, `classes2.dex`, ...) parser, Smali disassembler, Dalvik Control Flow Graph, Java-like Pseudo-Code, pure-Python **APK → Java Project** decompiler with binary `AndroidManifest.xml` (AXML) decoding and `.zip` project export, plus an interactive **`QDB[dalvik]>`** debugger shell for pure-Dalvik APKs.
+- **IDA-Style Control Flow Graph (`Graph`), Global Call Graph & Multi-CPU Decompiler (`Pseudo-Code`)**:
+  - Supports **x86, x86_64, ARM (ARM/Thumb), ARM64 (AArch64), MIPS (32/64 BE/LE), RISC-V (32/64), PowerPC (32/64 BE/LE), SPARC, and Android Dalvik/Smali**.
+  - **Graph (CFG & Call Graph)**: Automatic function discovery (`entry_point`, `sub_*`), smooth pan & zoom, color-coded edges (`True`, `False`, `Jump`, loop back-edges), one-click toggle to **Global Call Graph**, inline function renaming, and one-click jump to `Pseudo-C`.
+  - **Pseudo-Code Decompiler**: ABI/calling-convention awareness (`__cdecl`, `__fastcall`, `__sysv_abi`, `__aapcs`, `__aapcs64`, `__mips_o32`, `__riscv`, `__ppc_sysv`), stack variable recovery (`var_*`, `arg_*`), PE IAT & inline string resolution, loop back-edge annotations, SIMD/FP & syscall lifting, optional side-by-side **Split ASM**, and multi-arch syntax highlighting.
 - **YARA Rule Manager & Scanner (`YARA`)**:
   - Import `.yar`/`.yara` files or `.zip`, `.rar`, `.tar.gz`, `.tar.bz2`, `.7z` archives via upload or remote URL into `yara/`, and scan the selected binary with `yara-python` (or pure-Python fallback).
-- **Sandbox Emulation & ReverseEasy Mode (`Sandbox`)**:
+- **Multi-CPU Sandbox Emulation & ReverseEasy Mode (`Sandbox`)**:
   - **ReverseEasy (`reverseeasy_pe` / `reverseeasy_shellcode`)**: Native Qiling-powered behavioral mode combining emulation with anti-analysis bypasses (`IsDebuggerPresent` / `Sleep` skip), API hammering protection, RWX/process-injection alerts, live heap/memory string scanning, and automatic IOC extraction (URLs, IPs, domains, registry keys, file paths).
-  - **Qiling Framework (Multi-OS)**: Windows PE (`x86`/`x86_64`), Windows Disk (`\\.\PHYSICALDRIVE` + `FakeDrive`), Android (`ARM`/`ARM64`), iOS (`ARM64`), macOS (`x86_64`), Linux (`x86`/`x86_64`/`ARM` with `ql.patch` & `ql.save()`/`restore()`), FreeBSD (`x86_64`), and multi-OS shellcode.
+  - **Qiling Framework (19 Profiles, Multi-OS & Multi-CPU)**: Windows PE (`x86`/`x86_64`), Windows Disk (`\\.\PHYSICALDRIVE` + `FakeDrive`), Linux (`x86`, `x86_64`, `ARM`, `ARM64`, `MIPS`, `MIPSEL`, `PowerPC`, `RISC-V 64`, `RISC-V 32` with `ql.patch` & `ql.save()`/`restore()`), Android (`ARM`/`ARM64` + Multi-DEX analysis), iOS (`ARM64`), macOS (`x86_64`), FreeBSD (`x86_64`), and multi-CPU shellcode.
   - **Structured JSON Reports**: Every run produces a normalized report (`reports/<job_id>.json`) with API calls, behavioral alerts, IOCs, file/registry/network activity, dynamic strings, and memory maps.
 - **Interactive QDB & Dual Session Recording (`QDB`)**:
-  - PTY-backed live QDB terminal with quick command buttons (`r`, `s`, `n`, `c`, `m`, `d`, `q`, `Ctrl+C`), Tab autocomplete, and command history.
+  - PTY-backed live QDB terminal for native binaries and **`QDB[dalvik]>`** interactive debugger for pure-Dalvik APKs, with quick command buttons, Tab autocomplete, and command history.
   - Every session is automatically saved under `sessions/<id>/` in both **asciinema v2 (`.cast`)** (with a built-in WebUI player + download) and plain-text **`.log`** format.
-- **MCP Server & AI Assistant (`AI Assistant`)**:
-  - Built-in **MCP JSON-RPC 2.0** server (`POST /mcp` and stdio `python3 -m sandanalyze.mcp_server`) exposing 13 tools (`list_binaries`, `inspect_binary`, `get_cfg`, `disassemble_shellcode`, `run_sandbox`, `get_job_report`, `list_jobs`, `qdb_start_session`, `qdb_send_command`, `qdb_get_output`, `qdb_list_sessions`, `qdb_stop_session`, `yara_scan`).
+- **Deep MCP Server (32 Tools) & AI Assistant (`AI Assistant`)**:
+  - Built-in **MCP JSON-RPC 2.0** server (`POST /mcp` and stdio `python3 -m sandanalyze.mcp_server`) exposing **32 deep reverse-engineering tools**: `list_binaries`, `get_environment`, `inspect_binary` (with 16 drill-down `detail` modes), `read_hex`, `search_binary`, `search_strings`, `disassemble_range`, `disassemble_shellcode`, `get_cfg`, `get_call_graph`, `decompile_function`, `get_xrefs`, `convert_address`, `get_entropy_profile`, `get_memory_map`, `diff_binaries`, `patch_binary`, `unpack_or_carve`, `extract_artifact`, `decompile_apk_java`, `get_annotations`, `set_annotations`, `yara_list_rules`, `yara_scan`, `run_sandbox`, `get_job_report`, `list_jobs`, `qdb_start_session`, `qdb_send_command`, `qdb_get_output`, `qdb_list_sessions`, `qdb_stop_session`.
   - Supports **ChatGPT (OpenAI)**, **Claude (Anthropic)**, **GLM (Z.AI)**, **DeepSeek**, **Gemini (Google)**, **OpenRouter**, **Ollama (Local)**, and unlimited custom providers (`AI_PROVIDER_<NAME>_*`) configured strictly via `.env` (hot-reloaded on every request; zero tokens are ever sent to the browser), with live model discovery and reasoning/thinking step display.
 
 ---
@@ -99,20 +105,25 @@ python3 -m sandanalyze.mcp_server
 ## Project Structure / Proje Yapısı
 
 - `app.py` — Flask WebUI server, REST API, and `/mcp` JSON-RPC 2.0 endpoint
-- `sandanalyze/inspector.py` — DIE-style static binary parser (PE/ELF/Mach-O), hashes, entropy/histogram profiles, memory map, signatures/Authenticode, resource/overlay extractor, binary search, hex slicer, Capstone disassembly
-- `sandanalyze/cfg.py` — Multi-architecture function discovery and layered Control Flow Graph builder
-- `sandanalyze/decompiler.py` — Multi-CPU Capstone-based Pseudo-C decompiler (`x86`, `x86_64`, `ARM`, `ARM64`, `MIPS`, `RISC-V`, `PowerPC`, `SPARC`)
+- `sandanalyze/inspector.py` — DIE-style static binary parser (PE/ELF/Mach-O/APK), hashes, entropy/histogram profiles, memory map, signatures/Authenticode, resource/overlay extractor, binary search, hex slicer, multi-arch Capstone disassembly
+- `sandanalyze/cfg.py` — Multi-architecture & Dalvik function discovery and layered Control Flow Graph builder
+- `sandanalyze/decompiler.py` — Multi-CPU Pseudo-C & Dalvik Pseudo-Java decompiler (`x86`, `x86_64`, `ARM`, `ARM64`, `MIPS`, `RISC-V`, `PowerPC`, `SPARC`, `Dalvik/Smali`)
+- `sandanalyze/dex_analyzer.py` — Pure-Python Android APK / Multi-DEX parser & Smali disassembler
+- `sandanalyze/apk_decompiler.py` — Pure-Python APK → Java project decompiler, binary AXML `AndroidManifest.xml` decoder, and `.zip` exporter
+- `sandanalyze/re_tools.py` — Xrefs scanner, Global Call Graph builder, Hex/NOP patcher, Binary Diff, payload carver, and persistent `AnnotationsStore`
+- `sandanalyze/upx_unpacker.py` — Pure-Python built-in UPX unpacker (`NRV2B`/`2D`/`2E` + `LZMA` + x86 Call-Trick unfilter + Unicorn OEP dumper, zero external CLI dependencies)
 - `sandanalyze/yara_engine.py` — YARA archive/URL rule importer (`yara/`) and scanner
-- `sandanalyze/engine.py` — Sandbox job manager & environment diagnostics
-- `sandanalyze/worker.py` — Isolated Qiling & ReverseEasy worker with runtime compatibility patches and unified JSON behavioral reporting
+- `sandanalyze/engine.py` — Multi-CPU Sandbox job manager (19 profiles) & environment diagnostics
+- `sandanalyze/worker.py` — Isolated Qiling, ReverseEasy, and `QDB[dalvik]>` worker with unified JSON behavioral reporting
 - `sandanalyze/reverseeasy.py` — Native Qiling+ behavioral engine (anti-analysis bypass, API hammering guard, live memory string scan, IOC extractor)
 - `sandanalyze/qdb_manager.py` — PTY-backed interactive QDB manager with `.cast` (asciinema v2) and `.log` recording
-- `sandanalyze/mcp_server.py` — MCP JSON-RPC 2.0 server (HTTP + stdio)
+- `sandanalyze/mcp_server.py` — Deep MCP JSON-RPC 2.0 server with 32 reverse-engineering tools (HTTP + stdio)
 - `sandanalyze/ai_agent.py` — Multi-provider MCP tool-calling agent (`.env`-only credentials, live model discovery)
-- `templates/index.html`, `static/style.css`, `static/app.js` — Matte dark multi-window workbench frontend
+- `templates/index.html`, `static/style.css`, `static/app.js` — Matte dark multi-window workbench frontend (8-direction resize, Beginner/Expert guides, 1.5s hover/dblclick C reference cards)
+- `static/locales/{en,tr,ar,ru,es,pt}.json` — 6-language localization packs (577 keys each, with Arabic RTL support)
 - `dylibcollector_macos.sh`, `dllscollector.bat` — Host rootfs library collectors (with `ipsw` dyld shared cache extraction on macOS 11+)
 - `Dockerfile`, `docker-compose.yml`, `.env.example` — Container & environment configuration
-- `uploads/`, `reports/`, `sessions/`, `yara/` — Runtime directories (gitignored)
+- `uploads/`, `reports/`, `sessions/`, `yara/`, `annotations/` — Runtime directories (gitignored)
 - `examples/rootfs/` — Qiling rootfs environments
 
 ---
