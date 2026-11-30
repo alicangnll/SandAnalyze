@@ -48,7 +48,7 @@ def api_upload_sample():
     filename = secure_filename(f.filename)
     if not filename:
         return jsonify({"error": "Invalid filename"}), 400
-    dst = os.path.join(manager.exefiles_dir, filename)
+    dst = os.path.join(manager.uploads_dir, filename)
     f.save(dst)
     return jsonify({"message": "Uploaded successfully", "filename": filename}), 201
 
@@ -135,7 +135,7 @@ def main() -> None:
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args()
 
-    print(f"🚀 SandAnalyze WebUI v{__version__} running at http://{args.host}:{args.port}")
+    print(f"SandAnalyze v{__version__} listening on http://{args.host}:{args.port}")
     app.run(host=args.host, port=args.port, debug=args.debug, threaded=True)
 
 

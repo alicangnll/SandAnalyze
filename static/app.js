@@ -15,7 +15,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove("hidden");
   clearTimeout(el._timer);
-  el._timer = setTimeout(() => el.classList.add("hidden"), 3000);
+  el._timer = setTimeout(() => el.classList.add("hidden"), 2800);
 }
 
 function formatBytes(bytes) {
@@ -40,56 +40,54 @@ async function api(url, options = {}) {
   return data;
 }
 
-/* ---------- Navigation Tabs ---------- */
+/* Navigation */
 function switchTab(tabName) {
-  $$(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
-  $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tabName}`));
+  $$(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
+  $$(".view").forEach((v) => v.classList.toggle("active", v.id === `tab-${tabName}`));
 }
 
-$$(".tab").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
+$$(".nav-tab").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
 $$(".subtab").forEach((btn) => {
   btn.addEventListener("click", () => {
     $$(".subtab").forEach((b) => b.classList.toggle("active", b === btn));
-    $$(".subtab-panel").forEach((p) => p.classList.toggle("active", p.id === `subtab-${btn.dataset.subtab}`));
+    $$(".subview").forEach((v) => v.classList.toggle("active", v.id === `subtab-${btn.dataset.subtab}`));
   });
 });
 
-/* ---------- Environment & Profiles ---------- */
+/* Environment */
 async function loadEnvironment() {
   try {
     const env = await api("/api/status");
     state.env = env;
-
     const deps = env.dependencies || {};
-    $("#env-badges").innerHTML = `
-      <span class="badge ${deps.qiling ? "badge-ok" : "badge-warn"}">Qiling: ${deps.qiling ? "Ready" : "Missing"}</span>
-      <span class="badge ${deps.capstone ? "badge-ok" : "badge-warn"}">Capstone: ${deps.capstone ? "Ready" : "Missing"}</span>
-      <span class="badge ${deps.pefile ? "badge-ok" : "badge-info"}">pefile: ${deps.pefile ? "Installed" : "Fallback"}</span>
-      <span class="badge badge-info">${escapeHtml(env.os)} · ${env.rootfs_count} rootfs</span>
+
+    $("#env-status-bar").innerHTML = `
+      <span class="status-item"><span class="dot ${deps.qiling ? "dot-ok" : "dot-warn"}"></span>qiling</span>
+      <span class="status-item"><span class="dot ${deps.capstone ? "dot-ok" : "dot-warn"}"></span>capstone</span>
+      <span class="status-item"><span class="dot ${deps.pefile ? "dot-ok" : "dot-warn"}"></span>pefile</span>
+      <span class="status-item">${escapeHtml(env.os)}</span>
     `;
 
-    // Populate sandbox profiles
     const modeSelect = $("#sb-mode");
     modeSelect.innerHTML = env.profiles
       .filter((p) => p.id !== "shellcode")
-      .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} (${escapeHtml(p.os)})</option>`)
+      .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
       .join("");
     updateProfileOptions();
 
-    // Populate Environment tab
     $("#env-detail-cards").innerHTML = `
-      <div class="stat-card"><span class="stat-label">Python</span><strong>${escapeHtml(env.python_version)}</strong></div>
-      <div class="stat-card"><span class="stat-label">Host OS / Arch</span><strong>${escapeHtml(env.os)} / ${escapeHtml(env.arch)}</strong></div>
-      <div class="stat-card"><span class="stat-label">Qiling Framework</span><strong>${deps.qiling ? "Installed" : "Not Installed"}</strong></div>
-      <div class="stat-card"><span class="stat-label">Capstone Disasm</span><strong>${deps.capstone ? "Installed" : "Not Installed"}</strong></div>
-      <div class="stat-card"><span class="stat-label">Windows DLLs</span><strong>${env.windows_rootfs_ready ? "Detected" : "Not Collected"}</strong></div>
+      <div class="kv"><span class="k">Python</span><span class="v mono">${escapeHtml(env.python_version)}</span></div>
+      <div class="kv"><span class="k">Host</span><span class="v mono">${escapeHtml(env.os)} / ${escapeHtml(env.arch)}</span></div>
+      <div class="kv"><span class="k">Qiling</span><span class="v">${deps.qiling ? "Installed" : "Not installed"}</span></div>
+      <div class="kv"><span class="k">Capstone</span><span class="v">${deps.capstone ? "Installed" : "Not installed"}</span></div>
+      <div class="kv"><span class="k">Windows DLLs</span><span class="v">${env.windows_rootfs_ready ? "Present" : "Missing"}</span></div>
     `;
 
     $("#rootfs-grid").innerHTML = (env.rootfs || [])
-      .map((r) => `<div class="rootfs-chip">${escapeHtml(r.name)}</div>`)
-      .join("") || `<div class="empty-state">No rootfs folders found.</div>`;
+      .map((r) => `<div class="rootfs-item">${escapeHtml(r.name)}</div>`)
+      .join("") || `<div class="empty-line">No rootfs directories found.</div>`;
   } catch (err) {
-    showToast(`Failed to load environment: ${err.message}`);
+    showToast(`Environment error: ${err.message}`);
   }
 }
 
@@ -105,44 +103,46 @@ function updateProfileOptions() {
 
 $("#sb-mode").addEventListener("change", updateProfileOptions);
 
-/* ---------- Samples ---------- */
+/* Samples */
 async function loadSamples() {
   const data = await api("/api/samples");
   state.samples = data.samples || [];
 
   const list = $("#sample-list");
   if (!state.samples.length) {
-    list.innerHTML = `<div class="empty-state">No binaries in exefiles/</div>`;
+    list.innerHTML = `<div class="empty-line">No binaries uploaded. Drop a file here or click Upload.</div>`;
   } else {
     list.innerHTML = state.samples
       .map(
         (s) => `
-        <div class="sample-item ${state.selectedSample === s.name ? "active" : ""}" data-name="${escapeHtml(s.name)}">
-          <span class="sample-name">${escapeHtml(s.name)}</span>
-          <span class="sample-size">${formatBytes(s.size)}</span>
+        <div class="file-row ${state.selectedSample === s.name ? "active" : ""}" data-name="${escapeHtml(s.name)}">
+          <span class="file-name">${escapeHtml(s.name)}</span>
+          <span class="file-size">${formatBytes(s.size)}</span>
         </div>`
       )
       .join("");
-    $$(".sample-item").forEach((el) =>
-      el.addEventListener("click", () => selectSample(el.dataset.name))
-    );
+    $$(".file-row").forEach((el) => el.addEventListener("click", () => selectSample(el.dataset.name)));
   }
 
   const sbSelect = $("#sb-sample");
   const prev = sbSelect.value;
-  sbSelect.innerHTML = state.samples
-    .map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)} (${formatBytes(s.size)})</option>`)
-    .join("");
-  if (prev && state.samples.some((s) => s.name === prev)) {
-    sbSelect.value = prev;
-  } else if (state.selectedSample) {
-    sbSelect.value = state.selectedSample;
+  if (!state.samples.length) {
+    sbSelect.innerHTML = `<option value="">No uploaded binaries</option>`;
+  } else {
+    sbSelect.innerHTML = state.samples
+      .map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}</option>`)
+      .join("");
+    if (prev && state.samples.some((s) => s.name === prev)) {
+      sbSelect.value = prev;
+    } else if (state.selectedSample) {
+      sbSelect.value = state.selectedSample;
+    }
   }
 }
 
 async function selectSample(filename) {
   state.selectedSample = filename;
-  $$(".sample-item").forEach((el) => el.classList.toggle("active", el.dataset.name === filename));
+  $$(".file-row").forEach((el) => el.classList.toggle("active", el.dataset.name === filename));
   $("#sb-sample").value = filename;
 
   try {
@@ -150,7 +150,7 @@ async function selectSample(filename) {
     state.inspection = report;
     renderInspection(report);
   } catch (err) {
-    showToast(`Inspection error: ${err.message}`);
+    showToast(`Inspection failed: ${err.message}`);
   }
 }
 
@@ -159,26 +159,18 @@ function renderInspection(r) {
   $("#inspector-content").classList.remove("hidden");
 
   $("#insp-filename").textContent = r.filename;
-  $("#insp-meta").textContent = `${r.format} · ${r.arch}${r.bits ? ` (${r.bits}-bit)` : ""}`;
+  $("#insp-meta").textContent = `${r.format} ${r.arch}${r.bits ? ` (${r.bits}-bit)` : ""}`;
   $("#stat-format").textContent = r.format || "Unknown";
   $("#stat-arch").textContent = r.bits ? `${r.arch} (${r.bits}-bit)` : r.arch || "—";
-  $("#stat-entry").textContent = r.entry_point || "N/A";
+  $("#stat-entry").textContent = r.entry_point || "—";
   $("#stat-size").textContent = formatBytes(r.size);
-  $("#stat-entropy").textContent = `${r.entropy} / 8.0`;
+  $("#stat-entropy").textContent = `${r.entropy}`;
   $("#stat-hint").textContent = r.platform_hint || "—";
 
-  // Hashes
   $("#insp-hashes").innerHTML = ["md5", "sha1", "sha256"]
-    .map(
-      (k) => `
-      <div class="hash-row">
-        <strong>${k.toUpperCase()}</strong>
-        <code>${escapeHtml(r.hashes?.[k] || "")}</code>
-      </div>`
-    )
+    .map((k) => `<span><strong>${k.toUpperCase()}</strong>${escapeHtml(r.hashes?.[k] || "")}</span>`)
     .join("");
 
-  // Disassembly
   const disasm = r.disassembly || [];
   $("#insp-disasm-body").innerHTML = disasm.length
     ? disasm
@@ -192,9 +184,8 @@ function renderInspection(r) {
           </tr>`
         )
         .join("")
-    : `<tr><td colspan="4" class="muted">No disassembly available for this file.</td></tr>`;
+    : `<tr><td colspan="4" class="muted">No disassembly available.</td></tr>`;
 
-  // Sections
   const sections = r.sections || [];
   $("#insp-sections-body").innerHTML = sections.length
     ? sections
@@ -205,40 +196,37 @@ function renderInspection(r) {
             <td class="mono">${escapeHtml(s.virtual_address)}</td>
             <td>${formatBytes(s.virtual_size)}</td>
             <td>${formatBytes(s.raw_size)}</td>
-            <td>${s.entropy}</td>
+            <td class="mono">${s.entropy}</td>
           </tr>`
         )
         .join("")
-    : `<tr><td colspan="5" class="muted">No section table parsed.</td></tr>`;
+    : `<tr><td colspan="5" class="muted">No sections parsed.</td></tr>`;
 
-  // Imports
   const imports = r.imports || [];
   $("#insp-imports-body").innerHTML = imports.length
     ? imports
         .map(
           (imp) => `
-          <div class="import-dll">
+          <div class="import-group">
             <strong>${escapeHtml(imp.dll)}</strong>
             <ul>${imp.functions.map((fn) => `<li>${escapeHtml(fn)}</li>`).join("")}</ul>
           </div>`
         )
         .join("")
-    : `<div class="empty-state">No PE import table available (install <code>pefile</code> for full Windows import parsing).</div>`;
+    : `<div class="empty-line">No imports parsed.</div>`;
 
-  // Strings
   renderStrings();
 
-  // Hexdump
   const hex = (r.hexdump || []).map((row) => `${row.offset}  ${row.hex}  |${row.ascii}|`).join("\n");
-  $("#insp-hexdump-box").textContent = hex || "Empty file";
+  $("#insp-hexdump-box").textContent = hex || "";
 }
 
 function renderStrings() {
   const all = state.inspection?.strings || [];
   const q = ($("#strings-filter").value || "").toLowerCase();
   const filtered = q ? all.filter((s) => s.toLowerCase().includes(q)) : all;
-  $("#strings-count").textContent = `${filtered.length} / ${all.length} strings`;
-  $("#insp-strings-box").textContent = filtered.join("\n") || "No matching strings.";
+  $("#strings-count").textContent = `${filtered.length} / ${all.length}`;
+  $("#insp-strings-box").textContent = filtered.join("\n");
 }
 
 $("#strings-filter").addEventListener("input", renderStrings);
@@ -263,7 +251,7 @@ $("#send-to-sandbox-btn").addEventListener("click", () => {
 
 $("#delete-sample-btn").addEventListener("click", async () => {
   if (!state.selectedSample) return;
-  if (!confirm(`Delete ${state.selectedSample} from exefiles/?`)) return;
+  if (!confirm(`Delete ${state.selectedSample}?`)) return;
   try {
     await api(`/api/samples/${encodeURIComponent(state.selectedSample)}`, { method: "DELETE" });
     showToast(`Deleted ${state.selectedSample}`);
@@ -277,7 +265,7 @@ $("#delete-sample-btn").addEventListener("click", async () => {
   }
 });
 
-/* ---------- File Upload ---------- */
+/* Upload */
 async function uploadFile(file) {
   const fd = new FormData();
   fd.append("file", file);
@@ -310,7 +298,7 @@ dropzone.addEventListener("drop", (e) => {
 
 $("#refresh-samples-btn").addEventListener("click", loadSamples);
 
-/* ---------- Sandbox Jobs ---------- */
+/* Jobs */
 async function startJob(payload) {
   try {
     const job = await api("/api/jobs", {
@@ -324,14 +312,19 @@ async function startJob(payload) {
     startPollingJob(job.id);
     loadJobList();
   } catch (err) {
-    showToast(`Failed to launch job: ${err.message}`);
+    showToast(`Job failed: ${err.message}`);
   }
 }
 
 $("#sandbox-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  const payload = {
-    filename: $("#sb-sample").value,
+  const sample = $("#sb-sample").value;
+  if (!sample) {
+    showToast("Upload and select a target binary first.");
+    return;
+  }
+  startJob({
+    filename: sample,
     mode: $("#sb-mode").value,
     arch: $("#sb-arch").value,
     debugger: $("#sb-debugger").value,
@@ -343,8 +336,7 @@ $("#sandbox-form").addEventListener("submit", (e) => {
     patch_hex: $("#sb-patch-hex").value.trim() || null,
     patch_target: $("#sb-patch-target").value.trim() || null,
     mem_snapshot: $("#sb-mem-snapshot").checked,
-  };
-  startJob(payload);
+  });
 });
 
 $("#stop-job-btn").addEventListener("click", async () => {
@@ -359,20 +351,14 @@ $("#stop-job-btn").addEventListener("click", async () => {
 });
 
 function renderJob(job) {
-  $("#active-job-meta").textContent = `Job #${job.id} · ${job.mode} · ${job.target} · debugger=${job.debugger}`;
-  const badge = $("#active-job-status");
-  badge.textContent = job.status.toUpperCase();
-  badge.className = "badge " + (
-    job.status === "completed" ? "badge-ok" :
-    job.status === "running" ? "badge-info" :
-    job.status === "stopped" ? "badge-warn" : "badge-err"
-  );
-
+  $("#active-job-meta").textContent = `#${job.id} ${job.mode} ${job.target}`;
+  const tag = $("#active-job-status");
+  tag.textContent = job.status;
+  tag.className = `status-tag ${job.status}`;
   $("#stop-job-btn").classList.toggle("hidden", job.status !== "running");
 
   const term = $("#job-console");
-  const logs = job.logs || [];
-  term.textContent = logs.length ? logs.join("\n") : "[*] Waiting for output…";
+  term.textContent = (job.logs || []).join("\n");
   term.scrollTop = term.scrollHeight;
 }
 
@@ -398,27 +384,20 @@ async function loadJobList() {
     const jobs = data.jobs || [];
     const container = $("#job-mini-list");
     if (!jobs.length) {
-      container.innerHTML = `<div class="empty-state">No jobs yet</div>`;
+      container.innerHTML = `<div class="empty-line">No jobs run yet.</div>`;
       return;
     }
     container.innerHTML = jobs
-      .slice(0, 8)
+      .slice(0, 12)
       .map(
         (j) => `
-        <div class="job-mini-item" data-job="${escapeHtml(j.id)}">
-          <div>
-            <div class="sample-name">${escapeHtml(j.target)}</div>
-            <div class="sample-size">${escapeHtml(j.mode)}</div>
-          </div>
-          <span class="badge ${
-            j.status === "completed" ? "badge-ok" :
-            j.status === "running" ? "badge-info" :
-            j.status === "stopped" ? "badge-warn" : "badge-err"
-          }">${escapeHtml(j.status)}</span>
+        <div class="job-row" data-job="${escapeHtml(j.id)}">
+          <span class="file-name">${escapeHtml(j.target)}</span>
+          <span class="status-tag ${escapeHtml(j.status)}">${escapeHtml(j.status)}</span>
         </div>`
       )
       .join("");
-    $$(".job-mini-item").forEach((el) =>
+    $$(".job-row").forEach((el) =>
       el.addEventListener("click", async () => {
         const job = await api(`/api/jobs/${el.dataset.job}`);
         state.activeJobId = job.id;
@@ -432,16 +411,18 @@ async function loadJobList() {
   }
 }
 
-/* ---------- Shellcode Lab ---------- */
+/* Shellcode */
 $("#sc-disasm-btn").addEventListener("click", async () => {
+  const hex = $("#sc-hex").value.trim();
+  if (!hex) {
+    showToast("Enter hex bytes first.");
+    return;
+  }
   try {
     const res = await api("/api/disasm/shellcode", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        hex: $("#sc-hex").value,
-        arch: $("#sc-arch").value,
-      }),
+      body: JSON.stringify({ hex, arch: $("#sc-arch").value }),
     });
     const body = $("#sc-disasm-body");
     body.innerHTML = res.instructions.length
@@ -456,28 +437,30 @@ $("#sc-disasm-btn").addEventListener("click", async () => {
             </tr>`
           )
           .join("")
-      : `<tr><td colspan="4" class="muted">No instructions decoded (check Capstone installation or hex bytes).</td></tr>`;
+      : `<tr><td colspan="4" class="muted">No instructions decoded.</td></tr>`;
   } catch (err) {
-    showToast(`Disassembly failed: ${err.message}`);
+    showToast(`Disassembly error: ${err.message}`);
   }
 });
 
 $("#sc-run-btn").addEventListener("click", () => {
+  const hex = $("#sc-hex").value.trim();
+  if (!hex) {
+    showToast("Enter hex bytes first.");
+    return;
+  }
   startJob({
     mode: "shellcode",
     target_os: $("#sc-os").value,
     arch: $("#sc-arch").value,
-    shellcode_hex: $("#sc-hex").value,
+    shellcode_hex: hex,
     debugger: "nodebug",
     verbose: "disasm",
     timeout: 5000,
   });
 });
 
-/* ---------- Init ---------- */
+/* Init */
 (async function init() {
   await Promise.all([loadEnvironment(), loadSamples(), loadJobList()]);
-  if (state.samples.length) {
-    selectSample(state.samples[0].name);
-  }
 })();

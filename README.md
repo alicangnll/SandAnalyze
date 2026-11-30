@@ -20,7 +20,7 @@
   - **Linux (`x86`, `x86_64`, `ARM`) & FreeBSD (`x86_64`)** — runtime patching (`ql.patch`) and memory snapshot save/restore.
 - **Shellcode Lab**: Instant Capstone disassembly preview and Qiling shellcode emulation for Linux & Windows.
 - **Live Console & Job Control**: Isolated subprocess execution with live streaming logs and one-click stop.
-- **Sample Manager**: Drag-and-drop binary uploads directly into `exefiles/`.
+- **Sample Manager**: Drag-and-drop binary uploads stored in `uploads/`.
 
 ---
 
@@ -63,7 +63,7 @@
 - `sandanalyze/engine.py` — Background job manager & environment diagnostics
 - `sandanalyze/worker.py` — Isolated Qiling emulation worker (Windows, Android, iOS, Linux, FreeBSD, Shellcode)
 - `templates/index.html`, `static/style.css`, `static/app.js` — WebUI frontend
-- `exefiles/` — Sample binaries directory
+- `uploads/` — User-uploaded binaries for inspection and emulation
 - `examples/rootfs/` — Qiling rootfs environments
 
 ---

@@ -123,11 +123,11 @@ class SandboxJob:
 class SandboxManager:
     def __init__(self, project_root: str) -> None:
         self.project_root = os.path.abspath(project_root)
-        self.exefiles_dir = os.path.join(self.project_root, "exefiles")
+        self.uploads_dir = os.path.join(self.project_root, "uploads")
         self.rootfs_dir = os.path.join(self.project_root, "examples", "rootfs")
         self._jobs: dict[str, SandboxJob] = {}
         self._lock = threading.Lock()
-        os.makedirs(self.exefiles_dir, exist_ok=True)
+        os.makedirs(self.uploads_dir, exist_ok=True)
 
     def get_environment_status(self) -> dict[str, Any]:
         deps = {
@@ -160,12 +160,12 @@ class SandboxManager:
 
     def list_samples(self) -> list[dict[str, Any]]:
         samples: list[dict[str, Any]] = []
-        if not os.path.isdir(self.exefiles_dir):
+        if not os.path.isdir(self.uploads_dir):
             return samples
-        for name in sorted(os.listdir(self.exefiles_dir)):
-            if name.startswith(".") or name.lower() == "readme.md":
+        for name in sorted(os.listdir(self.uploads_dir)):
+            if name.startswith("."):
                 continue
-            full = os.path.join(self.exefiles_dir, name)
+            full = os.path.join(self.uploads_dir, name)
             if os.path.isfile(full):
                 stat = os.stat(full)
                 samples.append(
@@ -179,8 +179,8 @@ class SandboxManager:
 
     def resolve_sample_path(self, filename: str) -> str:
         safe_name = os.path.basename(filename)
-        full = os.path.abspath(os.path.join(self.exefiles_dir, safe_name))
-        if not full.startswith(os.path.abspath(self.exefiles_dir)):
+        full = os.path.abspath(os.path.join(self.uploads_dir, safe_name))
+        if not full.startswith(os.path.abspath(self.uploads_dir)):
             raise ValueError("Invalid filename")
         if not os.path.isfile(full):
             raise FileNotFoundError(f"Sample not found: {safe_name}")
