@@ -576,5 +576,19 @@
   "err.unpack_failed": "Error al desempaquetar / extraer",
   "err.not_upx": "Este binario no está empaquetado con UPX (sin cabecera UPX! ni secciones UPX0/UPX1). Usa 'Extraer PEs / ZIPs incrustados' o ejecútalo en Sandbox.",
   "err.upx_nonstandard": "Se detectó firma UPX, pero el archivo usa un stub UPX modificado. Ejecútalo en ReverseEasy Sandbox.",
-  "btn.decompile_all": "Descompilar todo"
+  "btn.decompile_all": "Descompilar todo",
+  "ref.cmpl-float": "Compara dos números float y guarda -1 (menor), 0 (igual) o 1 (mayor).",
+  "ref.cmpg-float": "Compara dos números float (NaN devuelve 1) y guarda -1, 0 o 1.",
+  "ref.invoke-interface": "Llama a un método declarado en una interfaz Java sobre un objeto.",
+  "ref.check-cast": "Comprueba en tiempo de ejecución si un objeto puede convertirse a la clase destino.",
+  "ref.aget": "Lee un elemento de un arreglo (array) en el índice indicado.",
+  "ref.aget-object": "Lee una referencia de objeto de un arreglo en el índice indicado.",
+  "ref.aput": "Escribe un valor en un arreglo en el índice indicado.",
+  "ref.aput-object": "Escribe una referencia de objeto en un arreglo en el índice indicado.",
+  "ref.array-length": "Devuelve la cantidad de elementos (longitud) de un arreglo.",
+  "ref.add-int/lit8": "Suma una constante entera de 8 bits a un registro.",
+  "ref.add-int": "Suma dos registros enteros.",
+  "ref.sub-int/lit8": "Resta una constante entera de 8 bits a un registro.",
+  "ref.instance-of": "Comprueba si un objeto es instancia de una clase (1 = sí, 0 = no).",
+  "ref.new-array": "Reserva un nuevo arreglo del tipo y tamaño especificados."
 }

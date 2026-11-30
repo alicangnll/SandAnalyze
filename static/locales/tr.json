@@ -576,5 +576,19 @@
   "err.unpack_failed": "Paket açma / ayıklama başarısız",
   "err.not_upx": "Bu dosya UPX ile paketlenmemiş (UPX! başlığı veya UPX0/UPX1 bölümü yok). Gömülü payload çıkarmak için 'Gömülü PE / ZIP Oy' butonunu veya dinamik çözüm için Sandbox'ı kullanın.",
   "err.upx_nonstandard": "UPX imzası tespit edildi ancak bu dosya değiştirilmiş/standart dışı bir UPX stub kullanıyor. Açılmış davranışını yakalamak için ReverseEasy Sandbox'ta çalıştırın.",
-  "btn.decompile_all": "Tümünü Decompile Et"
+  "btn.decompile_all": "Tümünü Decompile Et",
+  "ref.cmpl-float": "İki ondalıklı (float) sayıyı karşılaştırır; küçükse -1, eşitse 0, büyükse 1 sonucunu registera yazar.",
+  "ref.cmpg-float": "İki float sayıyı karşılaştırır (NaN durumunda 1 döner) ve -1, 0 veya 1 sonucunu yazar.",
+  "ref.invoke-interface": "Bir nesne üzerinde Java arayüzünde (interface) tanımlı bir metodu çağırır.",
+  "ref.check-cast": "Bir nesnenin hedef sınıfa dönüştürülüp dönüştürülemeyeceğini çalışma zamanında kontrol eder.",
+  "ref.aget": "Bir dizinin (array) belirtilen indeksindeki elemanı okur.",
+  "ref.aget-object": "Bir nesne dizisinin belirtilen indeksindeki referansı okur.",
+  "ref.aput": "Bir dizinin belirtilen indeksine değer yazar.",
+  "ref.aput-object": "Bir nesne dizisinin belirtilen indeksine nesne referansı yazar.",
+  "ref.array-length": "Bir dizinin eleman sayısını (uzunluğunu) döndürür.",
+  "ref.add-int/lit8": "Bir registera 8-bit sabit tamsayı ekler ve sonucu kaydeder.",
+  "ref.add-int": "İki tamsayı registerını toplar ve sonucu kaydeder.",
+  "ref.sub-int/lit8": "Bir registerdan 8-bit sabit tamsayı çıkarır.",
+  "ref.instance-of": "Bir nesnenin belirtilen sınıfın örneği olup olmadığını kontrol eder (1 = evet, 0 = hayır).",
+  "ref.new-array": "Belirtilen tip ve uzunlukta yeni bir dizi (array) oluşturur."
 }

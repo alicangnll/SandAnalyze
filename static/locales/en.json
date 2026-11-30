@@ -576,5 +576,19 @@
   "err.unpack_failed": "Unpack / Carve failed",
   "err.not_upx": "This binary is not UPX-packed (no UPX! header or UPX0/UPX1 sections). Use 'Carve Embedded PEs / ZIPs' to extract embedded payloads or run it in Sandbox.",
   "err.upx_nonstandard": "UPX signature detected, but this binary uses a modified UPX stub. Run it in ReverseEasy Sandbox to capture unpacked behavior.",
-  "btn.decompile_all": "Decompile All"
+  "btn.decompile_all": "Decompile All",
+  "ref.cmpl-float": "Compares two float values and stores -1 (less), 0 (equal), or 1 (greater) into the result register.",
+  "ref.cmpg-float": "Compares two float values (NaN evaluates to 1) and stores -1, 0, or 1 into the result register.",
+  "ref.invoke-interface": "Calls a method declared by a Java interface on an object instance.",
+  "ref.check-cast": "Verifies at runtime that an object can be cast to the target class (throws ClassCastException if not).",
+  "ref.aget": "Reads an element from an array at the given integer index.",
+  "ref.aget-object": "Reads an object reference from an array at the given index.",
+  "ref.aput": "Writes a value into an array at the given integer index.",
+  "ref.aput-object": "Writes an object reference into an array at the given index.",
+  "ref.array-length": "Returns the number of elements in an array.",
+  "ref.add-int/lit8": "Adds an 8-bit constant integer to a register and stores the sum.",
+  "ref.add-int": "Adds two integer registers and stores the sum.",
+  "ref.sub-int/lit8": "Subtracts an 8-bit constant integer from a register.",
+  "ref.instance-of": "Checks if an object is an instance of a given class (1 = true, 0 = false).",
+  "ref.new-array": "Allocates a new array of the specified element type and length."
 }

@@ -576,5 +576,19 @@
   "err.unpack_failed": "Falha ao desempacotar / extrair",
   "err.not_upx": "Este binário não está empacotado com UPX (sem cabeçalho UPX! ou seções UPX0/UPX1). Use 'Extrair PEs / ZIPs embutidos' ou execute no Sandbox.",
   "err.upx_nonstandard": "Assinatura UPX detectada, mas o arquivo usa um stub UPX modificado. Execute no ReverseEasy Sandbox.",
-  "btn.decompile_all": "Descompilar tudo"
+  "btn.decompile_all": "Descompilar tudo",
+  "ref.cmpl-float": "Compara dois valores float e grava -1 (menor), 0 (igual) ou 1 (maior).",
+  "ref.cmpg-float": "Compara dois valores float (NaN retorna 1) e grava -1, 0 ou 1.",
+  "ref.invoke-interface": "Chama um método definido por uma interface Java em um objeto.",
+  "ref.check-cast": "Verifica em tempo de execução se um objeto pode ser convertido para a classe alvo.",
+  "ref.aget": "Lê um elemento de um array no índice informado.",
+  "ref.aget-object": "Lê uma referência de objeto de um array no índice informado.",
+  "ref.aput": "Grava um valor em um array no índice informado.",
+  "ref.aput-object": "Grava uma referência de objeto em um array no índice informado.",
+  "ref.array-length": "Retorna a quantidade de elementos (tamanho) de um array.",
+  "ref.add-int/lit8": "Soma uma constante inteira de 8 bits a um registrador.",
+  "ref.add-int": "Soma dois registradores inteiros.",
+  "ref.sub-int/lit8": "Subtrai uma constante inteira de 8 bits de um registrador.",
+  "ref.instance-of": "Verifica se um objeto é instância de uma classe (1 = sim, 0 = não).",
+  "ref.new-array": "Aloca um novo array do tipo e tamanho especificados."
 }
