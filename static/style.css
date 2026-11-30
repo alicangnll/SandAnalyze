@@ -2543,3 +2543,89 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   text-decoration: underline;
   opacity: 1;
 }
+
+/* Pseudo-Code Context Menu & Auto YARA Generator Modal */
+.ctx-menu {
+  position: fixed;
+  z-index: 9999;
+  min-width: 215px;
+  background: #141419;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  padding: 4px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ctx-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.ctx-item:hover {
+  background: var(--surface-2);
+}
+
+.ctx-item.ctx-accent {
+  color: #fbbf24;
+  font-weight: 500;
+}
+
+.ctx-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 3px 4px;
+}
+
+.yara-gen-modal {
+  width: min(640px, 92vw);
+}
+
+.yara-gen-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.yara-gen-row input {
+  flex: 1;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.yara-gen-textarea {
+  width: 100%;
+  background: #0b0b0e;
+  color: #e4e4e7;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  padding: 10px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.ds-kind {
+  font-size: 9.5px;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: #1f1f27;
+  color: var(--muted);
+  margin-right: 5px;
+  text-transform: uppercase;
+}

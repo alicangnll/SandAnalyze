@@ -1806,8 +1806,88 @@ def decompile_all_functions(
     }
 
 
+def _scan_raw_binary_strings(path: str, query: str, max_hits: int = 40) -> list[dict[str, Any]]:
+    """Fast case-insensitive ASCII + UTF-16LE string search across the entire raw binary file."""
+    q_bytes = query.encode("utf-8", errors="ignore")
+    if not q_bytes:
+        return []
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(32 * 1024 * 1024)
+    except OSError:
+        return []
+
+    hits: list[dict[str, Any]] = []
+    seen_off: set[int] = set()
+    q_low = q_bytes.lower()
+    raw_low = raw.lower()
+
+    # 1. ASCII / UTF-8 scan
+    pos = 0
+    while len(hits) < max_hits:
+        idx = raw_low.find(q_low, pos)
+        if idx == -1:
+            break
+        pos = idx + len(q_low)
+        # Expand to surrounding printable string
+        s = idx
+        while s > 0 and idx - s < 64 and 32 <= raw[s - 1] <= 126:
+            s -= 1
+        e = idx + len(q_low)
+        while e < len(raw) and e - s < 140 and 32 <= raw[e] <= 126:
+            e += 1
+        if s not in seen_off:
+            seen_off.add(s)
+            snippet = raw[s:e].decode("ascii", errors="replace")
+            hits.append(
+                {
+                    "address": f"0x{s:x}",
+                    "name": f"file_offset @ 0x{s:x}",
+                    "match": snippet,
+                    "kind": "binary_ascii",
+                    "file_offset": s,
+                }
+            )
+
+    # 2. UTF-16LE wide string scan (Windows PE L"..." strings)
+    if len(hits) < max_hits and len(query) >= 2:
+        try:
+            q_wide_low = query.lower().encode("utf-16le")
+            # Build lowercase ASCII-wide view only at even/odd positions via regex on raw bytes
+            pat = b"".join(
+                (b"[" + bytes([c]) + bytes([c - 32]) + b"]\x00" if 97 <= c <= 122 else re.escape(bytes([c])) + b"\x00")
+                for c in q_low
+            )
+            for m in re.finditer(pat, raw):
+                if len(hits) >= max_hits:
+                    break
+                idx = m.start()
+                s = idx
+                while s >= 2 and idx - s < 120 and raw[s - 1] == 0 and 32 <= raw[s - 2] <= 126:
+                    s -= 2
+                e = m.end()
+                while e + 2 <= len(raw) and e - s < 240 and raw[e + 1] == 0 and 32 <= raw[e] <= 126:
+                    e += 2
+                if s not in seen_off:
+                    seen_off.add(s)
+                    snippet = raw[s:e].decode("utf-16le", errors="replace")
+                    hits.append(
+                        {
+                            "address": f"0x{s:x}",
+                            "name": f"wide_offset @ 0x{s:x}",
+                            "match": f'L"{snippet}"',
+                            "kind": "binary_wide",
+                            "file_offset": s,
+                        }
+                    )
+        except Exception:
+            pass
+
+    return hits
+
+
 def search_decompiler_strings(path: str, query: str, max_results: int = 80) -> dict[str, Any]:
-    """Search for a string/symbol across all functions in an APK/DEX or native binary."""
+    """Search for a string/symbol across all functions AND the entire raw binary (ASCII + UTF-16LE)."""
     q = (query or "").strip()
     if not q:
         return {"query": "", "count": 0, "matches": []}
@@ -1816,9 +1896,36 @@ def search_decompiler_strings(path: str, query: str, max_results: int = 80) -> d
 
     if load_dex_bytes(path) is not None:
         matches = search_dex_strings_in_methods(path, q, max_results=max_results)
+        for m in matches:
+            m["kind"] = "method"
+        # If no direct const-string method hit, also check DEX string pools across all DEXes
+        if len(matches) < max_results:
+            try:
+                from sandanalyze.dex_analyzer import _load_multi_dex
+
+                q_low = q.lower()
+                seen_s: set[str] = {m["match"] for m in matches}
+                for _didx, dname, dex in _load_multi_dex(path):
+                    for sid, s in enumerate(dex.strings):
+                        if q_low in s.lower() and s[:140] not in seen_s:
+                            seen_s.add(s[:140])
+                            matches.append(
+                                {
+                                    "address": f"str#{sid}",
+                                    "name": f"{dname} string pool",
+                                    "match": s[:140],
+                                    "kind": "dex_string",
+                                }
+                            )
+                            if len(matches) >= max_results:
+                                break
+                    if len(matches) >= max_results:
+                        break
+            except Exception:
+                pass
         return {"query": q, "count": len(matches), "matches": matches}
 
-    # Native binary: use Xrefs (string -> referencing function) + fallback quick decompile scan
+    # Native binary: 1) Xrefs (string -> referencing function), 2) Entire raw binary ASCII + UTF-16LE scan
     matches: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     q_low = q.lower()
@@ -1835,13 +1942,26 @@ def search_decompiler_strings(path: str, query: str, max_results: int = 80) -> d
                 key = (addr, tgt[:80])
                 if addr and key not in seen:
                     seen.add(key)
-                    matches.append({"address": addr, "name": fn_name, "match": tgt[:140] or insn[:140]})
+                    matches.append(
+                        {
+                            "address": addr,
+                            "name": fn_name,
+                            "match": tgt[:140] or insn[:140],
+                            "kind": "xref",
+                        }
+                    )
                     if len(matches) >= max_results:
                         return {"query": q, "count": len(matches), "matches": matches}
     except Exception:
         pass
 
-    # Fallback: if Xrefs found nothing, scan first 25 functions' pseudo-code for API/symbol/literal matches
+    # Full raw binary ASCII + UTF-16LE scan (finds EVERY string anywhere in the binary)
+    rem = max_results - len(matches)
+    if rem > 0:
+        for rh in _scan_raw_binary_strings(path, q, max_hits=rem):
+            matches.append(rh)
+
+    # Fallback: if still nothing (e.g. searching a C identifier/API name), scan first 25 functions' pseudo-code
     if not matches:
         try:
             cfg = analyze_cfg(path)
@@ -1856,7 +1976,7 @@ def search_decompiler_strings(path: str, query: str, max_results: int = 80) -> d
                         key = (addr, snippet[:60])
                         if key not in seen:
                             seen.add(key)
-                            matches.append({"address": addr, "name": fn.get("name", addr), "match": snippet})
+                            matches.append({"address": addr, "name": fn.get("name", addr), "match": snippet, "kind": "method"})
                         break
         except Exception:
             pass

@@ -895,7 +895,7 @@
                 <span class="mono muted" id="dec-search-count"></span>
                 <button type="button" class="btn-xs" id="dec-search-prev" title="Previous match">&uarr;</button>
                 <button type="button" class="btn-xs" id="dec-search-next" title="Next match">&darr;</button>
-                <button type="button" class="btn-xs" id="dec-search-all-btn" title="Search this string across all functions in the binary/APK">All Funcs</button>
+                <button type="button" class="btn-xs" id="dec-search-all-btn" title="Search this string across all functions and the entire binary">Search Binary</button>
                 <button type="button" class="btn-xs hidden" id="dec-search-clear" title="Clear search">x</button>
               </div>
               <div class="dec-search-results hidden" id="dec-search-results"></div>
@@ -1645,6 +1645,38 @@
       <div class="ui-modal-foot">
         <button type="button" class="btn btn-sm" id="ui-modal-cancel" data-i18n="btn.cancel">Cancel</button>
         <button type="button" class="btn btn-sm btn-primary" id="ui-modal-ok" data-i18n="btn.confirm">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pseudo-Code Right-Click Context Menu -->
+  <div id="dec-context-menu" class="ctx-menu hidden" role="menu">
+    <button type="button" class="ctx-item" data-ctx="copy-line">Copy Line / Selection</button>
+    <button type="button" class="ctx-item" data-ctx="search-binary">Search Across Entire Binary</button>
+    <div class="ctx-sep"></div>
+    <button type="button" class="ctx-item ctx-accent" data-ctx="gen-yara">Generate YARA Rule...</button>
+    <button type="button" class="ctx-item" data-ctx="bookmark">Add Bookmark</button>
+    <div class="ctx-sep"></div>
+    <button type="button" class="ctx-item" data-ctx="copy-func">Copy Entire Function</button>
+  </div>
+
+  <!-- Auto YARA Rule Generator Modal -->
+  <div id="yara-gen-backdrop" class="ui-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="ui-modal yara-gen-modal">
+      <div class="ui-modal-head">
+        <span class="ui-modal-title">Auto-Generated YARA Rule</span>
+        <button type="button" class="win-btn win-close" id="yara-gen-close" title="Close">x</button>
+      </div>
+      <div class="ui-modal-body">
+        <div class="yara-gen-row">
+          <label for="yara-gen-filename" class="muted mono">Filename:</label>
+          <input type="text" id="yara-gen-filename" class="mono" value="auto_rule.yar" />
+        </div>
+        <textarea id="yara-gen-code" class="mono yara-gen-textarea" rows="15" spellcheck="false"></textarea>
+      </div>
+      <div class="ui-modal-foot">
+        <button type="button" class="btn btn-sm" id="yara-gen-copy">Copy Rule</button>
+        <button type="button" class="btn btn-sm btn-primary" id="yara-gen-save">Save to yara/ &amp; Scan</button>
       </div>
     </div>
   </div>

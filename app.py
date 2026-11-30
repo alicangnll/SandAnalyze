@@ -603,6 +603,22 @@ def api_yara_delete(rel_path: str):
     return jsonify({"message": f"Deleted {rel_path}"})
 
 
+@app.route("/api/yara/save", methods=["POST"])
+def api_yara_save():
+    payload = request.get_json(silent=True) or {}
+    name = secure_filename((payload.get("filename") or "generated_rule.yar").strip())
+    content = (payload.get("content") or "").strip()
+    if not content:
+        return jsonify({"error": "Rule content is required"}), 400
+    if not name.endswith((".yar", ".yara")):
+        name += ".yar"
+    os.makedirs(yara_manager.yara_dir, exist_ok=True)
+    dest = os.path.join(yara_manager.yara_dir, name)
+    with open(dest, "w", encoding="utf-8") as f:
+        f.write(content + "\n")
+    return jsonify({"saved": name, "path": dest, "rules": yara_manager.list_rules()}), 201
+
+
 @app.route("/api/yara/scan/<path:filename>", methods=["POST"])
 def api_yara_scan(filename: str):
     try:

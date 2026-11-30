@@ -3688,17 +3688,42 @@ async function runDecGlobalStringSearch() {
       return;
     }
     box.innerHTML = matches
-      .map(
-        (m) => `
-        <div class="dec-search-row" data-addr="${escapeHtml(m.address)}" title="${escapeHtml(m.name)} — ${escapeHtml(m.match)}">
-          <span class="ds-fn">${escapeHtml(m.name)}</span>
+      .map((m) => {
+        const k = m.kind || "method";
+        const badge =
+          k === "binary_wide" ? "WIDE" :
+          k === "binary_ascii" ? "ASCII" :
+          k === "dex_string" ? "DEX" :
+          k === "xref" ? "XREF" : "FUNC";
+        return `
+        <div class="dec-search-row" data-addr="${escapeHtml(m.address)}" data-kind="${escapeHtml(k)}" data-off="${m.file_offset ?? ""}" title="${escapeHtml(m.name)} — ${escapeHtml(m.match)}">
+          <span class="ds-fn"><span class="ds-kind">${badge}</span>${escapeHtml(m.name)}</span>
           <span class="ds-match">${escapeHtml(m.match)}</span>
           <span class="ds-addr">${escapeHtml(m.address)}</span>
-        </div>`
-      )
+        </div>`;
+      })
       .join("");
     $$(".dec-search-row").forEach((row) =>
       row.addEventListener("click", async () => {
+        const k = row.dataset.kind;
+        if (k === "binary_ascii" || k === "binary_wide") {
+          const off = parseInt(row.dataset.off || "0", 10);
+          openWindow("inspector");
+          const hexTab = $$("#inspector-tree [data-subtab='hex']")[0];
+          hexTab?.click();
+          if (typeof loadHexSlice === "function") {
+            loadHexSlice(state.selectedSample, Math.max(0, off - (off % 16)));
+          }
+          showToast(`Jumped to file offset 0x${off.toString(16)} in Hex view`);
+          return;
+        }
+        if (k === "dex_string") {
+          try {
+            await navigator.clipboard.writeText(row.querySelector(".ds-match")?.textContent || "");
+            showToast("DEX string copied");
+          } catch {}
+          return;
+        }
         await loadDecompiler(state.selectedSample, row.dataset.addr, false);
         applyDecCodeSearch(true);
       })
@@ -3727,6 +3752,209 @@ $("#dec-search-clear")?.addEventListener("click", () => {
   $("#dec-search-results")?.classList.add("hidden");
   applyDecCodeSearch(false);
 });
+
+/* Pseudo-Code Right-Click Context Menu & Auto YARA Rule Generator */
+(function initDecContextMenu() {
+  const menu = $("#dec-context-menu");
+  const yaraBackdrop = $("#yara-gen-backdrop");
+  const yaraCodeEl = $("#yara-gen-code");
+  const yaraFileEl = $("#yara-gen-filename");
+  if (!menu) return;
+
+  let ctxState = { lineText: "", selectedText: "" };
+
+  function cleanCodeLineText(lineEl) {
+    if (!lineEl) return "";
+    const clone = lineEl.cloneNode(true);
+    clone.querySelectorAll(".code-ln").forEach((n) => n.remove());
+    return clone.textContent.trim();
+  }
+
+  function hideMenu() {
+    menu.classList.add("hidden");
+  }
+
+  function extractSearchToken(selected, lineText) {
+    if (selected) return selected.replace(/^L?"|"$/g, "").trim();
+    const mStr = lineText.match(/L?"((?:\\.|[^"\\])+)"/);
+    if (mStr) return mStr[1];
+    const mFn = lineText.match(/\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(/);
+    if (mFn) return mFn[1];
+    return lineText.slice(0, 64);
+  }
+
+  function buildYaraRuleFromContext(selected, lineText) {
+    const sample = state.selectedSample || "sample.bin";
+    const sha256 = state.inspection?.hashes?.sha256 || "unknown";
+    const fn = state.decData?.active_function || {};
+    const fnName = fn.name || "unknown_fn";
+    const fnAddr = fn.address || "0x0";
+    const rawTarget = (selected || lineText || "").trim();
+    const safeId = `${sample}_${fnName}`.replace(/[^A-Za-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48) || "sandanalyze_rule";
+    const ruleName = (/^[0-9]/.test(safeId) ? `r_${safeId}` : safeId);
+    const today = new Date().toISOString().slice(0, 10);
+
+    const strLines = [];
+    const seen = new Set();
+    const escYara = (s) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+
+    // 1. Extract wide string literals L"..."
+    let wIdx = 1;
+    for (const m of rawTarget.matchAll(/L"((?:\\.|[^"\\])+)"/g)) {
+      const val = m[1];
+      if (val.length >= 2 && !seen.has("w:" + val)) {
+        seen.add("w:" + val);
+        strLines.push(`        $w${wIdx++} = "${escYara(val)}" wide`);
+      }
+    }
+    // 2. Extract ASCII string literals "..."
+    let sIdx = 1;
+    for (const m of rawTarget.matchAll(/(?<!L)"((?:\\.|[^"\\])+)"/g)) {
+      const val = m[1];
+      if (val.length >= 2 && !seen.has("s:" + val)) {
+        seen.add("s:" + val);
+        strLines.push(`        $s${sIdx++} = "${escYara(val)}" ascii`);
+      }
+    }
+    // 3. Extract API / method identifiers (skip common C/Java keywords)
+    const skipKw = new Set(["if", "else", "while", "for", "do", "return", "goto", "throw", "new", "super", "sizeof", "switch", "case", "void", "int", "uint32_t", "uint64_t", "uint16_t", "uint8_t", "int32_t", "int64_t"]);
+    let aIdx = 1;
+    for (const m of rawTarget.matchAll(/\b([A-Za-z_][A-Za-z0-9_]{3,})\s*\(/g)) {
+      const nm = m[1];
+      if (!skipKw.has(nm) && !/^sub_[0-9a-f]+$/i.test(nm) && !seen.has("a:" + nm)) {
+        seen.add("a:" + nm);
+        strLines.push(`        $api${aIdx++} = "${escYara(nm)}" ascii`);
+      }
+    }
+    // 4. Fallback: use the raw selected/line text itself as ascii wide string
+    if (!strLines.length && rawTarget) {
+      const clean = rawTarget.replace(/[\r\n]+/g, " ").slice(0, 120);
+      strLines.push(`        $s1 = "${escYara(clean)}" ascii wide`);
+    }
+
+    const cond = strLines.length > 1 ? "all of them" : "any of them";
+    const rule = [
+      `rule ${ruleName} {`,
+      `    meta:`,
+      `        author = "SandAnalyze Auto-YARA"`,
+      `        date = "${today}"`,
+      `        sample = "${escYara(sample)}"`,
+      `        sha256 = "${sha256}"`,
+      `        function = "${escYara(fnName)} @ ${fnAddr}"`,
+      `    strings:`,
+      ...strLines,
+      `    condition:`,
+      `        ${cond}`,
+      `}`,
+    ].join("\n");
+
+    return { filename: `${ruleName}.yar`, rule };
+  }
+
+  for (const hostId of ["#dec-code-output", "#dec-asm-output"]) {
+    $(hostId)?.addEventListener("contextmenu", (e) => {
+      const lineEl = e.target.closest?.(".code-line");
+      if (!lineEl) return;
+      e.preventDefault();
+      const sel = (window.getSelection()?.toString() || "").trim();
+      ctxState = { lineText: cleanCodeLineText(lineEl), selectedText: sel };
+      menu.classList.remove("hidden");
+      const mw = menu.offsetWidth || 220;
+      const mh = menu.offsetHeight || 190;
+      const x = Math.min(e.clientX, window.innerWidth - mw - 8);
+      const y = Math.min(e.clientY, window.innerHeight - mh - 8);
+      menu.style.left = `${Math.max(6, x)}px`;
+      menu.style.top = `${Math.max(6, y)}px`;
+    });
+  }
+
+  menu.addEventListener("click", async (e) => {
+    const btn = e.target.closest?.(".ctx-item");
+    if (!btn) return;
+    const action = btn.dataset.ctx;
+    hideMenu();
+
+    if (action === "copy-line") {
+      const text = ctxState.selectedText || ctxState.lineText;
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast("Copied to clipboard");
+      } catch {
+        showToast("Copy failed");
+      }
+    } else if (action === "copy-func") {
+      const code = state.decData?.pseudo_code || "";
+      if (!code) return;
+      try {
+        await navigator.clipboard.writeText(code);
+        showToast("Function pseudo-code copied");
+      } catch {
+        showToast("Copy failed");
+      }
+    } else if (action === "search-binary") {
+      const q = extractSearchToken(ctxState.selectedText, ctxState.lineText);
+      if (!q) return;
+      if ($("#dec-code-search")) $("#dec-code-search").value = q;
+      applyDecCodeSearch(false);
+      runDecGlobalStringSearch();
+    } else if (action === "gen-yara") {
+      const { filename, rule } = buildYaraRuleFromContext(ctxState.selectedText, ctxState.lineText);
+      if (yaraFileEl) yaraFileEl.value = filename;
+      if (yaraCodeEl) yaraCodeEl.value = rule;
+      yaraBackdrop?.classList.remove("hidden");
+    } else if (action === "bookmark") {
+      const fn = state.decData?.active_function;
+      if (!fn?.address || typeof saveAnnotations !== "function") return;
+      const label = (ctxState.selectedText || ctxState.lineText || fn.name).slice(0, 80);
+      const next = [...(state.annotations?.bookmarks || []), { address: fn.address, label }];
+      await saveAnnotations({ bookmarks: next });
+      showToast(`Bookmarked ${fn.address}`);
+    }
+  });
+
+  $("#yara-gen-close")?.addEventListener("click", () => yaraBackdrop?.classList.add("hidden"));
+  yaraBackdrop?.addEventListener("click", (e) => {
+    if (e.target === yaraBackdrop) yaraBackdrop.classList.add("hidden");
+  });
+  $("#yara-gen-copy")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(yaraCodeEl?.value || "");
+      showToast("YARA rule copied");
+    } catch {
+      showToast("Copy failed");
+    }
+  });
+  $("#yara-gen-save")?.addEventListener("click", async () => {
+    const filename = (yaraFileEl?.value || "auto_rule.yar").trim();
+    const content = (yaraCodeEl?.value || "").trim();
+    if (!content) return;
+    try {
+      const res = await api("/api/yara/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename, content }),
+      });
+      yaraBackdrop?.classList.add("hidden");
+      showToast(`Saved ${res.saved} to yara/`);
+      openWindow("yara");
+      if (typeof loadYaraRules === "function") await loadYaraRules();
+      if (state.selectedSample) $("#yara-scan-btn")?.click();
+    } catch (err) {
+      showToast(`Save YARA failed: ${err.message}`);
+    }
+  });
+
+  document.addEventListener("mousedown", (e) => {
+    if (!e.target.closest?.("#dec-context-menu")) hideMenu();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      hideMenu();
+      yaraBackdrop?.classList.add("hidden");
+    }
+  });
+})();
 
 $("#dec-fn-search").addEventListener("input", renderDecFunctions);
 
