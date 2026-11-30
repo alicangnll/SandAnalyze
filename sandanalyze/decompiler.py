@@ -523,6 +523,247 @@ def _count_goto_refs(lines: list[str]) -> dict[str, int]:
     return counts
 
 
+_REG_FAMILY: dict[str, set[str]] = {
+    "rax": {"rax", "eax", "ax", "al", "ah"}, "eax": {"rax", "eax", "ax", "al", "ah"},
+    "rbx": {"rbx", "ebx", "bx", "bl", "bh"}, "ebx": {"rbx", "ebx", "bx", "bl", "bh"},
+    "rcx": {"rcx", "ecx", "cx", "cl", "ch"}, "ecx": {"rcx", "ecx", "cx", "cl", "ch"},
+    "rdx": {"rdx", "edx", "dx", "dl", "dh"}, "edx": {"rdx", "edx", "dx", "dl", "dh"},
+    "rsi": {"rsi", "esi", "si", "sil"}, "esi": {"rsi", "esi", "si", "sil"},
+    "rdi": {"rdi", "edi", "di", "dil"}, "edi": {"rdi", "edi", "di", "dil"},
+    "r8": {"r8", "r8d", "r8w", "r8b"}, "r9": {"r9", "r9d", "r9w", "r9b"},
+    "r10": {"r10", "r10d", "r10w", "r10b"}, "r11": {"r11", "r11d", "r11w", "r11b"},
+    "r12": {"r12", "r12d", "r12w", "r12b"}, "r13": {"r13", "r13d", "r13w", "r13b"},
+    "r14": {"r14", "r14d", "r14w", "r14b"}, "r15": {"r15", "r15d", "r15w", "r15b"},
+}
+
+_CPU_REGS_SET: set[str] = (
+    set(_REG_FAMILY.keys())
+    | {f"r{i}" for i in range(13)}
+    | {f"x{i}" for i in range(29)}
+    | {f"w{i}" for i in range(29)}
+)
+
+_RE_SIMPLE_ASSIGN = re.compile(r"^(\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(.+);$")
+_RE_CALL_ASSIGN = re.compile(r"^(\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*([A-Za-z_][A-Za-z0-9_!]*\s*\(.*\));$")
+_RE_HAS_CALL = re.compile(r"\b[A-Za-z_][A-Za-z0-9_!]*\s*\(")
+_RE_IDENT = re.compile(r"\b[a-zA-Z_][a-zA-Z0-9_]*\b")
+
+
+def _expr_uses_reg(expr: str, reg: str) -> bool:
+    fam = _REG_FAMILY.get(reg.lower(), {reg.lower()})
+    for tok in _RE_IDENT.findall(expr):
+        if tok.lower() in fam:
+            return True
+    return False
+
+
+def _optimize_pseudo_c(body_lines: list[str], ret_reg: str) -> list[str]:
+    """Post-lifting C optimization pass:
+    1. Collapse MSVC boolean idioms (`r = -r; r -= r + cf; r++;` -> `r = (r == 0) ? 1 : 0;`)
+    2. Eliminate intra-block dead pure register stores (`eax = &var_8; eax = &var_198; eax = foo(&var_198, &var_8);`)
+    3. Strip unused return-value assignment (`eax = fclose(edi); eax = esi;` -> `fclose(edi);`)
+    4. Fold call-result copies (`eax = fopen(...); edi = eax;` -> `edi = fopen(...);`)
+    """
+    lines = list(body_lines)
+
+    # Pass A: Peephole MSVC neg/sbb/inc boolean idiom
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        m0 = _RE_SIMPLE_ASSIGN.match(lines[i])
+        if m0 and i + 1 < len(lines):
+            ind, r, rhs = m0.group(1), m0.group(2), m0.group(3).strip()
+            if rhs == f"-{r}" and lines[i + 1].strip() == f"{r} -= {r} + cf;":
+                if i + 2 < len(lines) and lines[i + 2].strip() == f"{r}++;":
+                    out.append(f"{ind}{r} = ({r} == 0) ? 1 : 0;")
+                    i += 3
+                    continue
+                out.append(f"{ind}{r} = ({r} != 0) ? -1 : 0;")
+                i += 2
+                continue
+        out.append(lines[i])
+        i += 1
+    lines = out
+
+    # Pass B: Intra-block dead register store elimination & unused call-result stripping (iterate to fixpoint)
+    for _ in range(3):
+        changed = False
+        new_lines: list[str] = []
+        n = len(lines)
+        for idx in range(n):
+            ln = lines[idx]
+            ma = _RE_SIMPLE_ASSIGN.match(ln)
+            if not ma:
+                new_lines.append(ln)
+                continue
+            ind, reg, rhs = ma.group(1), ma.group(2), ma.group(3).strip()
+            reg_l = reg.lower()
+            if reg_l not in _CPU_REGS_SET:
+                new_lines.append(ln)
+                continue
+
+            is_call = bool(_RE_CALL_ASSIGN.match(ln))
+            is_pure = not is_call and not _RE_HAS_CALL.search(rhs) and "++" not in rhs and "--" not in rhs
+
+            # Look ahead within the same basic block to see if `reg` is overwritten before any read
+            dead = False
+            for j in range(idx + 1, min(n, idx + 16)):
+                nxt = lines[j].strip()
+                if not nxt or nxt.startswith("//"):
+                    continue
+                if (
+                    _RE_LABEL_DEF.match(lines[j])
+                    or nxt.startswith(("if ", "if(", "else", "goto ", "return ", "while ", "do ", "}", "{", "__asm"))
+                ):
+                    break
+                mn = _RE_SIMPLE_ASSIGN.match(lines[j])
+                if mn:
+                    n_lhs, n_rhs = mn.group(2).lower(), mn.group(3)
+                    if _expr_uses_reg(n_rhs, reg_l):
+                        break
+                    if n_lhs == reg_l:
+                        dead = True
+                        break
+                else:
+                    if _expr_uses_reg(nxt, reg_l):
+                        break
+                    # Bare call without assignment still clobbers ret_reg
+                    if reg_l == ret_reg.lower() and _RE_HAS_CALL.search(nxt):
+                        dead = True
+                        break
+
+            if dead:
+                if is_pure:
+                    changed = True
+                    continue  # Drop dead pure assignment (e.g. `eax = &var_10;` already inlined into call)
+                if is_call:
+                    mc = _RE_CALL_ASSIGN.match(ln)
+                    if mc:
+                        new_lines.append(f"{mc.group(1)}{mc.group(3)};")
+                        changed = True
+                        continue
+            new_lines.append(ln)
+        lines = new_lines
+        if not changed:
+            break
+
+    # Pass C: Fold `ret_reg = foo(...); dst = ret_reg;` -> `dst = foo(...);` when ret_reg isn't used next
+    folded: list[str] = []
+    i = 0
+    while i < len(lines):
+        mc = _RE_CALL_ASSIGN.match(lines[i])
+        if mc and mc.group(2).lower() == ret_reg.lower() and i + 1 < len(lines):
+            m_next = _RE_SIMPLE_ASSIGN.match(lines[i + 1])
+            if m_next and m_next.group(3).strip().lower() == ret_reg.lower() and m_next.group(2).lower() != ret_reg.lower():
+                dst = m_next.group(2)
+                # Ensure ret_reg is not read in the immediately following statement
+                nxt2 = lines[i + 2].strip() if i + 2 < len(lines) else ""
+                if not _expr_uses_reg(nxt2, ret_reg):
+                    folded.append(f"{mc.group(1)}{dst} = {mc.group(3)};")
+                    i += 2
+                    continue
+        folded.append(lines[i])
+        i += 1
+    return folded
+
+
+def _fold_returns(lines: list[str], ret_reg: str) -> tuple[list[str], list[dict[str, Any]]]:
+    """Fold `<ret_reg> = <expr>; return <ret_reg>;` -> `return <expr>;` and inline trivial return-only labels."""
+    def _next_code_idx(arr: list[str], start: int) -> int | None:
+        k = start
+        while k < len(arr):
+            s = arr[k].strip()
+            if s and not s.startswith("//"):
+                return k
+            k += 1
+        return None
+
+    # Run 2 passes so newly exposed trivial return labels (after deleting a trailing `loc_exit:`) also inline
+    surviving_labels: list[dict[str, Any]] = []
+    for _ in range(2):
+        # 1. Collapse `<ret_reg> = <expr>; [blank/comment] return <ret_reg>;`
+        out: list[str] = []
+        i = 0
+        while i < len(lines):
+            ma = _RE_SIMPLE_ASSIGN.match(lines[i])
+            if ma and ma.group(2).lower() == ret_reg.lower():
+                nxt_i = _next_code_idx(lines, i + 1)
+                if nxt_i is not None and lines[nxt_i].strip() == f"return {ret_reg};" and lines[nxt_i][: len(ma.group(1))] == ma.group(1):
+                    out.append(f"{ma.group(1)}return {ma.group(3).strip()};")
+                    i = nxt_i + 1
+                    continue
+            out.append(lines[i])
+            i += 1
+        lines = out
+
+        # 2. Identify trivial return-only labels: `loc_X:` followed by `return <expr>;`
+        ret_labels: dict[str, str] = {}
+        for idx, ln in enumerate(lines):
+            ml = _RE_LABEL_DEF.match(ln)
+            if ml:
+                nxt_i = _next_code_idx(lines, idx + 1)
+                if nxt_i is not None:
+                    m_ret = re.match(r"^return\s+(.+);$", lines[nxt_i].strip())
+                    if m_ret:
+                        ret_labels[ml.group(1)] = m_ret.group(1)
+
+        if ret_labels:
+            inlined: list[str] = []
+            i = 0
+            while i < len(lines):
+                ma = _RE_SIMPLE_ASSIGN.match(lines[i])
+                if ma and ma.group(2).lower() == ret_reg.lower() and i + 1 < len(lines):
+                    mug = _RE_UNCOND_GOTO.match(lines[i + 1])
+                    if mug and mug.group(2) in ret_labels and ret_labels[mug.group(2)].lower() == ret_reg.lower():
+                        inlined.append(f"{ma.group(1)}return {ma.group(3).strip()};")
+                        i += 2
+                        continue
+                mug = _RE_UNCOND_GOTO.match(lines[i])
+                if mug and mug.group(2) in ret_labels:
+                    inlined.append(f"{mug.group(1)}return {ret_labels[mug.group(2)]};")
+                    i += 1
+                    continue
+                mig = _RE_IF_GOTO.match(lines[i])
+                if mig and mig.group(3) in ret_labels:
+                    inlined.append(f"{mig.group(1)}if ({mig.group(2)}) return {ret_labels[mig.group(3)]};")
+                    i += 1
+                    continue
+                inlined.append(lines[i])
+                i += 1
+            lines = inlined
+
+        # 3. Prune any return labels that are now unreferenced
+        final_refs = _count_goto_refs(lines)
+        cleaned: list[str] = []
+        surviving_labels = []
+        for ln in lines:
+            ml = _RE_LABEL_DEF.match(ln)
+            if ml:
+                lbl = ml.group(1)
+                if final_refs.get(lbl, 0) == 0:
+                    continue
+                surviving_labels.append(
+                    {
+                        "name": lbl,
+                        "address": "0x" + lbl.replace("loc_", ""),
+                        "is_loop": "loop header" in ln,
+                    }
+                )
+            cleaned.append(ln)
+        lines = cleaned
+        # Remove dead unreachable trailing `return ...;` right after an unconditional `return ...;`
+        trimmed: list[str] = []
+        for idx, ln in enumerate(lines):
+            if re.match(r"^\s*return\s+.+;$", ln) and trimmed:
+                prev_non_empty = next((x.strip() for x in reversed(trimmed) if x.strip()), "")
+                if prev_non_empty.startswith("return "):
+                    continue
+            trimmed.append(ln)
+        lines = trimmed
+
+    return lines, surviving_labels
+
+
 def _structure_pseudo_c(body_lines: list[str]) -> tuple[list[str], list[dict[str, Any]]]:
     """r2dec-js style control-flow structuring pass:
     1. Collapse back-edge loops into `do { ... } while (cond);` or `while (1) { ... }`
@@ -786,10 +1027,14 @@ def decompile_function(
                 }
             )
             raw_m = ins["mnemonic"].lower()
-            # Handle x86 rep prefixes ("rep movsb" -> prefix="rep", m="movsb")
+            # Handle x86 rep / lock prefixes ("rep movsb", "lock xadd" -> prefix, base mnemonic)
             rep_prefix = ""
+            lock_prefix = False
             if raw_m.startswith(("rep ", "repe ", "repne ", "repz ", "repnz ")):
                 rep_prefix, m = raw_m.split(" ", 1)
+            elif raw_m.startswith("lock "):
+                lock_prefix = True
+                m = raw_m.split(" ", 1)[1]
             else:
                 m = raw_m
 
@@ -839,10 +1084,44 @@ def decompile_function(
 
             # 2. String operations (x86 rep movs/stos and non-rep stos*/movs*/lods*)
             if rep_prefix and m.startswith("movs"):
-                body_lines.append("  memcpy(rdi, rsi, rcx);" if profile["bits"] == 64 else "  memcpy(edi, esi, ecx);")
+                elem_sz = {"movsb": 1, "movsw": 2, "movsd": 4, "movsq": 8}.get(m, 1)
+                di_r = "rdi" if profile["bits"] == 64 else "edi"
+                si_r = "rsi" if profile["bits"] == 64 else "esi"
+                cx_r = "rcx" if profile["bits"] == 64 else "ecx"
+                dst_e = reg_values.get(di_r, di_r)
+                src_e = reg_values.get(si_r, si_r)
+                cnt_raw = reg_values.get(cx_r, cx_r)
+                try:
+                    cnt_e = hex(int(cnt_raw, 0) * elem_sz) if elem_sz > 1 else cnt_raw
+                except ValueError:
+                    cnt_e = f"{cnt_raw} * {elem_sz}" if elem_sz > 1 else cnt_raw
+                body_lines.append(f"  memcpy({dst_e}, {src_e}, {cnt_e});")
+                invalidate_reg(di_r)
+                invalidate_reg(si_r)
+                invalidate_reg(cx_r)
                 continue
             if rep_prefix and m.startswith("stos"):
-                body_lines.append("  memset(rdi, al, rcx);" if profile["bits"] == 64 else "  memset(edi, al, ecx);")
+                elem_sz = {"stosb": 1, "stosw": 2, "stosd": 4, "stosq": 8}.get(m, 1)
+                di_r = "rdi" if profile["bits"] == 64 else "edi"
+                cx_r = "rcx" if profile["bits"] == 64 else "ecx"
+                ax_r = "rax" if profile["bits"] == 64 else "eax"
+                dst_e = reg_values.get(di_r, di_r)
+                val_e = reg_values.get(ax_r, "al")
+                cnt_raw = reg_values.get(cx_r, cx_r)
+                try:
+                    cnt_e = hex(int(cnt_raw, 0) * elem_sz) if elem_sz > 1 else cnt_raw
+                except ValueError:
+                    cnt_e = f"{cnt_raw} * {elem_sz}" if elem_sz > 1 else cnt_raw
+                body_lines.append(f"  memset({dst_e}, {val_e}, {cnt_e});")
+                invalidate_reg(di_r)
+                invalidate_reg(cx_r)
+                continue
+            if lock_prefix and m in ("xadd", "cmpxchg") and len(ops) >= 2:
+                dst, src = fmt(ops[0]), fmt(ops[1])
+                if m == "xadd":
+                    body_lines.append(f"  {src} = __sync_fetch_and_add(&{dst}, {src});")
+                else:
+                    body_lines.append(f"  __sync_val_compare_and_swap(&{dst}, {ret_reg}, {src});")
                 continue
             if m in ("stosb", "stosw", "stosd", "stosq") and not rep_prefix:
                 sz_map = {"stosb": ("uint8_t", "al", 1), "stosw": ("uint16_t", "ax", 2), "stosd": ("uint32_t", "eax", 4), "stosq": ("uint64_t", "rax", 8)}
@@ -1414,7 +1693,9 @@ def decompile_function(
     if not body_lines:
         body_lines.append("  // No decodable instructions in this function.")
     else:
+        body_lines = _optimize_pseudo_c(body_lines, ret_reg)
         body_lines, emitted_labels = _structure_pseudo_c(body_lines)
+        body_lines, emitted_labels = _fold_returns(body_lines, ret_reg)
 
     pseudo_c = "\n".join(header + body_lines + ["}"])
 
