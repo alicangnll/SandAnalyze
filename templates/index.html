@@ -124,8 +124,12 @@
               <button class="die-node" data-subtab="signatures"><span class="die-tag">SIG</span><span>Signatures</span></button>
               <button class="die-node" data-subtab="memmap"><span class="die-tag">MEM</span><span>Memory Map</span></button>
               <button class="die-node" data-subtab="entropy"><span class="die-tag">ENT</span><span>Entropy</span></button>
-              <button class="die-node" data-subtab="extractor"><span class="die-tag">EXT</span><span>Extractor</span></button>
+              <button class="die-node" data-subtab="extractor"><span class="die-tag">EXT</span><span>Extractor / Unpack</span></button>
+              <button class="die-node" data-subtab="xrefs"><span class="die-tag">XRF</span><span>Xrefs</span></button>
               <button class="die-node" data-subtab="search"><span class="die-tag">SRC</span><span>Search</span></button>
+              <button class="die-node" data-subtab="patcher"><span class="die-tag">PAT</span><span>Patcher</span></button>
+              <button class="die-node" data-subtab="diff"><span class="die-tag">DIF</span><span>Binary Diff</span></button>
+              <button class="die-node" data-subtab="notes"><span class="die-tag">NOT</span><span>Notes &amp; Bookmarks</span></button>
               <button class="die-node" data-subtab="tools"><span class="die-tag">UTL</span><span>Tools</span></button>
 
               <div class="die-sep pe-only-tree"></div>
@@ -178,6 +182,20 @@
                   <button class="die-node" data-subtab="tls_callbacks"><span class="die-tag">CB</span><span>TLS Callbacks</span></button>
                 </div>
               </div>
+
+              <!-- ELF Structure Tree -->
+              <div class="die-sep elf-only-tree hidden"></div>
+              <button class="die-node elf-only-tree hidden" data-subtab="elf_header"><span class="die-tag">ELF</span><span>ELF Header</span></button>
+              <button class="die-node elf-only-tree hidden" data-subtab="elf_phdrs"><span class="die-tag">PHD</span><span>Program Headers</span></button>
+              <button class="die-node elf-only-tree hidden" data-subtab="elf_dynamic"><span class="die-tag">DYN</span><span>Dynamic</span></button>
+              <button class="die-node elf-only-tree hidden" data-subtab="elf_symbols"><span class="die-tag">SYM</span><span>Symbols</span></button>
+
+              <!-- Mach-O Structure Tree -->
+              <div class="die-sep macho-only-tree hidden"></div>
+              <button class="die-node macho-only-tree hidden" data-subtab="macho_header"><span class="die-tag">MHO</span><span>Mach-O Header</span></button>
+              <button class="die-node macho-only-tree hidden" data-subtab="macho_lcmds"><span class="die-tag">LC</span><span>Load Commands</span></button>
+              <button class="die-node macho-only-tree hidden" data-subtab="macho_segments"><span class="die-tag">SEG</span><span>Segments</span></button>
+              <button class="die-node macho-only-tree hidden" data-subtab="macho_dylibs"><span class="die-tag">DYB</span><span>Linked Dylibs</span></button>
             </nav>
 
             <!-- Right Detail Pane -->
@@ -268,8 +286,13 @@
                 <div class="activity-scroll" id="insp-entropy-body"></div>
               </div>
 
-              <!-- EXTRACTOR -->
+              <!-- EXTRACTOR & UNPACKER -->
               <div class="subview" id="subtab-extractor">
+                <div class="filter-bar">
+                  <button class="btn btn-sm btn-primary" id="ext-upx-btn" type="button">UPX Unpack</button>
+                  <button class="btn btn-sm" id="ext-carve-btn" type="button">Carve Embedded PEs / ZIPs</button>
+                  <span class="mono muted" id="ext-action-status"></span>
+                </div>
                 <div class="table-scroll">
                   <table class="grid-table">
                     <thead>
@@ -284,6 +307,32 @@
                       </tr>
                     </thead>
                     <tbody id="insp-extractor-body"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- XREFS (CROSS-REFERENCES) -->
+              <div class="subview" id="subtab-xrefs">
+                <div class="filter-bar">
+                  <input type="text" id="xrefs-filter" placeholder="Filter Xrefs by API, string, function, or address..." />
+                  <button class="btn btn-sm" id="xrefs-reload-btn" type="button">Scan Xrefs</button>
+                  <span class="mono muted" id="xrefs-count">0</span>
+                </div>
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead>
+                      <tr>
+                        <th style="width:70px">Type</th>
+                        <th style="width:105px">From</th>
+                        <th style="width:140px">Function</th>
+                        <th>Target / Symbol / String</th>
+                        <th>Instruction</th>
+                        <th style="width:90px">Jump</th>
+                      </tr>
+                    </thead>
+                    <tbody id="insp-xrefs-body">
+                      <tr><td colspan="6" class="muted">Click Scan Xrefs or open this tab to compute cross-references.</td></tr>
+                    </tbody>
                   </table>
                 </div>
               </div>
@@ -480,6 +529,155 @@
                   </table>
                 </div>
               </div>
+
+              <!-- PATCHER (HEX / NOP) -->
+              <div class="subview" id="subtab-patcher">
+                <div class="activity-scroll">
+                  <div class="activity-block">
+                    <div class="pane-head">Binary Hex / NOP Patcher (Saves Patched Copy to Samples)</div>
+                    <form class="tools-form" id="patcher-form">
+                      <div class="field-row">
+                        <input type="text" id="patch-offset" class="mono" placeholder="File Offset (e.g. 0x1040)" />
+                        <select id="patch-mode" style="max-width:160px">
+                          <option value="hex">Raw Hex Bytes</option>
+                          <option value="nop">Fill with NOP (0x90)</option>
+                        </select>
+                        <input type="text" id="patch-value" class="mono" placeholder="Hex bytes (e.g. 90 90 eb 04) or NOP count" />
+                      </div>
+                      <div class="field-row">
+                        <input type="text" id="patch-outname" class="mono" placeholder="Output filename (optional, defaults to *_patched)" />
+                        <button type="submit" class="btn btn-sm btn-primary">Apply &amp; Save Patched Binary</button>
+                      </div>
+                      <pre id="patcher-out">Enter a file offset and hex bytes (or NOP count) to create a patched copy in uploads/.</pre>
+                    </form>
+                  </div>
+                </div>
+              </div>
+
+              <!-- BINARY DIFF -->
+              <div class="subview" id="subtab-diff">
+                <div class="filter-bar">
+                  <label class="muted">Compare with</label>
+                  <select id="diff-target-select" style="min-width:220px"></select>
+                  <button class="btn btn-sm btn-primary" id="diff-run-btn" type="button">Compare</button>
+                  <span class="mono muted" id="diff-meta"></span>
+                </div>
+                <div class="activity-scroll" id="insp-diff-body">
+                  <div class="empty-line">Select another binary from the dropdown and click Compare.</div>
+                </div>
+              </div>
+
+              <!-- PERSISTENT NOTES, RENAMES & BOOKMARKS -->
+              <div class="subview" id="subtab-notes">
+                <div class="activity-scroll">
+                  <div class="activity-block">
+                    <div class="pane-head">Analyst Notes (Persisted on Disk)</div>
+                    <div class="tools-form">
+                      <textarea id="notes-textarea" rows="6" placeholder="Write reverse-engineering findings, C2 configs, unpacking notes..."></textarea>
+                      <div class="field-row">
+                        <button class="btn btn-sm btn-primary" id="notes-save-btn" type="button">Save Notes</button>
+                        <span class="mono muted" id="notes-status"></span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="activity-block">
+                    <div class="pane-head">Function Renames</div>
+                    <div class="tools-form">
+                      <div class="field-row">
+                        <input type="text" id="rename-addr-input" class="mono" placeholder="Function Address (e.g. 0x401640)" />
+                        <input type="text" id="rename-name-input" class="mono" placeholder="New Name (e.g. decrypt_config)" />
+                        <button class="btn btn-sm btn-primary" id="rename-add-btn" type="button">Save Rename</button>
+                      </div>
+                    </div>
+                    <table class="grid-table mono">
+                      <thead><tr><th>Address</th><th>Custom Name</th><th style="width:120px">Actions</th></tr></thead>
+                      <tbody id="notes-renames-body"></tbody>
+                    </table>
+                  </div>
+                  <div class="activity-block">
+                    <div class="pane-head">Address Bookmarks</div>
+                    <div class="tools-form">
+                      <div class="field-row">
+                        <input type="text" id="bm-addr-input" class="mono" placeholder="Address (e.g. 0x409a16)" />
+                        <input type="text" id="bm-label-input" placeholder="Bookmark description" />
+                        <button class="btn btn-sm btn-primary" id="bm-add-btn" type="button">Add Bookmark</button>
+                      </div>
+                    </div>
+                    <table class="grid-table mono">
+                      <thead><tr><th>Address</th><th>Label</th><th style="width:120px">Actions</th></tr></thead>
+                      <tbody id="notes-bookmarks-body"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+
+              <!-- ELF VIEWS -->
+              <div class="subview" id="subtab-elf_header">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead><tr><th>Field</th><th>Type</th><th>Value</th><th>Description</th></tr></thead>
+                    <tbody id="insp-elf-hdr-body"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="subview" id="subtab-elf_phdrs">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead><tr><th>#</th><th>Type</th><th>Perms</th><th>Offset</th><th>VAddr</th><th>FileSz</th><th>MemSz</th><th>Align</th></tr></thead>
+                    <tbody id="insp-elf-phdrs-body"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="subview" id="subtab-elf_dynamic">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead><tr><th>Tag</th><th>Value</th></tr></thead>
+                    <tbody id="insp-elf-dyn-body"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="subview" id="subtab-elf_symbols">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead><tr><th>Name</th><th>Bind</th><th>Type</th><th>Address</th><th>Size</th><th>Table</th></tr></thead>
+                    <tbody id="insp-elf-sym-body"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- MACH-O VIEWS -->
+              <div class="subview" id="subtab-macho_header">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead><tr><th>Field</th><th>Type</th><th>Value</th><th>Description</th></tr></thead>
+                    <tbody id="insp-macho-hdr-body"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="subview" id="subtab-macho_lcmds">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead><tr><th>#</th><th>Command</th><th>Size</th><th>Details</th></tr></thead>
+                    <tbody id="insp-macho-lc-body"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="subview" id="subtab-macho_segments">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead><tr><th>Segment</th><th>VMAddr</th><th>VMSize</th><th>FileOff</th><th>FileSize</th><th>Perms</th><th>Sections</th></tr></thead>
+                    <tbody id="insp-macho-seg-body"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="subview" id="subtab-macho_dylibs">
+                <div class="table-scroll">
+                  <table class="grid-table mono">
+                    <thead><tr><th>Command</th><th>Version</th><th>Dylib Path</th></tr></thead>
+                    <tbody id="insp-macho-dyb-body"></tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -540,6 +738,8 @@
                 <span class="mono muted" id="cfg-zoom-label">100%</span>
                 <button class="btn-xs" id="cfg-zoom-in">+</button>
                 <button class="btn-xs" id="cfg-fit-btn">Fit</button>
+                <button class="btn-xs" id="cfg-callgraph-toggle" title="Switch between Function CFG and Global Call Graph">Call Graph</button>
+                <button class="btn-xs" id="cfg-rename-btn" title="Rename active function">Rename</button>
                 <button class="btn-xs" id="cfg-to-decompiler-btn" title="Decompile this function to Pseudo-C">Pseudo-C</button>
               </div>
             </div>
@@ -601,6 +801,7 @@
                   <span class="mono muted" id="dec-stats"></span>
                 </div>
                 <div class="graph-toolbar-right">
+                  <button class="btn-xs" id="dec-rename-btn" title="Rename active function">Rename</button>
                   <button class="btn-xs" id="dec-split-asm-btn">Show ASM</button>
                   <button class="btn-xs" id="dec-to-graph-btn">Open Graph</button>
                   <button class="btn-xs" id="dec-copy-btn">Copy C</button>

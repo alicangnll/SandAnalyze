@@ -1675,6 +1675,52 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
 .perm-tag.perm-rw  { color: #c7b599; border-color: rgba(199, 181, 153, 0.35); }
 .perm-tag.perm-rwx { color: #d98282; border-color: rgba(217, 130, 130, 0.45); background: rgba(217, 130, 130, 0.08); }
 
+/* Call Graph Nodes, Xref & Diff Badges */
+.cg-node {
+  position: absolute;
+  background: #141418;
+  border: 1px solid #34343d;
+  border-radius: 3px;
+  padding: 6px 10px;
+  font-family: var(--mono);
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+.cg-node:hover {
+  border-color: #a1a1aa;
+  background: #1b1b22;
+}
+.cg-node.entry {
+  border-color: #e2b86b;
+  background: #1a1814;
+}
+.cg-node-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cg-node-meta {
+  font-size: 10px;
+  color: var(--muted);
+  display: flex;
+  justify-content: space-between;
+}
+
+.xref-type-api    { color: #e2b86b; }
+.xref-type-call   { color: #93b4d8; }
+.xref-type-string { color: #c7b599; }
+
+.diff-added   { color: #8cb89f; }
+.diff-removed { color: #d98282; }
+.diff-changed { color: #e2b86b; }
+
 .tools-form {
   padding: 10px 12px;
   display: flex;

@@ -1029,6 +1029,37 @@ def _parse_pe_with_pefile(path: str, data: bytes) -> dict[str, Any]:
     }
 
 
+ELF_PT_TYPES = {
+    0: "PT_NULL", 1: "PT_LOAD", 2: "PT_DYNAMIC", 3: "PT_INTERP",
+    4: "PT_NOTE", 5: "PT_SHLIB", 6: "PT_PHDR", 7: "PT_TLS",
+    0x6474E550: "PT_GNU_EH_FRAME", 0x6474E551: "PT_GNU_STACK",
+    0x6474E552: "PT_GNU_RELRO", 0x6474E553: "PT_GNU_PROPERTY",
+}
+
+ELF_SH_TYPES = {
+    0: "SHT_NULL", 1: "SHT_PROGBITS", 2: "SHT_SYMTAB", 3: "SHT_STRTAB",
+    4: "SHT_RELA", 5: "SHT_HASH", 6: "SHT_DYNAMIC", 7: "SHT_NOTE",
+    8: "SHT_NOBITS", 9: "SHT_REL", 11: "SHT_DYNSYM", 14: "SHT_INIT_ARRAY",
+    15: "SHT_FINI_ARRAY", 0x6FFFFFF6: "SHT_GNU_HASH",
+}
+
+ELF_DT_TAGS = {
+    1: "DT_NEEDED", 2: "DT_PLTRELSZ", 3: "DT_PLTGOT", 5: "DT_STRTAB",
+    6: "DT_SYMTAB", 12: "DT_INIT", 13: "DT_FINI", 14: "DT_SONAME",
+    15: "DT_RPATH", 25: "DT_INIT_ARRAY", 26: "DT_FINI_ARRAY",
+    29: "DT_RUNPATH", 30: "DT_FLAGS", 0x6FFFFFFB: "DT_FLAGS_1",
+}
+
+
+def _read_cstr(buf: bytes, off: int) -> str:
+    if off < 0 or off >= len(buf):
+        return ""
+    end = buf.find(b"\x00", off)
+    if end == -1:
+        end = min(len(buf), off + 128)
+    return buf[off:end].decode("utf-8", errors="replace")
+
+
 def _parse_elf(data: bytes) -> dict[str, Any]:
     info: dict[str, Any] = {"format": "ELF", "platform_hint": "linux"}
     if len(data) < 52:
@@ -1041,9 +1072,13 @@ def _parse_elf(data: bytes) -> dict[str, Any]:
     bits = 64 if ei_class == 2 else 32
 
     if bits == 64 and len(data) >= 64:
-        e_type, e_machine, _, e_entry, e_phoff, e_shoff = struct.unpack_from(f"{endian}HHIQQQ", data, 16)
+        e_type, e_machine, e_version, e_entry, e_phoff, e_shoff, e_flags, e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from(
+            f"{endian}HHIQQQIHHHHHH", data, 16
+        )
     else:
-        e_type, e_machine, _, e_entry, e_phoff, e_shoff = struct.unpack_from(f"{endian}HHIIII", data, 16)
+        e_type, e_machine, e_version, e_entry, e_phoff, e_shoff, e_flags, e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from(
+            f"{endian}HHIIIIIHHHHHH", data, 16
+        )
 
     arch_name, _ = ELF_MACHINES.get(e_machine, (f"0x{e_machine:04x}", f"{bits}-bit"))
     elf_types = {1: "REL", 2: "EXEC", 3: "DYN (PIE/Shared)", 4: "CORE"}
@@ -1055,6 +1090,167 @@ def _parse_elf(data: bytes) -> dict[str, Any]:
     else:
         platform_hint = "linux"
 
+    elf_header = [
+        {"name": "EI_CLASS", "type": "BYTE", "value": f"0x{ei_class:02x}", "desc": f"{bits}-bit ELF"},
+        {"name": "EI_DATA", "type": "BYTE", "value": f"0x{ei_data:02x}", "desc": "Little Endian" if endian == "<" else "Big Endian"},
+        {"name": "EI_OSABI", "type": "BYTE", "value": f"0x{ei_osabi:02x}", "desc": platform_hint},
+        {"name": "e_type", "type": "Elf_Half", "value": f"0x{e_type:04x}", "desc": elf_types.get(e_type, str(e_type))},
+        {"name": "e_machine", "type": "Elf_Half", "value": f"0x{e_machine:04x}", "desc": arch_name},
+        {"name": "e_version", "type": "Elf_Word", "value": f"0x{e_version:08x}", "desc": "Current version"},
+        {"name": "e_entry", "type": "Elf_Addr", "value": f"0x{e_entry:x}", "desc": "Entry point virtual address"},
+        {"name": "e_phoff", "type": "Elf_Off", "value": f"0x{e_phoff:x}", "desc": f"Program header offset ({e_phnum} entries)"},
+        {"name": "e_shoff", "type": "Elf_Off", "value": f"0x{e_shoff:x}", "desc": f"Section header offset ({e_shnum} entries)"},
+        {"name": "e_flags", "type": "Elf_Word", "value": f"0x{e_flags:08x}", "desc": "Processor-specific flags"},
+        {"name": "e_ehsize", "type": "Elf_Half", "value": f"0x{e_ehsize:04x}", "desc": f"{e_ehsize} bytes"},
+        {"name": "e_shstrndx", "type": "Elf_Half", "value": f"0x{e_shstrndx:04x}", "desc": "Section name string table index"},
+    ]
+
+    # Program headers
+    program_headers: list[dict[str, Any]] = []
+    memory_map: list[dict[str, Any]] = []
+    if e_phoff and e_phentsize and e_phnum:
+        for i in range(min(e_phnum, 64)):
+            off = e_phoff + i * e_phentsize
+            if bits == 64 and off + 56 <= len(data):
+                p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align = struct.unpack_from(f"{endian}IIQQQQQQ", data, off)
+            elif bits == 32 and off + 32 <= len(data):
+                p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_flags, p_align = struct.unpack_from(f"{endian}IIIIIIII", data, off)
+            else:
+                break
+            perms = ("r" if p_flags & 4 else "-") + ("w" if p_flags & 2 else "-") + ("x" if p_flags & 1 else "-")
+            tname = ELF_PT_TYPES.get(p_type, f"0x{p_type:x}")
+            program_headers.append(
+                {
+                    "index": i,
+                    "type": tname,
+                    "perms": perms,
+                    "offset": f"0x{p_offset:08x}",
+                    "vaddr": f"0x{p_vaddr:08x}",
+                    "filesz": p_filesz,
+                    "memsz": p_memsz,
+                    "align": f"0x{p_align:x}",
+                }
+            )
+            if p_type == 1:  # PT_LOAD
+                memory_map.append(
+                    {
+                        "name": f"LOAD_{i} ({perms})",
+                        "va_start": f"0x{p_vaddr:08x}",
+                        "va_end": f"0x{p_vaddr + p_memsz:08x}",
+                        "rva": f"0x{p_vaddr:08x}",
+                        "virtual_size": p_memsz,
+                        "raw_offset": f"0x{p_offset:08x}",
+                        "raw_size": p_filesz,
+                        "perms": perms,
+                    }
+                )
+
+    # Section headers
+    raw_sh: list[dict[str, Any]] = []
+    if e_shoff and e_shentsize and e_shnum:
+        for i in range(min(e_shnum, 128)):
+            off = e_shoff + i * e_shentsize
+            if bits == 64 and off + 64 <= len(data):
+                sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link, sh_info, sh_addralign, sh_entsize = struct.unpack_from(
+                    f"{endian}IIQQQQIIQQ", data, off
+                )
+            elif bits == 32 and off + 40 <= len(data):
+                sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link, sh_info, sh_addralign, sh_entsize = struct.unpack_from(
+                    f"{endian}IIIIIIIIII", data, off
+                )
+            else:
+                break
+            raw_sh.append(
+                {
+                    "sh_name": sh_name, "sh_type": sh_type, "sh_flags": sh_flags,
+                    "sh_addr": sh_addr, "sh_offset": sh_offset, "sh_size": sh_size,
+                    "sh_link": sh_link, "sh_entsize": sh_entsize,
+                }
+            )
+
+    shstrtab = b""
+    if 0 <= e_shstrndx < len(raw_sh):
+        s_off = raw_sh[e_shstrndx]["sh_offset"]
+        s_sz = raw_sh[e_shstrndx]["sh_size"]
+        if s_off + s_sz <= len(data):
+            shstrtab = data[s_off : s_off + s_sz]
+
+    sections: list[dict[str, Any]] = []
+    dynamic: list[dict[str, Any]] = []
+    symbols: list[dict[str, Any]] = []
+    needed_libs: list[str] = []
+
+    for idx, sh in enumerate(raw_sh):
+        name = _read_cstr(shstrtab, sh["sh_name"]) or f"sec_{idx}"
+        if idx == 0 and sh["sh_type"] == 0:
+            continue
+        sh_off, sh_sz, sh_flags = sh["sh_offset"], sh["sh_size"], sh["sh_flags"]
+        sec_bytes = data[sh_off : sh_off + sh_sz] if (sh["sh_type"] != 8 and sh_off < len(data)) else b""
+        perms = ("r" if sh_flags & 2 else "-") + ("w" if sh_flags & 1 else "-") + ("x" if sh_flags & 4 else "-")
+        sections.append(
+            {
+                "name": name,
+                "type": ELF_SH_TYPES.get(sh["sh_type"], f"0x{sh['sh_type']:x}"),
+                "virtual_address": f"0x{sh['sh_addr']:08x}",
+                "virtual_size": sh_sz,
+                "raw_offset": f"0x{sh_off:08x}",
+                "raw_size": 0 if sh["sh_type"] == 8 else sh_sz,
+                "perms": perms,
+                "characteristics": f"0x{sh_flags:x}",
+                "entropy": calculate_entropy(sec_bytes),
+            }
+        )
+
+        # Parse .dynamic
+        if sh["sh_type"] == 6 and sh["sh_entsize"] in (8, 16):
+            dynstr = b""
+            if 0 <= sh["sh_link"] < len(raw_sh):
+                ds = raw_sh[sh["sh_link"]]
+                dynstr = data[ds["sh_offset"] : ds["sh_offset"] + ds["sh_size"]]
+            step = 16 if bits == 64 else 8
+            fmt = f"{endian}qQ" if bits == 64 else f"{endian}iI"
+            for o in range(sh_off, min(len(data), sh_off + sh_sz) - step + 1, step):
+                tag, val = struct.unpack_from(fmt, data, o)
+                if tag == 0:
+                    break
+                tag_name = ELF_DT_TAGS.get(tag, f"0x{tag:x}")
+                val_str = _read_cstr(dynstr, val) if tag in (1, 14, 15, 29) else f"0x{val:x}"
+                if tag == 1 and val_str:
+                    needed_libs.append(val_str)
+                dynamic.append({"tag": tag_name, "value": val_str})
+
+        # Parse .dynsym / .symtab
+        if sh["sh_type"] in (2, 11) and len(symbols) < 200:
+            strtab = b""
+            if 0 <= sh["sh_link"] < len(raw_sh):
+                st = raw_sh[sh["sh_link"]]
+                strtab = data[st["sh_offset"] : st["sh_offset"] + st["sh_size"]]
+            step = 24 if bits == 64 else 16
+            for o in range(sh_off, min(len(data), sh_off + sh_sz) - step + 1, step):
+                if bits == 64:
+                    st_name, st_info, _, st_shndx, st_value, st_size = struct.unpack_from(f"{endian}IBBHQQ", data, o)
+                else:
+                    st_name, st_value, st_size, st_info, _, st_shndx = struct.unpack_from(f"{endian}IIIBBH", data, o)
+                sname = _read_cstr(strtab, st_name)
+                if not sname:
+                    continue
+                bind = {0: "LOCAL", 1: "GLOBAL", 2: "WEAK"}.get(st_info >> 4, str(st_info >> 4))
+                stype = {0: "NOTYPE", 1: "OBJECT", 2: "FUNC", 3: "SECTION"}.get(st_info & 0xF, str(st_info & 0xF))
+                symbols.append(
+                    {
+                        "name": sname,
+                        "bind": bind,
+                        "type": stype,
+                        "address": f"0x{st_value:x}",
+                        "size": st_size,
+                        "table": name,
+                    }
+                )
+                if len(symbols) >= 200:
+                    break
+
+    imports = [{"dll": lib, "functions": [s["name"] for s in symbols if s["address"] == "0x0" and s["type"] == "FUNC"][:40]} for lib in needed_libs] if needed_libs else []
+
     info.update(
         {
             "arch": arch_name,
@@ -1063,6 +1259,13 @@ def _parse_elf(data: bytes) -> dict[str, Any]:
             "elf_type": elf_types.get(e_type, str(e_type)),
             "entry_point": f"0x{e_entry:x}",
             "platform_hint": platform_hint,
+            "elf_header": elf_header,
+            "program_headers": program_headers,
+            "sections": sections,
+            "dynamic": dynamic[:100],
+            "symbols": symbols,
+            "imports": imports,
+            "memory_map": memory_map,
         }
     )
 
@@ -1077,15 +1280,124 @@ def _parse_elf(data: bytes) -> dict[str, Any]:
     return info
 
 
+MACHO_LC_NAMES = {
+    0x1: "LC_SEGMENT", 0x2: "LC_SYMTAB", 0xB: "LC_DYSYMTAB", 0xC: "LC_LOAD_DYLIB",
+    0xD: "LC_ID_DYLIB", 0xE: "LC_LOAD_DYLINKER", 0x19: "LC_SEGMENT_64",
+    0x1B: "LC_UUID", 0x1D: "LC_CODE_SIGNATURE", 0x22: "LC_DYLD_INFO",
+    0x80000022: "LC_DYLD_INFO_ONLY", 0x80000028: "LC_MAIN", 0x24: "LC_VERSION_MIN_MACOSX",
+    0x25: "LC_VERSION_MIN_IPHONEOS", 0x26: "LC_FUNCTION_STARTS", 0x29: "LC_DATA_IN_CODE",
+    0x2A: "LC_SOURCE_VERSION", 0x32: "LC_BUILD_VERSION", 0x80000018: "LC_LOAD_WEAK_DYLIB",
+    0x8000001F: "LC_REEXPORT_DYLIB", 0x8000001C: "LC_RPATH",
+    0x80000033: "LC_DYLD_EXPORTS_TRIE", 0x80000034: "LC_DYLD_CHAINED_FIXUPS",
+}
+
+MACHO_FILETYPES = {
+    1: "MH_OBJECT", 2: "MH_EXECUTE", 6: "MH_DYLIB", 7: "MH_DYLINKER", 8: "MH_BUNDLE",
+}
+
+
 def _parse_macho(data: bytes) -> dict[str, Any]:
     info: dict[str, Any] = {"format": "Mach-O", "platform_hint": "ios"}
     if len(data) < 28:
         return info
 
-    magic = struct.unpack_from("<I", data, 0)[0]
+    base_off = 0
+    magic_be = struct.unpack_from(">I", data, 0)[0]
+    if magic_be == 0xCAFEBABE and len(data) >= 28:
+        nfat = struct.unpack_from(">I", data, 4)[0]
+        if nfat > 0 and 8 + 20 <= len(data):
+            _, _, slice_off, _, _ = struct.unpack_from(">IIIII", data, 8)
+            if slice_off + 32 <= len(data):
+                base_off = slice_off
+
+    magic = struct.unpack_from("<I", data, base_off)[0]
     endian = "<" if magic in (0xFEEDFACE, 0xFEEDFACF) else ">"
-    cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags = struct.unpack_from(f"{endian}IIIIII", data, 4)
-    arch_name, bits = MACHO_CPUS.get(cputype, (f"0x{cputype:x}", 64))
+    is_64 = magic in (0xFEEDFACF, 0xCFFAEDFE)
+    hdr_size = 32 if is_64 else 28
+    cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags = struct.unpack_from(f"{endian}IIIIII", data, base_off + 4)
+    arch_name, bits = MACHO_CPUS.get(cputype, (f"0x{cputype:x}", 64 if is_64 else 32))
+
+    macho_header = [
+        {"name": "magic", "type": "uint32", "value": f"0x{magic:08x}", "desc": "Mach-O 64-bit" if is_64 else "Mach-O 32-bit"},
+        {"name": "cputype", "type": "cpu_type_t", "value": f"0x{cputype:08x}", "desc": arch_name},
+        {"name": "cpusubtype", "type": "cpu_subtype_t", "value": f"0x{cpusubtype:08x}", "desc": str(cpusubtype)},
+        {"name": "filetype", "type": "uint32", "value": f"0x{filetype:08x}", "desc": MACHO_FILETYPES.get(filetype, str(filetype))},
+        {"name": "ncmds", "type": "uint32", "value": f"0x{ncmds:08x}", "desc": f"{ncmds} load commands"},
+        {"name": "sizeofcmds", "type": "uint32", "value": f"0x{sizeofcmds:08x}", "desc": f"{sizeofcmds} bytes"},
+        {"name": "flags", "type": "uint32", "value": f"0x{flags:08x}", "desc": "Mach-O header flags"},
+    ]
+
+    load_commands_list: list[dict[str, Any]] = []
+    segments: list[dict[str, Any]] = []
+    sections: list[dict[str, Any]] = []
+    dylibs: list[dict[str, Any]] = []
+    memory_map: list[dict[str, Any]] = []
+    entry_off = 0x1000
+
+    off = base_off + hdr_size
+    for idx in range(min(ncmds, 256)):
+        if off + 8 > len(data):
+            break
+        cmd, cmdsize = struct.unpack_from(f"{endian}II", data, off)
+        if cmdsize < 8 or off + cmdsize > len(data):
+            break
+        cname = MACHO_LC_NAMES.get(cmd, f"0x{cmd:x}")
+        detail = ""
+
+        if cmd == 0x19 and cmdsize >= 72:  # LC_SEGMENT_64
+            segname_b, vmaddr, vmsize, fileoff, filesize, maxprot, initprot, nsects, segflags = struct.unpack_from(
+                f"{endian}16sQQQQIIII", data, off + 8
+            )
+            segname = segname_b.split(b"\x00", 1)[0].decode("ascii", errors="replace")
+            perms = ("r" if initprot & 1 else "-") + ("w" if initprot & 2 else "-") + ("x" if initprot & 4 else "-")
+            detail = f"{segname} vm=0x{vmaddr:x} size={vmsize} ({perms})"
+            segments.append(
+                {
+                    "name": segname, "vmaddr": f"0x{vmaddr:x}", "vmsize": vmsize,
+                    "fileoff": f"0x{fileoff:08x}", "filesize": filesize, "perms": perms, "nsects": nsects,
+                }
+            )
+            if vmsize > 0:
+                memory_map.append(
+                    {
+                        "name": segname, "va_start": f"0x{vmaddr:x}", "va_end": f"0x{vmaddr + vmsize:x}",
+                        "rva": f"0x{vmaddr:x}", "virtual_size": vmsize, "raw_offset": f"0x{fileoff:08x}",
+                        "raw_size": filesize, "perms": perms,
+                    }
+                )
+            sec_off = off + 72
+            for _ in range(min(nsects, 64)):
+                if sec_off + 80 > off + cmdsize:
+                    break
+                sn_b, sgn_b, s_addr, s_size, s_off = struct.unpack_from(f"{endian}16s16sQQI", data, sec_off)
+                sn = sn_b.split(b"\x00", 1)[0].decode("ascii", errors="replace")
+                sgn = sgn_b.split(b"\x00", 1)[0].decode("ascii", errors="replace")
+                s_bytes = data[base_off + s_off : base_off + s_off + s_size] if (s_off and base_off + s_off < len(data)) else b""
+                sections.append(
+                    {
+                        "name": f"{sgn},{sn}", "virtual_address": f"0x{s_addr:x}", "virtual_size": s_size,
+                        "raw_offset": f"0x{s_off:08x}", "raw_size": s_size, "perms": perms,
+                        "characteristics": f"0x{initprot:x}", "entropy": calculate_entropy(s_bytes),
+                    }
+                )
+                sec_off += 80
+        elif cmd in (0xC, 0xD, 0x80000018, 0x8000001F) and cmdsize >= 24:
+            str_off, ts, cur_ver, compat_ver = struct.unpack_from(f"{endian}IIII", data, off + 8)
+            dpath = _read_cstr(data, off + str_off)
+            ver = f"{(cur_ver >> 16) & 0xFFFF}.{(cur_ver >> 8) & 0xFF}.{cur_ver & 0xFF}"
+            detail = f"{dpath} ({ver})"
+            dylibs.append({"cmd": cname, "path": dpath, "version": ver})
+        elif cmd == 0x80000028 and cmdsize >= 24:  # LC_MAIN
+            entryoff, stacksize = struct.unpack_from(f"{endian}QQ", data, off + 8)
+            entry_off = entryoff
+            detail = f"entryoff=0x{entryoff:x} stacksize=0x{stacksize:x}"
+        elif cmd == 0x1B and cmdsize >= 24:  # LC_UUID
+            detail = data[off + 8 : off + 24].hex()
+
+        load_commands_list.append({"index": idx, "cmd": cname, "size": cmdsize, "detail": detail})
+        off += cmdsize
+
+    imports = [{"dll": d["path"], "functions": []} for d in dylibs]
 
     info.update(
         {
@@ -1093,8 +1405,20 @@ def _parse_macho(data: bytes) -> dict[str, Any]:
             "bits": bits,
             "load_commands": ncmds,
             "flags": f"0x{flags:08x}",
+            "entry_point": f"0x{entry_off:x}",
             "platform_hint": "ios" if arch_name in ("ARM", "ARM64") else "macos",
-            "disassembly": disassemble_bytes(data[0x1000:0x1400] if len(data) > 0x1000 else data[32:544], arch=arch_name, base_addr=0x1000),
+            "macho_header": macho_header,
+            "load_commands_list": load_commands_list,
+            "segments": segments,
+            "dylibs": dylibs,
+            "sections": sections,
+            "imports": imports,
+            "memory_map": memory_map,
+            "disassembly": disassemble_bytes(
+                data[base_off + entry_off : base_off + entry_off + 1024] if base_off + entry_off < len(data) else data[base_off + hdr_size : base_off + hdr_size + 512],
+                arch=arch_name,
+                base_addr=entry_off,
+            ),
         }
     )
     return info

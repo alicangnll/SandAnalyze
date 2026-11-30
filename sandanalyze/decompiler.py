@@ -429,9 +429,19 @@ def _format_operand(
     return s
 
 
-def decompile_function(path: str, target_addr: int | None = None) -> dict[str, Any]:
+def decompile_function(
+    path: str,
+    target_addr: int | None = None,
+    custom_names: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """Decompile a function (or entry point) across any supported CPU into Pseudo-C."""
     cfg = analyze_cfg(path, target_addr=target_addr)
+    renames = {k.lower(): v for k, v in (custom_names or {}).items()}
+    for f in cfg.get("functions", []):
+        if f["address"].lower() in renames:
+            f["name"] = renames[f["address"].lower()]
+    if cfg.get("active_function") and cfg["active_function"]["address"].lower() in renames:
+        cfg["active_function"]["name"] = renames[cfg["active_function"]["address"].lower()]
     arch = cfg.get("arch", "x86_64")
     is_pe, iat_map, mapped, image_base = _load_pe_context(path)
     profile = _get_arch_profile(arch, is_pe=is_pe)

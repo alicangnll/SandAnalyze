@@ -16,11 +16,15 @@ const state = {
   castTimer: null,
   cfgData: null,
   cfgLoadedFor: null,
+  cfgMode: "cfg",
+  cgData: null,
   cfgPanX: 20,
   cfgPanY: 20,
   cfgZoom: 1,
   decData: null,
   decLoadedFor: null,
+  xrefsData: null,
+  annotations: null,
   topZ: 20,
   aiMessages: [],
 };
@@ -447,6 +451,15 @@ function initWindowManager() {
 function switchInspectorView(subtab) {
   $$("#inspector-tree .die-node").forEach((n) => n.classList.toggle("active", n.dataset.subtab === subtab));
   $$("#win-inspector .subview").forEach((v) => v.classList.toggle("active", v.id === `subtab-${subtab}`));
+  if (subtab === "xrefs" && state.selectedSample && state.xrefsData?.forSample !== state.selectedSample) {
+    loadXrefs(state.selectedSample);
+  }
+  if (subtab === "notes" && state.selectedSample) {
+    loadAnnotations(state.selectedSample);
+  }
+  if (subtab === "diff") {
+    populateDiffSelect();
+  }
 }
 
 $$("#inspector-tree .die-node").forEach((btn) => {
@@ -661,8 +674,17 @@ function renderInspection(r) {
   $("#stat-entropy").textContent = `${r.entropy}`;
   $("#stat-hint").textContent = r.platform_hint || "—";
 
-  const isPe = (r.format || "").startsWith("PE");
+  const fmt = r.format || "";
+  const isPe = fmt.startsWith("PE");
+  const isElf = fmt === "ELF";
+  const isMacho = fmt === "Mach-O";
   $$("#inspector-tree .pe-only-tree").forEach((el) => el.classList.toggle("hidden", !isPe));
+  $$("#inspector-tree .elf-only-tree").forEach((el) => el.classList.toggle("hidden", !isElf));
+  $$("#inspector-tree .macho-only-tree").forEach((el) => el.classList.toggle("hidden", !isMacho));
+  state.xrefsData = null;
+  renderElfMachoViews(r);
+  populateDiffSelect();
+  loadAnnotations(r.filename);
 
   // 1. Disasm
   const disasm = r.disassembly || [];
@@ -2433,6 +2455,21 @@ function renderCfgGraph(data) {
     applyCfgTransform();
   });
   $("#cfg-fit-btn").addEventListener("click", fitCfgToViewport);
+  $("#cfg-callgraph-toggle").addEventListener("click", () => {
+    if (!state.selectedSample) return;
+    if (state.cfgMode === "cfg") {
+      loadCallGraph(state.selectedSample);
+    } else {
+      state.cfgMode = "cfg";
+      $("#cfg-callgraph-toggle").textContent = "Call Graph";
+      if (state.cfgData) renderCfgGraph(state.cfgData);
+      else loadCfg(state.selectedSample);
+    }
+  });
+  $("#cfg-rename-btn").addEventListener("click", () => {
+    const fn = state.cfgData?.active_function;
+    if (fn) promptRenameFunction(fn.address, fn.name);
+  });
   $("#cfg-to-decompiler-btn").addEventListener("click", () => {
     if (!state.selectedSample) return;
     const addr = state.cfgData?.active_function?.address || null;
@@ -2440,6 +2477,398 @@ function renderCfgGraph(data) {
     loadDecompiler(state.selectedSample, addr);
   });
 })();
+
+/* Global Call Graph */
+async function loadCallGraph(filename) {
+  if (!filename) return;
+  try {
+    const data = await api(`/api/callgraph/${encodeURIComponent(filename)}`);
+    state.cgData = data;
+    state.cfgMode = "callgraph";
+    $("#cfg-callgraph-toggle").textContent = "Function CFG";
+    $("#graph-empty").classList.add("hidden");
+    $("#graph-workspace").classList.remove("hidden");
+    renderCallGraph(data);
+  } catch (err) {
+    showToast(`Call Graph error: ${err.message}`);
+  }
+}
+
+function renderCallGraph(data) {
+  $("#graph-active-fn").textContent = `Global Call Graph`;
+  $("#graph-stats").textContent = `${data.arch || ""} · ${data.node_count || 0} functions · ${data.edge_count || 0} call edges`;
+
+  const nodes = data.nodes || [];
+  const edges = data.edges || [];
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+
+  $("#cfg-nodes").innerHTML = nodes
+    .map(
+      (n) => `
+      <div class="cg-node ${n.is_entry ? "entry" : ""}" data-addr="${escapeHtml(n.address)}" style="left:${n.x}px;top:${n.y}px;width:${n.width}px;height:${n.height}px;">
+        <div class="cg-node-name">${escapeHtml(n.name)}</div>
+        <div class="cg-node-meta"><span>${escapeHtml(n.address)}</span><span>in:${n.in_degree} out:${n.out_degree}</span></div>
+      </div>`
+    )
+    .join("");
+
+  $$(".cg-node").forEach((el) =>
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.cfgMode = "cfg";
+      $("#cfg-callgraph-toggle").textContent = "Call Graph";
+      loadCfg(state.selectedSample, el.dataset.addr);
+    })
+  );
+
+  const svg = $("#cfg-edges");
+  const defs = `<defs><marker id="arrow-cg" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#93b4d8"/></marker></defs>`;
+  const paths = [];
+  for (const e of edges) {
+    const src = nodeMap.get(e.from);
+    const dst = nodeMap.get(e.to);
+    if (!src || !dst) continue;
+    const x1 = src.x + src.width / 2;
+    const y1 = src.y + src.height;
+    const x2 = dst.x + dst.width / 2;
+    const y2 = dst.y;
+    const dy = Math.max(22, Math.abs(y2 - y1) * 0.45);
+    const d = y2 >= y1
+      ? `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2 - 2}`
+      : `M ${x1} ${y1} C ${x1 + 60} ${y1 + 24}, ${x2 + 60} ${y2 - 24}, ${x2} ${y2 - 2}`;
+    paths.push(`<path d="${d}" fill="none" stroke="#93b4d8" stroke-width="1.4" marker-end="url(#arrow-cg)" opacity="0.78"/>`);
+  }
+  svg.innerHTML = defs + paths.join("");
+
+  // Fit call graph nodes to viewport
+  if (nodes.length) {
+    const vp = $("#cfg-viewport");
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const n of nodes) {
+      minX = Math.min(minX, n.x); minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + n.width); maxY = Math.max(maxY, n.y + n.height);
+    }
+    const vpW = vp.clientWidth || 900, vpH = vp.clientHeight || 600;
+    const scale = Math.min(1.0, Math.max(0.25, Math.min(vpW / Math.max(1, maxX - minX + 60), vpH / Math.max(1, maxY - minY + 60))));
+    state.cfgZoom = scale;
+    state.cfgPanX = Math.round((vpW - (maxX - minX) * scale) / 2 - minX * scale);
+    state.cfgPanY = Math.round(24 - minY * scale);
+    applyCfgTransform();
+  }
+}
+
+/* ELF & Mach-O Structure Views */
+function renderElfMachoViews(r) {
+  const hdrRows = (arr) =>
+    arr && arr.length
+      ? arr.map((f) => `<tr><td><strong>${escapeHtml(f.name)}</strong></td><td class="muted">${escapeHtml(f.type)}</td><td>${escapeHtml(f.value)}</td><td class="muted">${escapeHtml(f.desc)}</td></tr>`).join("")
+      : `<tr><td colspan="4" class="muted">Not available.</td></tr>`;
+
+  $("#insp-elf-hdr-body").innerHTML = hdrRows(r.elf_header);
+  $("#insp-elf-phdrs-body").innerHTML = (r.program_headers || []).length
+    ? r.program_headers
+        .map((p) => `<tr><td>${p.index}</td><td><strong>${escapeHtml(p.type)}</strong></td><td>${escapeHtml(p.perms)}</td><td>${escapeHtml(p.offset)}</td><td>${escapeHtml(p.vaddr)}</td><td>${formatBytes(p.filesz)}</td><td>${formatBytes(p.memsz)}</td><td>${escapeHtml(p.align)}</td></tr>`)
+        .join("")
+    : `<tr><td colspan="8" class="muted">No ELF Program Headers.</td></tr>`;
+  $("#insp-elf-dyn-body").innerHTML = (r.dynamic || []).length
+    ? r.dynamic.map((d) => `<tr><td><strong>${escapeHtml(d.tag)}</strong></td><td>${escapeHtml(d.value)}</td></tr>`).join("")
+    : `<tr><td colspan="2" class="muted">No ELF Dynamic entries.</td></tr>`;
+  $("#insp-elf-sym-body").innerHTML = (r.symbols || []).length
+    ? r.symbols.map((s) => `<tr><td>${escapeHtml(s.name)}</td><td class="muted">${escapeHtml(s.bind)}</td><td>${escapeHtml(s.type)}</td><td>${escapeHtml(s.address)}</td><td>${formatBytes(s.size)}</td><td class="muted">${escapeHtml(s.table)}</td></tr>`).join("")
+    : `<tr><td colspan="6" class="muted">No ELF symbols parsed.</td></tr>`;
+
+  $("#insp-macho-hdr-body").innerHTML = hdrRows(r.macho_header);
+  $("#insp-macho-lc-body").innerHTML = (r.load_commands_list || []).length
+    ? r.load_commands_list.map((c) => `<tr><td>${c.index}</td><td><strong>${escapeHtml(c.cmd)}</strong></td><td>${formatBytes(c.size)}</td><td class="muted">${escapeHtml(c.detail)}</td></tr>`).join("")
+    : `<tr><td colspan="4" class="muted">No Mach-O Load Commands.</td></tr>`;
+  $("#insp-macho-seg-body").innerHTML = (r.segments || []).length
+    ? r.segments.map((s) => `<tr><td><strong>${escapeHtml(s.name)}</strong></td><td>${escapeHtml(s.vmaddr)}</td><td>${formatBytes(s.vmsize)}</td><td>${escapeHtml(s.fileoff)}</td><td>${formatBytes(s.filesize)}</td><td>${escapeHtml(s.perms)}</td><td>${s.nsects}</td></tr>`).join("")
+    : `<tr><td colspan="7" class="muted">No Mach-O Segments.</td></tr>`;
+  $("#insp-macho-dyb-body").innerHTML = (r.dylibs || []).length
+    ? r.dylibs.map((d) => `<tr><td class="muted">${escapeHtml(d.cmd)}</td><td>${escapeHtml(d.version)}</td><td>${escapeHtml(d.path)}</td></tr>`).join("")
+    : `<tr><td colspan="3" class="muted">No linked dylibs.</td></tr>`;
+}
+
+/* Xrefs (Cross-References) */
+async function loadXrefs(filename) {
+  if (!filename) return;
+  try {
+    const data = await api(`/api/xrefs/${encodeURIComponent(filename)}`);
+    state.xrefsData = { ...data, forSample: filename };
+    renderXrefs();
+  } catch (err) {
+    showToast(`Xrefs error: ${err.message}`);
+  }
+}
+
+function renderXrefs() {
+  const all = state.xrefsData?.xrefs || [];
+  const q = ($("#xrefs-filter").value || "").toLowerCase();
+  const list = q
+    ? all.filter((x) => `${x.type} ${x.from} ${x.from_fn} ${x.target} ${x.insn}`.toLowerCase().includes(q))
+    : all;
+  $("#xrefs-count").textContent = `${list.length} / ${all.length}`;
+  $("#insp-xrefs-body").innerHTML = list.length
+    ? list
+        .map(
+          (x) => `
+          <tr>
+            <td class="xref-type-${escapeHtml(x.type)}">${escapeHtml(x.type.toUpperCase())}</td>
+            <td>${escapeHtml(x.from)}</td>
+            <td>${escapeHtml(x.from_fn)}</td>
+            <td><strong>${escapeHtml(x.target)}</strong></td>
+            <td class="muted">${escapeHtml(x.insn)}</td>
+            <td><button class="btn-xs xref-jump-btn" data-addr="${escapeHtml(x.from_fn_addr)}">Pseudo-C</button></td>
+          </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="6" class="muted">No Xrefs found.</td></tr>`;
+
+  $$(".xref-jump-btn").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      openWindow("decompiler");
+      loadDecompiler(state.selectedSample, btn.dataset.addr);
+    })
+  );
+}
+
+$("#xrefs-filter").addEventListener("input", renderXrefs);
+$("#xrefs-reload-btn").addEventListener("click", () => state.selectedSample && loadXrefs(state.selectedSample));
+
+/* UPX Unpack & Payload Carver */
+async function runUnpackAction(action) {
+  if (!state.selectedSample) return;
+  $("#ext-action-status").textContent = action === "upx" ? "Running UPX unpack..." : "Carving embedded payloads...";
+  try {
+    const res = await api(`/api/unpack/${encodeURIComponent(state.selectedSample)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    });
+    $("#ext-action-status").textContent = res.message;
+    showToast(res.message);
+    if (res.extracted?.length) await loadSamples();
+  } catch (err) {
+    $("#ext-action-status").textContent = err.message;
+    showToast(`Unpack/Carve failed: ${err.message}`);
+  }
+}
+$("#ext-upx-btn").addEventListener("click", () => runUnpackAction("upx"));
+$("#ext-carve-btn").addEventListener("click", () => runUnpackAction("carve"));
+
+/* Hex / NOP Patcher */
+$("#patcher-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!state.selectedSample) return;
+  const offset = $("#patch-offset").value.trim();
+  const mode = $("#patch-mode").value;
+  const val = $("#patch-value").value.trim();
+  const outName = $("#patch-outname").value.trim() || undefined;
+  const patch = mode === "nop" ? { offset, nop_count: Number(val) } : { offset, hex: val };
+  try {
+    const res = await api(`/api/patch/${encodeURIComponent(state.selectedSample)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ patches: [patch], output_name: outName }),
+    });
+    const summary = res.applied
+      .map((p) => `${p.offset} (${p.length}B)\n  BEFORE: ${p.before}\n  AFTER : ${p.after}`)
+      .join("\n");
+    $("#patcher-out").textContent = `${res.message}\n\n${summary}`;
+    showToast(res.message);
+    await loadSamples();
+  } catch (err) {
+    $("#patcher-out").textContent = `Patch error: ${err.message}`;
+    showToast(`Patch failed: ${err.message}`);
+  }
+});
+
+/* Binary Diff */
+function populateDiffSelect() {
+  const sel = $("#diff-target-select");
+  if (!sel) return;
+  const others = (state.samples || []).filter((s) => s.name !== state.selectedSample);
+  sel.innerHTML = others.length
+    ? others.map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)} (${formatBytes(s.size)})</option>`).join("")
+    : `<option value="">Upload a second binary to diff</option>`;
+}
+
+$("#diff-run-btn").addEventListener("click", async () => {
+  const fileA = state.selectedSample;
+  const fileB = $("#diff-target-select").value;
+  if (!fileA || !fileB) {
+    showToast("Select two different binaries to compare.");
+    return;
+  }
+  try {
+    const d = await api("/api/diff", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ a: fileA, b: fileB }),
+    });
+    $("#diff-meta").textContent = `Size delta: ${d.size_delta >= 0 ? "+" : ""}${d.size_delta} B · Entropy delta: ${d.entropy_delta >= 0 ? "+" : ""}${d.entropy_delta}`;
+    const secRows = (d.sections || [])
+      .map(
+        (s) => `
+        <tr>
+          <td><strong>${escapeHtml(s.name)}</strong></td>
+          <td class="diff-${escapeHtml(s.status)}">${escapeHtml(s.status.toUpperCase())}</td>
+          <td>${s.a_size != null ? formatBytes(s.a_size) : "—"}</td>
+          <td>${s.b_size != null ? formatBytes(s.b_size) : "—"}</td>
+          <td>${s.a_entropy != null ? s.a_entropy : "—"}</td>
+          <td>${s.b_entropy != null ? s.b_entropy : "—"}</td>
+        </tr>`
+      )
+      .join("");
+    $("#insp-diff-body").innerHTML = `
+      <div class="activity-block">
+        <div class="pane-head">Summary Comparison</div>
+        <pre>A: ${escapeHtml(d.a.filename)} | ${escapeHtml(d.a.format)} ${escapeHtml(d.a.arch)} | ${formatBytes(d.a.size)} | ent=${d.a.entropy} | sha256=${escapeHtml(d.a.sha256)}
+B: ${escapeHtml(d.b.filename)} | ${escapeHtml(d.b.format)} ${escapeHtml(d.b.arch)} | ${formatBytes(d.b.size)} | ent=${d.b.entropy} | sha256=${escapeHtml(d.b.sha256)}</pre>
+      </div>
+      <div class="activity-block">
+        <div class="pane-head">Section Diff (${d.sections.length})</div>
+        <table class="grid-table mono">
+          <thead><tr><th>Section</th><th>Status</th><th>A Raw</th><th>B Raw</th><th>A Ent</th><th>B Ent</th></tr></thead>
+          <tbody>${secRows}</tbody>
+        </table>
+      </div>
+      <div class="activity-block">
+        <div class="pane-head">Import Diff (Common: ${d.imports.common_count} · Only A: ${d.imports.only_a.length} · Only B: ${d.imports.only_b.length})</div>
+        <pre>--- Only in A ---\n${escapeHtml(d.imports.only_a.join("\n") || "(none)")}\n\n+++ Only in B +++\n${escapeHtml(d.imports.only_b.join("\n") || "(none)")}</pre>
+      </div>
+      <div class="activity-block">
+        <div class="pane-head">String Diff (Common: ${d.strings.common_count} · Only A: ${d.strings.only_a.length} · Only B: ${d.strings.only_b.length})</div>
+        <pre>--- Only in A ---\n${escapeHtml(d.strings.only_a.slice(0, 40).join("\n") || "(none)")}\n\n+++ Only in B +++\n${escapeHtml(d.strings.only_b.slice(0, 40).join("\n") || "(none)")}</pre>
+      </div>`;
+  } catch (err) {
+    showToast(`Diff failed: ${err.message}`);
+  }
+});
+
+/* Persistent Annotations, Notes, Function Renames & Bookmarks */
+async function loadAnnotations(filename) {
+  if (!filename) return;
+  try {
+    const data = await api(`/api/annotations/${encodeURIComponent(filename)}`);
+    state.annotations = data;
+    renderAnnotations(data);
+  } catch {
+    // ignore
+  }
+}
+
+function renderAnnotations(a) {
+  $("#notes-textarea").value = a.notes || "";
+  const renEntries = Object.entries(a.renames || {});
+  $("#notes-renames-body").innerHTML = renEntries.length
+    ? renEntries
+        .map(
+          ([addr, name]) => `
+          <tr>
+            <td>${escapeHtml(addr)}</td>
+            <td><strong>${escapeHtml(name)}</strong></td>
+            <td>
+              <button class="btn-xs ann-jump-btn" data-addr="${escapeHtml(addr)}">Pseudo-C</button>
+              <button class="btn-xs ann-del-ren-btn" data-addr="${escapeHtml(addr)}">x</button>
+            </td>
+          </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="3" class="muted">No custom function names yet.</td></tr>`;
+
+  const bms = a.bookmarks || [];
+  $("#notes-bookmarks-body").innerHTML = bms.length
+    ? bms
+        .map(
+          (b, idx) => `
+          <tr>
+            <td>${escapeHtml(b.address)}</td>
+            <td>${escapeHtml(b.label)}</td>
+            <td>
+              <button class="btn-xs ann-jump-btn" data-addr="${escapeHtml(b.address)}">Pseudo-C</button>
+              <button class="btn-xs ann-del-bm-btn" data-idx="${idx}">x</button>
+            </td>
+          </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="3" class="muted">No bookmarks saved.</td></tr>`;
+
+  $$(".ann-jump-btn").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      openWindow("decompiler");
+      loadDecompiler(state.selectedSample, btn.dataset.addr);
+    })
+  );
+  $$(".ann-del-ren-btn").forEach((btn) =>
+    btn.addEventListener("click", () => saveRename(btn.dataset.addr, ""))
+  );
+  $$(".ann-del-bm-btn").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const next = (state.annotations?.bookmarks || []).filter((_, i) => i !== Number(btn.dataset.idx));
+      await saveAnnotations({ bookmarks: next });
+    })
+  );
+}
+
+async function saveAnnotations(payload) {
+  if (!state.selectedSample) return;
+  try {
+    const res = await api(`/api/annotations/${encodeURIComponent(state.selectedSample)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    state.annotations = res;
+    renderAnnotations(res);
+    return res;
+  } catch (err) {
+    showToast(`Save failed: ${err.message}`);
+  }
+}
+
+async function saveRename(address, name) {
+  await saveAnnotations({ rename_one: { address, name } });
+  showToast(name ? `Renamed ${address} -> ${name}` : `Reset name for ${address}`);
+  if ($("#win-decompiler").classList.contains("open")) {
+    loadDecompiler(state.selectedSample, state.decData?.active_function?.address || address);
+  }
+  if ($("#win-graph").classList.contains("open")) {
+    if (state.cfgMode === "callgraph") loadCallGraph(state.selectedSample);
+    else loadCfg(state.selectedSample, state.cfgData?.active_function?.address || address);
+  }
+}
+
+function promptRenameFunction(address, currentName) {
+  const next = prompt(`Rename function at ${address}:`, currentName || "");
+  if (next === null) return;
+  saveRename(address, next.trim());
+}
+
+$("#notes-save-btn").addEventListener("click", async () => {
+  await saveAnnotations({ notes: $("#notes-textarea").value });
+  $("#notes-status").textContent = "Saved";
+  setTimeout(() => ($("#notes-status").textContent = ""), 2000);
+});
+
+$("#rename-add-btn").addEventListener("click", () => {
+  const addr = $("#rename-addr-input").value.trim();
+  const name = $("#rename-name-input").value.trim();
+  if (!addr || !name) return;
+  $("#rename-addr-input").value = "";
+  $("#rename-name-input").value = "";
+  saveRename(addr, name);
+});
+
+$("#bm-add-btn").addEventListener("click", async () => {
+  const addr = $("#bm-addr-input").value.trim();
+  const label = $("#bm-label-input").value.trim();
+  if (!addr) return;
+  const next = [...(state.annotations?.bookmarks || []), { address: addr, label: label || addr }];
+  $("#bm-addr-input").value = "";
+  $("#bm-label-input").value = "";
+  await saveAnnotations({ bookmarks: next });
+});
 
 /* IDA-Style Pseudo-Code Decompiler */
 async function loadDecompiler(filename, addr = null) {
@@ -2498,6 +2927,11 @@ function renderDecompiler(data) {
 }
 
 $("#dec-fn-search").addEventListener("input", renderDecFunctions);
+
+$("#dec-rename-btn").addEventListener("click", () => {
+  const fn = state.decData?.active_function;
+  if (fn) promptRenameFunction(fn.address, fn.name);
+});
 
 $("#dec-split-asm-btn").addEventListener("click", (e) => {
   const pane = $("#dec-asm-pane");

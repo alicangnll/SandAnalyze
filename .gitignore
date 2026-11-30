@@ -43,3 +43,4 @@ examples/rootfs/arm64_ios/usr/
 Thumbs.db
 .vscode/
 .idea/
+annotations/

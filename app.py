@@ -22,6 +22,14 @@ from sandanalyze.inspector import (
 )
 from sandanalyze.mcp_server import SandAnalyzeMCP
 from sandanalyze.qdb_manager import QdbManager
+from sandanalyze.re_tools import (
+    AnnotationsStore,
+    analyze_xrefs,
+    build_call_graph,
+    diff_binaries,
+    patch_binary,
+    unpack_or_carve,
+)
 from sandanalyze.yara_engine import YaraManager
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -37,6 +45,7 @@ app.config["MAX_CONTENT_LENGTH"] = 150 * 1024 * 1024  # 150 MB upload limit
 manager = SandboxManager(BASE_DIR)
 qdb_manager = QdbManager(BASE_DIR, manager.uploads_dir, manager.rootfs_dir)
 yara_manager = YaraManager(BASE_DIR)
+annotations_store = AnnotationsStore(BASE_DIR)
 mcp_server = SandAnalyzeMCP(manager, qdb_manager, yara_manager)
 
 
@@ -159,7 +168,14 @@ def api_cfg_sample(filename: str):
         path = manager.resolve_sample_path(filename)
         addr_param = request.args.get("addr")
         target_addr = int(addr_param, 0) if addr_param else None
-        return jsonify(analyze_cfg(path, target_addr=target_addr))
+        data = analyze_cfg(path, target_addr=target_addr)
+        renames = {k.lower(): v for k, v in annotations_store.get(filename).get("renames", {}).items()}
+        for f in data.get("functions", []):
+            if f["address"].lower() in renames:
+                f["name"] = renames[f["address"].lower()]
+        if data.get("active_function") and data["active_function"]["address"].lower() in renames:
+            data["active_function"]["name"] = renames[data["active_function"]["address"].lower()]
+        return jsonify(data)
     except FileNotFoundError:
         return jsonify({"error": "Sample not found"}), 404
     except ValueError as exc:
@@ -174,13 +190,100 @@ def api_decompile_sample(filename: str):
         path = manager.resolve_sample_path(filename)
         addr_param = request.args.get("addr")
         target_addr = int(addr_param, 0) if addr_param else None
-        return jsonify(decompile_function(path, target_addr=target_addr))
+        renames = annotations_store.get(filename).get("renames", {})
+        return jsonify(decompile_function(path, target_addr=target_addr, custom_names=renames))
     except FileNotFoundError:
         return jsonify({"error": "Sample not found"}), 404
     except ValueError as exc:
         return jsonify({"error": f"Invalid address: {exc}"}), 400
     except Exception as exc:
         return jsonify({"error": f"Decompilation failed: {exc}"}), 500
+
+
+@app.route("/api/xrefs/<path:filename>", methods=["GET"])
+def api_xrefs_sample(filename: str):
+    try:
+        path = manager.resolve_sample_path(filename)
+        renames = annotations_store.get(filename).get("renames", {})
+        return jsonify(analyze_xrefs(path, renames=renames))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Xrefs analysis failed: {exc}"}), 500
+
+
+@app.route("/api/callgraph/<path:filename>", methods=["GET"])
+def api_callgraph_sample(filename: str):
+    try:
+        path = manager.resolve_sample_path(filename)
+        renames = annotations_store.get(filename).get("renames", {})
+        return jsonify(build_call_graph(path, renames=renames))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Call graph failed: {exc}"}), 500
+
+
+@app.route("/api/patch/<path:filename>", methods=["POST"])
+def api_patch_sample(filename: str):
+    try:
+        path = manager.resolve_sample_path(filename)
+        payload = request.get_json(silent=True) or {}
+        patches = payload.get("patches") or []
+        out_name = payload.get("output_name")
+        return jsonify(patch_binary(path, patches, manager.uploads_dir, out_filename=out_name)), 201
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Patch failed: {exc}"}), 500
+
+
+@app.route("/api/diff", methods=["POST"])
+def api_diff_samples():
+    try:
+        payload = request.get_json(silent=True) or {}
+        file_a = str(payload.get("a", "")).strip()
+        file_b = str(payload.get("b", "")).strip()
+        if not file_a or not file_b:
+            return jsonify({"error": "Both 'a' and 'b' sample filenames are required"}), 400
+        path_a = manager.resolve_sample_path(file_a)
+        path_b = manager.resolve_sample_path(file_b)
+        return jsonify(diff_binaries(path_a, path_b))
+    except FileNotFoundError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Diff failed: {exc}"}), 500
+
+
+@app.route("/api/unpack/<path:filename>", methods=["POST"])
+def api_unpack_sample(filename: str):
+    try:
+        path = manager.resolve_sample_path(filename)
+        payload = request.get_json(silent=True) or {}
+        action = str(payload.get("action", "carve")).strip().lower()
+        return jsonify(unpack_or_carve(path, manager.uploads_dir, action=action)), 201
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except (ValueError, RuntimeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Unpack/carve failed: {exc}"}), 500
+
+
+@app.route("/api/annotations/<path:filename>", methods=["GET", "POST"])
+def api_annotations(filename: str):
+    try:
+        manager.resolve_sample_path(filename)
+        if request.method == "POST":
+            payload = request.get_json(silent=True) or {}
+            return jsonify(annotations_store.save(filename, payload))
+        return jsonify(annotations_store.get(filename))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Annotations failed: {exc}"}), 500
 
 
 @app.route("/api/disasm/shellcode", methods=["POST"])
