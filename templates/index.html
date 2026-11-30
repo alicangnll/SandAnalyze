@@ -7,6 +7,15 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
 </head>
 <body>
+  <div id="boot-splash" class="boot-splash">
+    <div class="boot-splash-card">
+      <span class="ui-spinner"></span>
+      <div>
+        <div class="boot-splash-title">SandAnalyze <span class="muted">v{{ version }}</span></div>
+        <div class="boot-splash-sub mono">Initializing workbench environment...</div>
+      </div>
+    </div>
+  </div>
   <header class="menubar">
       <div class="menubar-left">
       <button class="btn-xs sidebar-toggle-btn" id="main-sidebar-toggle" title="Toggle Binaries sidebar">

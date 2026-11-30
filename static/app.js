@@ -120,6 +120,26 @@ function uiAlert(message, { title = "Notice", danger = false } = {}) {
   return openUiModal({ title, message, mode: "alert", confirmText: "OK", danger });
 }
 
+/* Per-Window / Pane Matte Loading Overlay */
+function setLoading(target, active, label = "Loading...") {
+  const el = typeof target === "string" ? $(target) : target;
+  if (!el) return;
+  let ov = el.querySelector(":scope > .ui-loading-overlay");
+  if (active) {
+    el.classList.add("ui-loading-host");
+    if (!ov) {
+      ov = document.createElement("div");
+      ov.className = "ui-loading-overlay";
+      ov.innerHTML = `<div class="ui-loading-box"><span class="ui-spinner"></span><span class="ui-loading-label"></span></div>`;
+      el.appendChild(ov);
+    }
+    const lbl = ov.querySelector(".ui-loading-label");
+    if (lbl) lbl.textContent = label;
+  } else if (ov) {
+    ov.remove();
+  }
+}
+
 function formatBytes(bytes) {
   if (bytes == null) return "—";
   if (bytes < 1024) return `${bytes} B`;
@@ -740,6 +760,7 @@ async function selectSample(filename) {
   $$(".file-row").forEach((el) => el.classList.toggle("active", el.dataset.name === filename));
   updateSelectedTargetUI();
 
+  setLoading("#win-inspector .win-body", true, `Inspecting ${filename}...`);
   try {
     const report = await api(`/api/inspect/${encodeURIComponent(filename)}`);
     state.inspection = report;
@@ -755,6 +776,8 @@ async function selectSample(filename) {
     }
   } catch (err) {
     showToast(`Inspection failed: ${err.message}`);
+  } finally {
+    setLoading("#win-inspector .win-body", false);
   }
 }
 
@@ -1714,6 +1737,7 @@ $("#delete-sample-btn").addEventListener("click", async () => {
 async function uploadFile(file) {
   const fd = new FormData();
   fd.append("file", file);
+  setLoading("#upload-dropzone", true, `Uploading ${file.name}...`);
   try {
     const res = await api("/api/samples/upload", { method: "POST", body: fd });
     showToast(`Uploaded ${res.filename}`);
@@ -1721,6 +1745,8 @@ async function uploadFile(file) {
     await selectSample(res.filename);
   } catch (err) {
     showToast(`Upload failed: ${err.message}`);
+  } finally {
+    setLoading("#upload-dropzone", false);
   }
 }
 
@@ -2353,6 +2379,7 @@ async function loadQdbLog(sid) {
 /* IDA-Style Control Flow Graph (CFG) */
 async function loadCfg(filename, addr = null) {
   if (!filename) return;
+  setLoading("#win-graph .win-body", true, "Building Control Flow Graph...");
   try {
     const qs = addr ? `?addr=${encodeURIComponent(addr)}` : "";
     const data = await api(`/api/cfg/${encodeURIComponent(filename)}${qs}`);
@@ -2364,6 +2391,8 @@ async function loadCfg(filename, addr = null) {
     renderCfgGraph(data);
   } catch (err) {
     showToast(`CFG error: ${err.message}`);
+  } finally {
+    setLoading("#win-graph .win-body", false);
   }
 }
 
@@ -2586,6 +2615,7 @@ function renderCfgGraph(data) {
 /* Global Call Graph */
 async function loadCallGraph(filename) {
   if (!filename) return;
+  setLoading("#win-graph .win-body", true, "Building Global Call Graph...");
   try {
     const data = await api(`/api/callgraph/${encodeURIComponent(filename)}`);
     state.cgData = data;
@@ -2596,6 +2626,8 @@ async function loadCallGraph(filename) {
     renderCallGraph(data);
   } catch (err) {
     showToast(`Call Graph error: ${err.message}`);
+  } finally {
+    setLoading("#win-graph .win-body", false);
   }
 }
 
@@ -2697,12 +2729,15 @@ function renderElfMachoViews(r) {
 /* Xrefs (Cross-References) */
 async function loadXrefs(filename) {
   if (!filename) return;
+  setLoading("#subtab-xrefs", true, "Scanning cross-references...");
   try {
     const data = await api(`/api/xrefs/${encodeURIComponent(filename)}`);
     state.xrefsData = { ...data, forSample: filename };
     renderXrefs();
   } catch (err) {
     showToast(`Xrefs error: ${err.message}`);
+  } finally {
+    setLoading("#subtab-xrefs", false);
   }
 }
 
@@ -2743,7 +2778,9 @@ $("#xrefs-reload-btn").addEventListener("click", () => state.selectedSample && l
 /* UPX Unpack & Payload Carver */
 async function runUnpackAction(action) {
   if (!state.selectedSample) return;
-  $("#ext-action-status").textContent = action === "upx" ? "Running UPX unpack..." : "Carving embedded payloads...";
+  const label = action === "upx" ? "Running UPX unpack..." : "Carving embedded payloads...";
+  $("#ext-action-status").textContent = label;
+  setLoading("#subtab-extractor", true, label);
   try {
     const res = await api(`/api/unpack/${encodeURIComponent(state.selectedSample)}`, {
       method: "POST",
@@ -2756,6 +2793,8 @@ async function runUnpackAction(action) {
   } catch (err) {
     $("#ext-action-status").textContent = err.message;
     showToast(`Unpack/Carve failed: ${err.message}`);
+  } finally {
+    setLoading("#subtab-extractor", false);
   }
 }
 $("#ext-upx-btn").addEventListener("click", () => runUnpackAction("upx"));
@@ -2805,6 +2844,7 @@ $("#diff-run-btn").addEventListener("click", async () => {
     showToast("Select two different binaries to compare.");
     return;
   }
+  setLoading("#subtab-diff", true, `Comparing ${fileA} vs ${fileB}...`);
   try {
     const d = await api("/api/diff", {
       method: "POST",
@@ -2848,6 +2888,8 @@ B: ${escapeHtml(d.b.filename)} | ${escapeHtml(d.b.format)} ${escapeHtml(d.b.arch
       </div>`;
   } catch (err) {
     showToast(`Diff failed: ${err.message}`);
+  } finally {
+    setLoading("#subtab-diff", false);
   }
 });
 
@@ -2982,6 +3024,7 @@ $("#bm-add-btn").addEventListener("click", async () => {
 /* APK -> Java Project Decompiler Browser */
 async function loadApkJavaProject(filename, file = null) {
   if (!filename) return;
+  setLoading("#subtab-apk_java", true, "Decompiling APK to Java...");
   try {
     const qs = file ? `?file=${encodeURIComponent(file)}` : "";
     const data = await api(`/api/apk/java/${encodeURIComponent(filename)}${qs}`);
@@ -2993,6 +3036,8 @@ async function loadApkJavaProject(filename, file = null) {
     renderApkJavaFiles();
   } catch (err) {
     showToast(`APK Java decompiler error: ${err.message}`);
+  } finally {
+    setLoading("#subtab-apk_java", false);
   }
 }
 
@@ -3030,6 +3075,7 @@ $("#apk-java-copy-btn").addEventListener("click", async () => {
 /* IDA-Style Pseudo-Code Decompiler */
 async function loadDecompiler(filename, addr = null) {
   if (!filename) return;
+  setLoading("#win-decompiler .win-body", true, "Decompiling to Pseudo-Code...");
   try {
     const qs = addr ? `?addr=${encodeURIComponent(addr)}` : "";
     const data = await api(`/api/decompile/${encodeURIComponent(filename)}${qs}`);
@@ -3041,6 +3087,8 @@ async function loadDecompiler(filename, addr = null) {
     renderDecompiler(data);
   } catch (err) {
     showToast(`Decompiler error: ${err.message}`);
+  } finally {
+    setLoading("#win-decompiler .win-body", false);
   }
 }
 
@@ -3637,5 +3685,13 @@ function initTabCompletions() {
 (async function init() {
   initWindowManager();
   initTabCompletions();
-  await Promise.all([loadEnvironment(), loadSamples(), loadJobList(), loadQdbSessions(), loadMcpTools(), loadYaraRules()]);
+  try {
+    await Promise.all([loadEnvironment(), loadSamples(), loadJobList(), loadQdbSessions(), loadMcpTools(), loadYaraRules()]);
+  } finally {
+    const splash = $("#boot-splash");
+    if (splash) {
+      splash.classList.add("fade-out");
+      setTimeout(() => splash.remove(), 220);
+    }
+  }
 })();

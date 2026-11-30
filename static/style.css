@@ -1929,6 +1929,88 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
 .c-var  { color: #a5b8d0; }
 .c-op   { color: #8b8b96; }
 
+/* Loading Screens & Per-Window Overlays (Matte Dark) */
+@keyframes ui-spin {
+  to { transform: rotate(360deg); }
+}
+
+.ui-spinner {
+  width: 18px;
+  height: 18px;
+  border: 2px solid #2b2b34;
+  border-top-color: #d4d4d8;
+  border-radius: 50%;
+  animation: ui-spin 0.65s linear infinite;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.boot-splash {
+  position: fixed;
+  inset: 0;
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10000;
+  transition: opacity 0.18s ease;
+}
+
+.boot-splash.fade-out {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.boot-splash-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 22px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+}
+
+.boot-splash-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.boot-splash-sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.ui-loading-host {
+  position: relative !important;
+}
+
+.ui-loading-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(12, 12, 14, 0.78);
+  backdrop-filter: blur(1.5px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 40;
+}
+
+.ui-loading-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text);
+}
+
 /* Workbench Modal Dialog (Confirm / Prompt / Alert) */
 .ui-modal-backdrop {
   position: fixed;
