@@ -424,20 +424,21 @@ def unpack_or_carve(path: str, uploads_dir: str, action: str = "carve") -> dict[
     base, ext = os.path.splitext(os.path.basename(path))
 
     if action == "upx":
-        upx_bin = shutil.which("upx")
-        if not upx_bin:
-            raise RuntimeError("UPX tool is not installed on host (install via 'brew install upx' or 'apt install upx-ucl').")
+        from sandanalyze.upx_unpacker import unpack_upx_bytes
+
+        with open(path, "rb") as rf:
+            raw_data = rf.read()
+
+        unpacked_bytes, meta = unpack_upx_bytes(raw_data)
         out_name = re.sub(r"[^a-zA-Z0-9_.-]+", "_", f"{base}_unpacked{ext or '.bin'}")
         dst = os.path.join(uploads_dir, out_name)
-        if os.path.exists(dst):
-            os.remove(dst)
-        proc = subprocess.run([upx_bin, "-d", "-o", dst, path], capture_output=True, text=True, timeout=30)
-        if proc.returncode != 0 or not os.path.isfile(dst):
-            raise RuntimeError((proc.stderr or proc.stdout or "UPX unpack failed").strip())
+        with open(dst, "wb") as wf:
+            wf.write(unpacked_bytes)
         return {
             "action": "upx",
-            "extracted": [{"filename": out_name, "type": "UPX Unpacked", "size": os.path.getsize(dst), "offset": "0x0"}],
-            "message": f"UPX unpacked -> {out_name}",
+            "meta": meta,
+            "extracted": [{"filename": out_name, "type": meta.get("engine", "UPX Unpacked"), "size": len(unpacked_bytes), "offset": "0x0"}],
+            "message": f"UPX unpacked ({meta.get('engine', 'built-in')}) -> {out_name}",
         }
 
     # Carve embedded valid PE / ELF / ZIP payloads starting after offset 0x40

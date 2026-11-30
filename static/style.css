@@ -424,7 +424,7 @@ code, .mono { font-family: var(--mono); }
   width: 14px;
   height: 14px;
   cursor: nwse-resize;
-  z-index: 5;
+  z-index: 12;
 }
 .win-resize::after {
   content: "";
@@ -433,8 +433,26 @@ code, .mono { font-family: var(--mono); }
   bottom: 3px;
   width: 6px;
   height: 6px;
-  border-right: 1.5px solid var(--dim);
-  border-bottom: 1.5px solid var(--dim);
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+}
+
+/* 8-direction window resize edges & corners */
+.win-edge {
+  position: absolute;
+  z-index: 10;
+}
+.win-edge-n  { top: 0; left: 12px; right: 12px; height: 6px; cursor: ns-resize; }
+.win-edge-s  { bottom: 0; left: 12px; right: 12px; height: 6px; cursor: ns-resize; }
+.win-edge-e  { right: 0; top: 12px; bottom: 12px; width: 6px; cursor: ew-resize; }
+.win-edge-w  { left: 0; top: 12px; bottom: 12px; width: 6px; cursor: ew-resize; }
+.win-edge-ne { top: 0; right: 0; width: 14px; height: 14px; cursor: nesw-resize; z-index: 12; }
+.win-edge-nw { top: 0; left: 0; width: 14px; height: 14px; cursor: nwse-resize; z-index: 12; }
+.win-edge-sw { bottom: 0; left: 0; width: 14px; height: 14px; cursor: nesw-resize; z-index: 12; }
+.win-edge-se { bottom: 0; right: 0; width: 14px; height: 14px; cursor: nwse-resize; z-index: 12; }
+
+body.win-resizing {
+  user-select: none !important;
 }
 
 /* AI Assistant (MCP) */

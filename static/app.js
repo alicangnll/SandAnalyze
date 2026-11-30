@@ -626,8 +626,14 @@ function initWindowManager() {
       window.addEventListener("mouseup", onUp);
     });
 
-    // Resize window by bottom-right grip
-    resizeHandle.addEventListener("mousedown", (e) => {
+    // Double-click titlebar to maximize
+    titlebar.addEventListener("dblclick", (e) => {
+      if (e.target.closest("button")) return;
+      snapWindow(winId, "max");
+    });
+
+    // 8-direction resize (all 4 edges + 4 corners)
+    const startResize = (dir, e) => {
       e.preventDefault();
       e.stopPropagation();
       focusWindow(winId);
@@ -635,12 +641,40 @@ function initWindowManager() {
       const startY = e.clientY;
       const origW = winEl.offsetWidth;
       const origH = winEl.offsetHeight;
+      const origL = winEl.offsetLeft;
+      const origT = winEl.offsetTop;
+      const minW = 320;
+      const minH = 220;
+      document.body.classList.add("win-resizing");
 
       const onMove = (ev) => {
-        winEl.style.width = `${Math.max(300, origW + (ev.clientX - startX))}px`;
-        winEl.style.height = `${Math.max(220, origH + (ev.clientY - startY))}px`;
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+
+        if (dir.includes("e")) {
+          winEl.style.width = `${Math.max(minW, origW + dx)}px`;
+        }
+        if (dir.includes("s")) {
+          winEl.style.height = `${Math.max(minH, origH + dy)}px`;
+        }
+        if (dir.includes("w")) {
+          const newW = Math.max(minW, origW - dx);
+          const appliedDx = origW - newW;
+          const nextL = Math.max(0, origL + appliedDx);
+          winEl.style.left = `${nextL}px`;
+          winEl.style.width = `${origW + (origL - nextL)}px`;
+        }
+        if (dir.includes("n")) {
+          const newH = Math.max(minH, origH - dy);
+          const appliedDy = origH - newH;
+          const nextT = Math.max(0, origT + appliedDy);
+          winEl.style.top = `${nextT}px`;
+          winEl.style.height = `${origH + (origT - nextT)}px`;
+        }
       };
+
       const onUp = () => {
+        document.body.classList.remove("win-resizing");
         window.removeEventListener("mousemove", onMove);
         window.removeEventListener("mouseup", onUp);
         saveWindowLayout();
@@ -648,6 +682,16 @@ function initWindowManager() {
       };
       window.addEventListener("mousemove", onMove);
       window.addEventListener("mouseup", onUp);
+    };
+
+    if (resizeHandle) {
+      resizeHandle.addEventListener("mousedown", (e) => startResize("se", e));
+    }
+    ["n", "s", "e", "w", "ne", "nw", "sw", "se"].forEach((dir) => {
+      const edge = document.createElement("div");
+      edge.className = `win-edge win-edge-${dir}`;
+      edge.addEventListener("mousedown", (e) => startResize(dir, e));
+      winEl.appendChild(edge);
     });
   });
 
