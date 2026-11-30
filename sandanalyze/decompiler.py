@@ -317,17 +317,17 @@ def _format_operand(
         if lit:
             return lit
 
-    # RIP-relative memory access: qword ptr [rip + 0x1234]
-    m_rip = re.search(r"\[\s*rip\s*([+-])\s*0x([0-9a-fA-F]+)\s*\]", s, re.I)
+    # RIP-relative memory access: qword ptr [rip + 0x1234] (dereference, NOT lea string addr)
+    m_rip = re.search(r"(?:(byte|word|dword|qword)\s+ptr\s+)?\[\s*rip\s*([+-])\s*0x([0-9a-fA-F]+)\s*\]", s, re.I)
     if m_rip and rip_next:
-        sign = 1 if m_rip.group(1) == "+" else -1
-        target = rip_next + sign * int(m_rip.group(2), 16)
+        sign = 1 if m_rip.group(2) == "+" else -1
+        target = rip_next + sign * int(m_rip.group(3), 16)
         if target in iat_map:
             return iat_map[target]
-        lit = _try_read_string_at(target, mapped, image_base)
-        if lit:
-            return lit
-        return f"*(uint64_t *)0x{target:x}"
+        ctype = cast_override or {"byte": "uint8_t", "word": "uint16_t", "dword": "uint32_t", "qword": "uint64_t"}.get(
+            (m_rip.group(1) or "qword").lower(), "uint64_t"
+        )
+        return f"*({ctype} *)0x{target:x}"
 
     # Direct absolute memory access: dword ptr [0x40a100]
     m_abs = re.search(r"(?:(byte|word|dword|qword)\s+ptr\s+)?\[\s*0x([0-9a-fA-F]+)\s*\]", s, re.I)
@@ -449,12 +449,32 @@ _KNOWN_CALL_ARITY: dict[str, int] = {
     "GetTickCount": 0, "IsDebuggerPresent": 0, "GetCommandLineA": 0, "GetCommandLineW": 0,
     "Sleep": 1, "ExitProcess": 1, "CloseHandle": 1, "GetModuleHandleA": 1,
     "GetModuleHandleW": 1, "LoadLibraryA": 1, "LoadLibraryW": 1, "FreeLibrary": 1,
-    "GetProcAddress": 2, "DeleteFileA": 1, "DeleteFileW": 1,
+    "GetProcAddress": 2, "DeleteFileA": 1, "DeleteFileW": 1, "WaitForSingleObject": 2,
+    "GetExitCodeProcess": 2, "GetCurrentDirectoryA": 2, "GetCurrentDirectoryW": 2,
+    "GetComputerNameA": 2, "GetComputerNameW": 2, "RegCloseKey": 1,
+    "RegCreateKeyA": 3, "RegCreateKeyW": 3, "RegCreateKeyExA": 9, "RegCreateKeyExW": 9,
+    "RegQueryValueExA": 6, "RegQueryValueExW": 6,
     "WinExec": 2, "TerminateProcess": 2, "OpenProcess": 3, "VirtualFree": 3,
     "MessageBoxA": 4, "MessageBoxW": 4, "VirtualAlloc": 4, "VirtualProtect": 4,
     "ReadFile": 5, "WriteFile": 5, "WriteProcessMemory": 5, "ReadProcessMemory": 5,
     "RegOpenKeyExA": 5, "RegOpenKeyExW": 5, "RegSetValueExA": 6, "RegSetValueExW": 6,
-    "CreateFileA": 7, "CreateFileW": 7, "CreateRemoteThread": 7, "CreateProcessA": 10,
+    "CreateFileA": 7, "CreateFileW": 7, "CreateRemoteThread": 7,
+    "CreateProcessA": 10, "CreateProcessW": 10,
+    "wcslen": 1, "wcscpy": 2, "wcscat": 2, "wcscmp": 2, "wcsncpy": 3, "wcsncat": 3,
+    "srand": 1, "rand": 0, "__getmainargs": 5, "__set_app_type": 1,
+    "__setusermatherr": 1, "__p__fmode": 0, "__p__commode": 0,
+}
+
+_X64_SUBREG_TO_FULL: dict[str, str] = {
+    "eax": "rax", "ax": "rax", "al": "rax", "ah": "rax",
+    "ebx": "rbx", "bx": "rbx", "bl": "rbx", "bh": "rbx",
+    "ecx": "rcx", "cx": "rcx", "cl": "rcx", "ch": "rcx",
+    "edx": "rdx", "dx": "rdx", "dl": "rdx", "dh": "rdx",
+    "esi": "rsi", "si": "rsi", "sil": "rsi",
+    "edi": "rdi", "di": "rdi", "dil": "rdi",
+    "r8d": "r8", "r8w": "r8", "r8b": "r8",
+    "r9d": "r9", "r9w": "r9", "r9b": "r9",
+    "r10d": "r10", "r11d": "r11", "r12d": "r12", "r13d": "r13", "r14d": "r14", "r15d": "r15",
 }
 
 _CMOV_SET_COND: dict[str, str] = {
@@ -682,15 +702,17 @@ def decompile_function(
     # Map CFG block IDs ("blk_401000") -> normalized hex addresses ("0x401000")
     blk_id_to_addr = {b["id"].lower(): b["address"].lower() for b in blocks}
 
-    # Identify jump targets, predecessors (for CFG stack-state propagation), and loop headers
+    # Identify jump targets, predecessors/successors (for CFG stack-state propagation), and loop headers
     jumped_targets: set[str] = set()
     loop_headers: set[str] = set()
     back_edges: set[tuple[str, str]] = set()
     preds_map: dict[str, list[str]] = {}
+    succs_map: dict[str, list[str]] = {}
     for e in cfg.get("edges", []):
         src_a = blk_id_to_addr.get(e["from"].lower(), e["from"].lower())
         dst_a = blk_id_to_addr.get(e["to"].lower(), e["to"].lower())
         preds_map.setdefault(dst_a, []).append(src_a)
+        succs_map.setdefault(src_a, []).append(dst_a)
         if e.get("kind") != "fallthrough":
             jumped_targets.add(dst_a)
         try:
@@ -723,6 +745,7 @@ def decompile_function(
             st = block_exit_state[in_preds[0]]
             pushed_args = list(st["pushed"])
             reg_args_written = dict(st["regs"])
+            reg_values = dict(st["vals"])
             last_cmp = st["cmp"]
         elif len(in_preds) > 1:
             # Merge point (e.g. if/else branches pushing different args before a shared call)
@@ -732,10 +755,13 @@ def decompile_function(
             if st0["pushed"] and st1["pushed"] and st0["pushed"][-1] != st1["pushed"][-1]:
                 pushed_args[-1] = f"({st0['pushed'][-1]} /* or {st1['pushed'][-1]} */)"
             reg_args_written = dict(st0["regs"])
+            # Keep only register values that agree across merging predecessors
+            reg_values = {k: v for k, v in st0["vals"].items() if st1["vals"].get(k) == v}
             last_cmp = st0["cmp"]
         else:
             pushed_args = []
             reg_args_written = {}
+            reg_values = {}
             last_cmp = None
 
         lbl_name = f"loc_{blk_addr.replace('0x', '')}"
@@ -774,20 +800,73 @@ def decompile_function(
             def fmt(o: str, cast_override: str | None = None) -> str:
                 return _format_operand(o, profile, locals_set, args_set, iat_map, mapped, image_base, next_addr, cast_override)
 
+            _MUTABLE_REGS = {
+                "eax", "ebx", "ecx", "edx", "esi", "edi", "esp", "ebp",
+                "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rsp", "rbp",
+                "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15",
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "sp", "lr", "pc",
+                "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "w0", "w1", "w2", "w3",
+                "al", "bl", "cl", "dl", "ax", "bx", "cx", "dx", "si", "di",
+            }
+
             def track_arg(dst_name: str, expr: str) -> None:
-                if dst_name.lower() in [r.lower() for r in profile["arg_regs"]]:
-                    reg_args_written[dst_name.lower()] = expr
+                dl = dst_name.lower()
+                # Track non-volatile values (constants, strings, &var_*, API symbols) — never alias to another mutable reg
+                if re.match(r"^[a-z][a-z0-9]{1,4}$", dl) and not dl.startswith(("var_", "arg_", "stack_", "loc_")):
+                    if expr.lower() in _MUTABLE_REGS:
+                        reg_values.pop(dl, None)
+                    else:
+                        reg_values[dl] = expr
+                        if profile["bits"] == 64 and dl in _X64_SUBREG_TO_FULL:
+                            reg_values[_X64_SUBREG_TO_FULL[dl]] = expr
+                arg_regs_l = [r.lower() for r in profile["arg_regs"]]
+                if dl in arg_regs_l:
+                    reg_args_written[dl] = expr
+                elif profile["bits"] == 64 and dl in _X64_SUBREG_TO_FULL:
+                    canon = _X64_SUBREG_TO_FULL[dl]
+                    if canon in arg_regs_l:
+                        reg_args_written[canon] = expr
+
+            def invalidate_reg(dst_name: str) -> None:
+                dl = dst_name.lower()
+                reg_values.pop(dl, None)
+                if profile["bits"] == 64 and dl in _X64_SUBREG_TO_FULL:
+                    reg_values.pop(_X64_SUBREG_TO_FULL[dl], None)
 
             # 1. Pure NOPs / barriers
             if m in ("nop", "endbr64", "endbr32", "int3", "c.nop", "ssnop", "ehb", "dmb", "dsb", "isb"):
                 continue
 
-            # 2. String operations (x86 rep movs/stos)
+            # 2. String operations (x86 rep movs/stos and non-rep stos*/movs*/lods*)
             if rep_prefix and m.startswith("movs"):
                 body_lines.append("  memcpy(rdi, rsi, rcx);" if profile["bits"] == 64 else "  memcpy(edi, esi, ecx);")
                 continue
             if rep_prefix and m.startswith("stos"):
                 body_lines.append("  memset(rdi, al, rcx);" if profile["bits"] == 64 else "  memset(edi, al, ecx);")
+                continue
+            if m in ("stosb", "stosw", "stosd", "stosq") and not rep_prefix:
+                sz_map = {"stosb": ("uint8_t", "al", 1), "stosw": ("uint16_t", "ax", 2), "stosd": ("uint32_t", "eax", 4), "stosq": ("uint64_t", "rax", 8)}
+                ct, sr, step = sz_map[m]
+                di_r = "rdi" if profile["bits"] == 64 else "edi"
+                body_lines.append(f"  *({ct} *){di_r} = {sr}; {di_r} += {step};")
+                invalidate_reg(di_r)
+                continue
+            if m in ("movsb", "movsw", "movsd", "movsq") and not rep_prefix and (not ops or "ptr" in ins["op_str"].lower()):
+                sz_map = {"movsb": ("uint8_t", 1), "movsw": ("uint16_t", 2), "movsd": ("uint32_t", 4), "movsq": ("uint64_t", 8)}
+                ct, step = sz_map[m]
+                di_r = "rdi" if profile["bits"] == 64 else "edi"
+                si_r = "rsi" if profile["bits"] == 64 else "esi"
+                body_lines.append(f"  *({ct} *){di_r} = *({ct} *){si_r}; {di_r} += {step}; {si_r} += {step};")
+                invalidate_reg(di_r)
+                invalidate_reg(si_r)
+                continue
+            if m in ("lodsb", "lodsw", "lodsd", "lodsq") and not rep_prefix:
+                sz_map = {"lodsb": ("uint8_t", "al", 1), "lodsw": ("uint16_t", "ax", 2), "lodsd": ("uint32_t", "eax", 4), "lodsq": ("uint64_t", "rax", 8)}
+                ct, dr, step = sz_map[m]
+                si_r = "rsi" if profile["bits"] == 64 else "esi"
+                body_lines.append(f"  {dr} = *({ct} *){si_r}; {si_r} += {step};")
+                invalidate_reg(dr)
+                invalidate_reg(si_r)
                 continue
 
             # 3. Prologue / Epilogue folding
@@ -813,18 +892,41 @@ def decompile_function(
                     pushed_args.clear()
                 continue
 
-            # Push / Pop (skip callee-saved register saves in function prologue)
+            # Push / Pop (skip callee-saved register saves in function prologue; resolve push-imm/pop-reg & reg values)
             if m == "push" and ops:
+                raw_op_s = ins.get("op_str", "").strip()
+                if raw_op_s.startswith("{"):  # ARM multi-register callee-save push {r4, r5, ..., lr}
+                    continue
                 op0_l = ops[0].lower()
                 if blk.get("is_entry") and idx <= 8 and op0_l in ("ebx", "esi", "edi", "rbx", "r12", "r13", "r14", "r15"):
                     continue
                 val = fmt(ops[0])
+                # Resolve register value (e.g. `lea eax, [ebp-0x10]; push eax` -> `&var_10`, `xor esi, esi; push esi` -> `0`)
+                if op0_l in reg_values and len(reg_values[op0_l]) <= 40:
+                    val = reg_values[op0_l]
                 pushed_args.append(val)
-                # If this block ends with a jump (no call in this block), emit visible arg assignment so if/else branch isn't empty
-                if not any(x["mnemonic"].lower().startswith("call") for x in insns[idx + 1 :]):
+                # Only emit visible stack_arg hint when this block is an if/else branch feeding a join-point call
+                has_later_call_or_pop = any(
+                    x["mnemonic"].lower().startswith(("call", "pop")) for x in insns[idx + 1 :]
+                )
+                succs = succs_map.get(blk_addr, [])
+                feeds_join = any(len(preds_map.get(s, [])) > 1 for s in succs)
+                if not has_later_call_or_pop and feeds_join:
                     body_lines.append(f"  /* push arg */ stack_arg = {val};")
                 continue
             if m == "pop":
+                raw_op_s = ins.get("op_str", "").strip()
+                if raw_op_s.startswith("{") or not ops:
+                    continue
+                op0_l = ops[0].lower()
+                if op0_l in profile["fp"]:
+                    continue
+                # Compact x86 constant/value load idiom: `push 0x10; pop ecx` or `push 1; pop esi`
+                if pushed_args:
+                    popped = pushed_args.pop()
+                    dst = fmt(ops[0])
+                    body_lines.append(f"  {dst} = {popped};")
+                    track_arg(dst, popped)
                 continue
 
             # 4. System calls
@@ -892,7 +994,7 @@ def decompile_function(
                 last_cmp = None
                 continue
 
-            # 9. Returns (x86 ret, ARM64 ret, ARM bx lr, MIPS jr $ra, PPC blr, RISC-V ret)
+            # 9. Returns (x86 ret, ARM64 ret, ARM bx lr / bx<cc> lr, MIPS jr $ra, PPC blr, RISC-V ret)
             if (
                 m in ("ret", "retn", "retf", "retab", "retaa", "blr", "retl")
                 or (m == "bx" and ops and "lr" in ops[0].lower())
@@ -900,6 +1002,14 @@ def decompile_function(
                 or (m == "c.jr" and ops and ops[0].lower() == "ra")
             ):
                 body_lines.append(f"  return {ret_reg};")
+                continue
+            if m.startswith("bx") and len(m) == 4 and m[2:] in _CC_SUFFIX and ops and "lr" in ops[0].lower():
+                cc = _CC_SUFFIX[m[2:]]
+                cond_s = f"{last_cmp[1]} {cc} {last_cmp[2]}" if last_cmp and last_cmp[0] == "cmp" else f"{ret_reg} {cc} 0"
+                body_lines.append(f"  if ({cond_s}) return {ret_reg};")
+                continue
+            if m == "bx" and ops:
+                body_lines.append(f"  return ((int32_t(*)(void)){fmt(ops[0])})();")
                 continue
 
             # 10. Unconditional Jumps (self-loop, IAT thunk, tail-call, or local goto)
@@ -933,7 +1043,9 @@ def decompile_function(
                     callee = iat_map[int(raw_target, 16)]
                 elif ops:
                     callee = fmt(ops[-1])
-                    if callee.startswith("0x"):
+                    if callee.lower() in reg_values and re.match(r"^[A-Za-z_][A-Za-z0-9_!]*$", reg_values[callee.lower()]):
+                        callee = reg_values[callee.lower()]
+                    elif callee.startswith("0x"):
                         callee = f"sub_{callee[2:]}"
                 else:
                     callee = "indirect_call"
@@ -964,6 +1076,9 @@ def decompile_function(
                 else:
                     call_args = ""
                 body_lines.append(f"  {ret_reg} = {callee}({call_args});")
+                # Invalidate caller-saved registers clobbered by call
+                for clob in ("eax", "rax", "ecx", "rcx", "edx", "rdx", "r0", "r1", "r2", "r3", "x0", "x1", "x2", "x3", ret_reg):
+                    reg_values.pop(clob, None)
                 last_cmp = None
                 continue
 
@@ -1033,10 +1148,21 @@ def decompile_function(
                 body_lines.append(f"  {dst} = ~{src};")
                 track_arg(dst, f"~{src}")
                 continue
-            if m in ("mov", "movabs", "mv", "c.mv", "li", "c.li", "la", "move", "mr", "movz", "fmov", "movss", "movsd", "movaps", "movups", "movdqa", "movdqu") and len(ops) >= 2:
+            if m in ("mov", "movw", "movabs", "mv", "c.mv", "li", "c.li", "la", "move", "mr", "movz", "fmov", "movss", "movsd", "movaps", "movups", "movdqa", "movdqu") and len(ops) >= 2:
                 dst, src = fmt(ops[0]), fmt(ops[1])
                 body_lines.append(f"  {dst} = {src};")
                 track_arg(dst, src)
+                continue
+            if m == "movt" and len(ops) >= 2:
+                dst, imm = fmt(ops[0]), fmt(ops[1])
+                body_lines.append(f"  {dst} = ({dst} & 0xffff) | ({imm} << 16);")
+                invalidate_reg(dst)
+                continue
+            if m.startswith("mvn") and len(m) == 5 and m[3:] in _CC_SUFFIX and len(ops) >= 2:
+                cc = _CC_SUFFIX[m[3:]]
+                dst, src = fmt(ops[0]), fmt(ops[1])
+                body_lines.append(f"  if ({_cond_str(cc)}) {dst} = ~{src};")
+                invalidate_reg(dst)
                 continue
             if m in ("movzx", "uxtb", "uxth", "uxtw") and len(ops) >= 2:
                 dst, src = fmt(ops[0]), fmt(ops[1])
@@ -1213,35 +1339,46 @@ def decompile_function(
                         track_arg(dst, expr)
                 else:
                     src = fmt(ops[1])
-                    if op_sym == "^" and dst == src:
+                    if (op_sym == "^" and dst == src) or (op_sym == "&" and src == "0"):
                         body_lines.append(f"  {dst} = 0;")
                         track_arg(dst, "0")
                     else:
                         body_lines.append(f"  {dst} {op_sym}= {src};")
-                        track_arg(dst, f"{dst} {op_sym} {src}")
+                        invalidate_reg(dst)
+                        if dst.lower() in [r.lower() for r in profile["arg_regs"]]:
+                            reg_args_written[dst.lower()] = f"{dst} {op_sym} {src}"
                 continue
 
             # 19. Unary Ops (inc, dec, neg, not, div, idiv)
             if m == "inc" and ops:
                 d0 = fmt(ops[0])
                 body_lines.append(f"  {d0}++;")
+                invalidate_reg(d0)
                 last_cmp = ("cmp", d0, "0")
                 continue
             if m == "dec" and ops:
                 d0 = fmt(ops[0])
                 body_lines.append(f"  {d0}--;")
+                invalidate_reg(d0)
                 last_cmp = ("cmp", d0, "0")
                 continue
             if m in ("neg", "negs") and ops:
                 dst = fmt(ops[0])
                 body_lines.append(f"  {dst} = -{fmt(ops[-1])};")
+                invalidate_reg(dst)
                 continue
             if m in ("not", "mvn") and ops:
                 dst = fmt(ops[0])
                 body_lines.append(f"  {dst} = ~{fmt(ops[-1])};")
+                invalidate_reg(dst)
                 continue
             if m in ("div", "idiv") and len(ops) == 1:
-                body_lines.append(f"  {ret_reg} /= {fmt(ops[0])};")
+                divisor = fmt(ops[0])
+                rem_reg = "rdx" if profile["bits"] == 64 else "edx"
+                body_lines.append(f"  {rem_reg} = {ret_reg} % {divisor};")
+                body_lines.append(f"  {ret_reg} /= {divisor};")
+                invalidate_reg(ret_reg)
+                invalidate_reg(rem_reg)
                 continue
 
             # 20. Fallback inline asm for esoteric instructions
@@ -1251,6 +1388,7 @@ def decompile_function(
         block_exit_state[blk_addr] = {
             "pushed": list(pushed_args),
             "regs": dict(reg_args_written),
+            "vals": dict(reg_values),
             "cmp": last_cmp,
         }
 
