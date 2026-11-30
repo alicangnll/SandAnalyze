@@ -622,32 +622,56 @@ code, .mono { font-family: var(--mono); }
 }
 
 .toolbar {
-  height: 44px;
-  padding: 0 16px;
+  min-height: 44px;
+  padding: 6px 14px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-shrink: 0;
+  overflow: hidden;
 }
 
 .toolbar-title {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
 }
 .toolbar-title strong {
   font-family: var(--mono);
-  font-size: 13px;
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
-.sep { color: var(--dim); }
-.toolbar-actions { display: flex; gap: 6px; }
+.toolbar-title .mono.muted {
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1;
+}
+.sep { color: var(--dim); flex-shrink: 0; }
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.toolbar-actions .btn {
+  white-space: nowrap;
+  padding: 5px 10px;
+  font-size: 12px;
+}
 
 .kv-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
   border-bottom: 1px solid var(--border);
   background: var(--surface);
   flex-shrink: 0;
@@ -1449,6 +1473,13 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.die-node span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .die-node:hover {
