@@ -8,6 +8,7 @@ import pty
 import re
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -159,6 +160,7 @@ class QdbManager:
             stderr=slave_fd,
             env=env,
             close_fds=True,
+            start_new_session=True,
         )
         os.close(slave_fd)
 
@@ -260,14 +262,38 @@ class QdbManager:
         with self._lock:
             session = self._active.get(session_id)
         if not session:
-            return None
+            # If already exited/persisted, return its metadata instead of 404
+            return self.get_session_state(session_id)
         session.status = "stopped"
-        if session._process and session._process.poll() is None:
-            session._process.terminate()
+        proc = session._process
+        if proc and proc.poll() is None:
             try:
-                session._process.wait(timeout=2)
+                os.killpg(proc.pid, signal.SIGTERM)
+            except OSError:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=0.5)
             except subprocess.TimeoutExpired:
-                session._process.kill()
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    pass
+        if session._master_fd is not None:
+            try:
+                os.close(session._master_fd)
+            except OSError:
+                pass
+            session._master_fd = None
         session.finished_at = time.time()
         session.save_meta()
         return session.to_meta()

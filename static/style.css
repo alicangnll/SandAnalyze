@@ -782,6 +782,39 @@ code, .mono { font-family: var(--mono); }
   border-top: 1px solid var(--border);
   background: var(--surface);
   flex-shrink: 0;
+  position: relative;
+}
+
+.tab-hint-bar {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: calc(100% + 4px);
+  background: #141418;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  padding: 4px 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  z-index: 40;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+.tab-hint-item {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 2px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  cursor: pointer;
+}
+.tab-hint-item.active,
+.tab-hint-item:hover {
+  color: var(--text);
+  border-color: #52525e;
+  background: #23232c;
 }
 .qdb-prompt {
   color: var(--muted);
@@ -974,6 +1007,8 @@ code, .mono { font-family: var(--mono); }
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
+  position: relative;
+  z-index: 2;
 }
 
 .console-pane {

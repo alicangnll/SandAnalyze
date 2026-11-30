@@ -1049,13 +1049,13 @@ async function loadQdbSessions() {
       )
       .join("");
 
-    $$(".qdb-session-row").forEach((row) =>
+    $$("#qdb-session-list .qdb-session-row").forEach((row) =>
       row.addEventListener("click", (e) => {
         if (e.target.closest(".qdb-del-btn")) return;
         selectQdbSession(row.dataset.sid);
       })
     );
-    $$(".qdb-del-btn").forEach((btn) =>
+    $$("#qdb-session-list .qdb-del-btn").forEach((btn) =>
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
         const sid = btn.dataset.del;
@@ -1111,6 +1111,7 @@ function renderQdbSession(s) {
   tag.textContent = s.status;
   tag.className = `status-tag ${s.status}`;
   $("#qdb-stop-btn").classList.toggle("hidden", s.status !== "running");
+  $("#qdb-stop-head-btn").classList.toggle("hidden", s.status !== "running");
 
   const castLink = $("#qdb-dl-cast");
   const logLink = $("#qdb-dl-log");
@@ -1174,16 +1175,22 @@ $("#qdb-form").addEventListener("submit", async (e) => {
   }
 });
 
-$("#qdb-stop-btn").addEventListener("click", async () => {
+async function stopActiveQdb() {
   if (!state.qdbSessionId) return;
+  const sid = state.qdbSessionId;
+  clearInterval(state.qdbPollTimer);
   try {
-    await api(`/api/qdb/sessions/${encodeURIComponent(state.qdbSessionId)}/stop`, { method: "POST" });
-    await selectQdbSession(state.qdbSessionId);
-    loadQdbSessions();
+    await api(`/api/qdb/sessions/${encodeURIComponent(sid)}/stop`, { method: "POST" });
+    showToast(`Stopped QDB session ${sid}`);
+    await selectQdbSession(sid);
+    await loadQdbSessions();
   } catch (err) {
     showToast(`Stop failed: ${err.message}`);
   }
-});
+}
+
+$("#qdb-stop-btn").addEventListener("click", stopActiveQdb);
+$("#qdb-stop-head-btn").addEventListener("click", stopActiveQdb);
 
 $("#qdb-refresh-btn").addEventListener("click", loadQdbSessions);
 
@@ -1202,6 +1209,16 @@ async function sendQdbCommand(cmd, opts = {}) {
       state.qdbHistory.push(cmd);
       state.qdbHistoryIdx = state.qdbHistory.length;
     }
+    const sid = state.qdbSessionId;
+    setTimeout(async () => {
+      if (state.qdbSessionId !== sid) return;
+      try {
+        const s = await api(`/api/qdb/sessions/${encodeURIComponent(sid)}`);
+        renderQdbSession(s);
+      } catch {
+        // ignore
+      }
+    }, 150);
   } catch (err) {
     showToast(`Input failed: ${err.message}`);
   }
@@ -1885,8 +1902,160 @@ $("#yara-scan-btn").addEventListener("click", async () => {
   }
 });
 
+/* Reusable Bash-style Tab Autocomplete */
+function attachTabComplete(inputEl, getCandidates, { tokenMode = true } = {}) {
+  if (!inputEl) return;
+  let hintEl = null;
+  let matches = [];
+  let cycleIdx = -1;
+
+  const hideHints = () => {
+    if (hintEl) {
+      hintEl.remove();
+      hintEl = null;
+    }
+    matches = [];
+    cycleIdx = -1;
+  };
+
+  const applyChoice = (choice, prefixBeforeToken) => {
+    inputEl.value = tokenMode ? prefixBeforeToken + choice : choice;
+    inputEl.focus();
+  };
+
+  const showHints = (list, activeIdx, prefixBeforeToken) => {
+    if (!hintEl) {
+      hintEl = document.createElement("div");
+      hintEl.className = "tab-hint-bar";
+      const parent = inputEl.parentElement;
+      if (parent && getComputedStyle(parent).position === "static") {
+        parent.style.position = "relative";
+      }
+      parent?.appendChild(hintEl);
+    }
+    hintEl.innerHTML = list
+      .slice(0, 12)
+      .map(
+        (item, i) =>
+          `<span class="tab-hint-item ${i === activeIdx ? "active" : ""}" data-idx="${i}">${escapeHtml(item)}</span>`
+      )
+      .join("");
+    hintEl.querySelectorAll(".tab-hint-item").forEach((el) => {
+      el.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        applyChoice(list[Number(el.dataset.idx)], prefixBeforeToken);
+        hideHints();
+      });
+    });
+  };
+
+  inputEl.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      hideHints();
+      return;
+    }
+    if (e.key !== "Tab") {
+      hideHints();
+      return;
+    }
+    e.preventDefault();
+
+    const val = inputEl.value;
+    let prefixBefore = "";
+    let token = val;
+    if (tokenMode) {
+      const lastSpace = val.lastIndexOf(" ");
+      if (lastSpace >= 0) {
+        prefixBefore = val.slice(0, lastSpace + 1);
+        token = val.slice(lastSpace + 1);
+      }
+    }
+
+    if (matches.length > 1 && hintEl) {
+      cycleIdx = (cycleIdx + 1) % Math.min(matches.length, 12);
+      applyChoice(matches[cycleIdx], prefixBefore);
+      showHints(matches, cycleIdx, prefixBefore);
+      return;
+    }
+
+    const candidates = Array.from(new Set(getCandidates(val, token, prefixBefore).filter(Boolean)));
+    const low = token.toLowerCase();
+    matches = candidates.filter((c) => c.toLowerCase().startsWith(low));
+    if (!matches.length && low) {
+      matches = candidates.filter((c) => c.toLowerCase().includes(low));
+    }
+    if (!matches.length) {
+      hideHints();
+      return;
+    }
+
+    if (matches.length === 1) {
+      applyChoice(matches[0], prefixBefore);
+      hideHints();
+      return;
+    }
+
+    // Complete longest common prefix first, then show clickable/cyclable hints
+    let lcp = matches[0];
+    for (const m of matches.slice(1)) {
+      let i = 0;
+      while (i < lcp.length && i < m.length && lcp[i].toLowerCase() === m[i].toLowerCase()) i++;
+      lcp = lcp.slice(0, i);
+    }
+    if (lcp.length > token.length) {
+      applyChoice(lcp, prefixBefore);
+    }
+    cycleIdx = 0;
+    showHints(matches, cycleIdx, prefixBefore);
+  });
+
+  inputEl.addEventListener("blur", () => setTimeout(hideHints, 120));
+}
+
+function initTabCompletions() {
+  const QDB_CMDS = [
+    "help", "context", "disassemble", "dis", "d", "examine", "x/16wx ", "x/8gx ", "x/s ",
+    "breakpoint", "b ", "continue", "c", "step_in", "s", "step_over", "n",
+    "run", "r", "start", "show", "show_args", "set ", "jump ", "j ",
+    "mark ", "backward", "m", "p ", "script ", "shell ", "quit", "q",
+  ];
+
+  attachTabComplete($("#qdb-cmd-input"), (fullVal, _token, prefixBefore) => {
+    if (!prefixBefore) return QDB_CMDS;
+    const addrs = [];
+    if (state.inspection?.entry_point) addrs.push(state.inspection.entry_point);
+    for (const fn of state.cfgData?.functions || []) addrs.push(fn.address);
+    for (const blk of state.cfgData?.blocks || []) addrs.push(blk.address);
+    return addrs.length ? addrs : QDB_CMDS;
+  });
+
+  attachTabComplete($("#ai-chat-input"), () => {
+    const items = [];
+    if (state.selectedSample) items.push(state.selectedSample);
+    if (state.qdbSessionId) items.push(state.qdbSessionId);
+    for (const el of $$("#ai-tools-panel .mcp-tool-row strong")) items.push(el.textContent);
+    for (const fn of state.cfgData?.functions || []) {
+      items.push(fn.name, fn.address);
+    }
+    return items;
+  });
+
+  attachTabComplete(
+    $("#graph-fn-search"),
+    () => (state.cfgData?.functions || []).flatMap((f) => [f.name, f.address]),
+    { tokenMode: false }
+  );
+
+  attachTabComplete(
+    $("#strings-filter"),
+    () => (state.inspection?.strings || []).slice(0, 150),
+    { tokenMode: false }
+  );
+}
+
 /* Init */
 (async function init() {
   initWindowManager();
+  initTabCompletions();
   await Promise.all([loadEnvironment(), loadSamples(), loadJobList(), loadQdbSessions(), loadMcpTools(), loadYaraRules()]);
 })();
