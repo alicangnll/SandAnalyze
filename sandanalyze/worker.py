@@ -156,6 +156,59 @@ def _patch_qiling_compat() -> None:
     except Exception:
         pass
 
+    # 4. Fix Qiling QDB bugs: qdb_print(QDB_MSG.ERROR) missing msg, broken do_disassemble, and command resilience
+    try:
+        from qiling.debugger.qdb import qdb as qdb_mod, utils as qdb_utils  # type: ignore
+
+        orig_qdb_print = qdb_utils.qdb_print
+        if not getattr(orig_qdb_print, "_sandanalyze_patched", False):
+            def safe_qdb_print(msgtype: Any, msg: str = "QDB command failed") -> None:
+                return orig_qdb_print(msgtype, msg)
+
+            safe_qdb_print._sandanalyze_patched = True  # type: ignore[attr-defined]
+            qdb_utils.qdb_print = safe_qdb_print
+            qdb_mod.qdb_print = safe_qdb_print
+
+        def safe_do_disassemble(self: Any, line: str = "") -> None:
+            arg = (line or "").strip() if isinstance(line, str) else line
+            try:
+                if arg in ("", None):
+                    addr = self.ql.arch.regs.arch_pc
+                elif isinstance(arg, int):
+                    addr = arg
+                else:
+                    addr = int(arg, 0)
+                code = bytes(self.ql.mem.read(addr, 64))
+                md = self.ql.arch.disassembler
+                pc = self.ql.arch.regs.arch_pc
+                for idx, ins in enumerate(md.disasm(code, addr)):
+                    if idx >= 15:
+                        break
+                    mark = " ► " if ins.address == pc else "   "
+                    print(f"{mark}0x{ins.address:08x} │ {ins.bytes.hex():<16} {ins.mnemonic:<10} {ins.op_str}", flush=True)
+            except Exception as exc:
+                qdb_mod.qdb_print(qdb_mod.QDB_MSG.ERROR, f"disassemble failed: {exc}")
+
+        qdb_mod.QlQdb.do_disassemble = safe_do_disassemble
+        qdb_mod.QlQdb.do_dis = safe_do_disassemble
+        qdb_mod.QlQdb.do_d = safe_do_disassemble
+
+        orig_onecmd = qdb_mod.QlQdb.onecmd
+        if not getattr(orig_onecmd, "_sandanalyze_patched", False):
+            def safe_onecmd(self: Any, line: str) -> Any:
+                try:
+                    return orig_onecmd(self, line)
+                except SystemExit:
+                    raise
+                except Exception as exc:
+                    print(f"[!] QDB command error: {type(exc).__name__}: {exc}", flush=True)
+                    return False
+
+            safe_onecmd._sandanalyze_patched = True  # type: ignore[attr-defined]
+            qdb_mod.QlQdb.onecmd = safe_onecmd
+    except Exception:
+        pass
+
 
 # ---------------------------------------------------------------------------
 # Qiling Framework Backend (Multi-OS & Architecture)
