@@ -14,6 +14,7 @@
       <nav class="nav-tabs" role="tablist">
         <button class="nav-tab active" data-win="inspector">Inspector</button>
         <button class="nav-tab" data-win="graph">Graph</button>
+        <button class="nav-tab" data-win="yara">YARA</button>
         <button class="nav-tab" data-win="sandbox">Sandbox</button>
         <button class="nav-tab" data-win="qdb">QDB</button>
         <button class="nav-tab" data-win="shellcode">Shellcode</button>
@@ -232,6 +233,88 @@
             </div>
           </div>
         </div>
+        </div>
+        <div class="win-resize"></div>
+      </section>
+
+      <!-- YARA SCANNER WINDOW -->
+      <section class="win" id="win-yara" data-win="yara">
+        <div class="win-titlebar">
+          <div class="win-title-left">
+            <button class="win-btn win-pane-toggle" data-toggle-pane="win-yara" title="Toggle YARA Rules sidebar">«</button>
+            <span class="win-title">YARA Scanner</span>
+          </div>
+          <div class="win-controls">
+            <button class="win-btn" data-snap="tl" title="Top-Left">TL</button>
+            <button class="win-btn" data-snap="tr" title="Top-Right">TR</button>
+            <button class="win-btn" data-snap="bl" title="Bottom-Left">BL</button>
+            <button class="win-btn" data-snap="br" title="Bottom-Right">BR</button>
+            <button class="win-btn" data-snap="left" title="Left Half">L</button>
+            <button class="win-btn" data-snap="right" title="Right Half">R</button>
+            <button class="win-btn" data-snap="max" title="Maximize">Max</button>
+            <button class="win-btn win-close" data-close="yara" title="Hide">x</button>
+          </div>
+        </div>
+        <div class="win-body">
+          <div class="sandbox-split">
+            <div class="config-pane">
+              <div class="pane-head">Target &amp; Rule Sources</div>
+              <div class="target-banner empty" id="yara-target-banner">
+                <span class="k">Selected Binary</span>
+                <strong class="mono" id="yara-target-name">None (select from sidebar)</strong>
+              </div>
+              <div class="form">
+                <button type="button" class="btn btn-primary" id="yara-scan-btn">Scan Selected Binary</button>
+
+                <form id="yara-fetch-form" class="field">
+                  <label for="yara-url-input">Fetch Archive / Rule from URL</label>
+                  <input type="text" id="yara-url-input" placeholder="https://... (.zip, .tar.gz, .tar.bz2, .7z, .rar, .yar)" />
+                  <button type="submit" class="btn" id="yara-fetch-btn">Fetch &amp; Extract to yara/</button>
+                </form>
+
+                <div class="field">
+                  <label>Upload Rule or Archive</label>
+                  <label class="btn" style="text-align: center;">
+                    Upload (.yar / .zip / .rar / .tar.gz / .tar.bz2 / .7z)
+                    <input type="file" id="yara-upload-input" hidden />
+                  </label>
+                </div>
+              </div>
+
+              <div class="pane-head" style="border-top: 1px solid var(--border)">
+                <span>Rules in yara/ (<span id="yara-rule-count">0</span>)</span>
+                <button class="btn-xs" id="yara-refresh-btn">Refresh</button>
+              </div>
+              <div class="qdb-session-list" id="yara-rule-list">
+                <div class="empty-line">No YARA rules in yara/ folder.</div>
+              </div>
+            </div>
+
+            <div class="console-pane">
+              <div class="pane-head console-head">
+                <div>
+                  <span>Matches</span>
+                  <span class="mono muted" id="yara-scan-meta"></span>
+                </div>
+                <span class="status-tag" id="yara-engine-tag">ready</span>
+              </div>
+              <div class="table-scroll">
+                <table class="grid-table mono">
+                  <thead>
+                    <tr>
+                      <th style="width: 180px">Rule</th>
+                      <th style="width: 180px">File</th>
+                      <th style="width: 120px">Tags</th>
+                      <th>Matched Strings / Meta</th>
+                    </tr>
+                  </thead>
+                  <tbody id="yara-matches-body">
+                    <tr><td colspan="4" class="muted">Drop .yar rules into yara/, fetch an archive, and click Scan.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </div>
         <div class="win-resize"></div>
       </section>

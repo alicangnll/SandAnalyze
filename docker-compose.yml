@@ -18,6 +18,7 @@ services:
       - ./uploads:/app/uploads
       - ./reports:/app/reports
       - ./sessions:/app/sessions
+      - ./yara:/app/yara
       - ./examples/rootfs:/app/examples/rootfs
       # Uncomment below if you have a .env file and want live hot-reload without restarting the container:
       # - ./.env:/app/.env:ro

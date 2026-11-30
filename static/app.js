@@ -428,8 +428,10 @@ function updateSelectedTargetUI() {
     pill.textContent = "";
     $("#sb-target-name").textContent = "None (select from sidebar)";
     $("#qdb-target-name").textContent = "None (select from sidebar)";
+    $("#yara-target-name").textContent = "None (select from sidebar)";
     $("#sb-target-banner").classList.add("empty");
     $("#qdb-target-banner").classList.add("empty");
+    $("#yara-target-banner").classList.add("empty");
     $("#graph-workspace").classList.add("hidden");
     $("#graph-empty").classList.remove("hidden");
     state.cfgData = null;
@@ -443,8 +445,10 @@ function updateSelectedTargetUI() {
 
   $("#sb-target-name").textContent = `${name}${metaSuffix}`;
   $("#qdb-target-name").textContent = `${name}${metaSuffix}`;
+  $("#yara-target-name").textContent = `${name}${metaSuffix}`;
   $("#sb-target-banner").classList.remove("empty");
   $("#qdb-target-banner").classList.remove("empty");
+  $("#yara-target-banner").classList.remove("empty");
 
   if (r) {
     const hint = r.platform_hint;
@@ -1742,8 +1746,134 @@ $$(".ai-prompt-btn").forEach((btn) =>
   btn.addEventListener("click", () => sendAiPrompt(btn.dataset.prompt))
 );
 
+/* YARA Rule Manager & Scanner */
+async function loadYaraRules() {
+  try {
+    const data = await api("/api/yara/rules");
+    const rules = data.rules || [];
+    $("#yara-rule-count").textContent = String(rules.length);
+    $("#yara-engine-tag").textContent = data.engine || "ready";
+
+    const list = $("#yara-rule-list");
+    if (!rules.length) {
+      list.innerHTML = `<div class="empty-line">No YARA rules in yara/ folder.</div>`;
+      return;
+    }
+    list.innerHTML = rules
+      .slice(0, 200)
+      .map(
+        (r) => `
+        <div class="qdb-session-row">
+          <div class="qdb-session-meta">
+            <span class="file-name" title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</span>
+            <span class="qdb-session-sub">${formatBytes(r.size)}</span>
+          </div>
+          <button class="btn-xs yara-del-btn" data-rule="${escapeHtml(r.name)}" title="Delete rule">x</button>
+        </div>`
+      )
+      .join("");
+
+    $$(".yara-del-btn").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const name = btn.dataset.rule;
+        if (!confirm(`Delete ${name} from yara/?`)) return;
+        try {
+          await api(`/api/yara/rules/${encodeURIComponent(name)}`, { method: "DELETE" });
+          showToast(`Deleted ${name}`);
+          loadYaraRules();
+        } catch (err) {
+          showToast(`Delete failed: ${err.message}`);
+        }
+      })
+    );
+  } catch {
+    // ignore
+  }
+}
+
+$("#yara-refresh-btn").addEventListener("click", loadYaraRules);
+
+$("#yara-upload-input").addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = "";
+  if (!file) return;
+  const fd = new FormData();
+  fd.append("file", file);
+  showToast(`Importing ${file.name}...`);
+  try {
+    const res = await api("/api/yara/upload", { method: "POST", body: fd });
+    showToast(`Imported ${res.imported} YARA rule(s) into yara/${res.target}`);
+    loadYaraRules();
+  } catch (err) {
+    showToast(`YARA import failed: ${err.message}`);
+  }
+});
+
+$("#yara-fetch-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const url = $("#yara-url-input").value.trim();
+  if (!url) return;
+  const btn = $("#yara-fetch-btn");
+  btn.disabled = true;
+  btn.textContent = "Fetching...";
+  try {
+    const res = await api("/api/yara/fetch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    });
+    $("#yara-url-input").value = "";
+    showToast(`Extracted ${res.imported} YARA rule(s) into yara/${res.target}`);
+    loadYaraRules();
+  } catch (err) {
+    showToast(`Fetch failed: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Fetch & Extract to yara/";
+  }
+});
+
+$("#yara-scan-btn").addEventListener("click", async () => {
+  if (!state.selectedSample) {
+    showToast("Select a binary from the left sidebar first.");
+    return;
+  }
+  const btn = $("#yara-scan-btn");
+  btn.disabled = true;
+  btn.textContent = "Scanning...";
+  try {
+    const res = await api(`/api/yara/scan/${encodeURIComponent(state.selectedSample)}`, { method: "POST" });
+    $("#yara-scan-meta").textContent = `${res.filename} · ${res.match_count} matches · ${res.scanned_files} files · ${res.elapsed_ms}ms`;
+    $("#yara-engine-tag").textContent = res.engine;
+
+    const matches = res.matches || [];
+    $("#yara-matches-body").innerHTML = matches.length
+      ? matches
+          .map((m) => {
+            const detail = [];
+            if (m.meta && Object.keys(m.meta).length) detail.push(`meta: ${JSON.stringify(m.meta)}`);
+            if (m.strings && m.strings.length) {
+              detail.push(m.strings.map((s) => `${s.id}@${s.offset} (${s.preview})`).join(", "));
+            }
+            return `<tr>
+              <td class="asm-mnem">${escapeHtml(m.rule)}</td>
+              <td class="muted">${escapeHtml(m.file)}</td>
+              <td>${escapeHtml((m.tags || []).join(", ") || "—")}</td>
+              <td style="white-space: normal;">${escapeHtml(detail.join(" | ") || "—")}</td>
+            </tr>`;
+          })
+          .join("")
+      : `<tr><td colspan="4" class="muted">No YARA matches found across ${res.scanned_files} rule file(s).</td></tr>`;
+  } catch (err) {
+    showToast(`YARA scan failed: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Scan Selected Binary";
+  }
+});
+
 /* Init */
 (async function init() {
   initWindowManager();
-  await Promise.all([loadEnvironment(), loadSamples(), loadJobList(), loadQdbSessions(), loadMcpTools()]);
+  await Promise.all([loadEnvironment(), loadSamples(), loadJobList(), loadQdbSessions(), loadMcpTools(), loadYaraRules()]);
 })();

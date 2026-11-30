@@ -19,6 +19,7 @@ from sandanalyze.cfg import analyze_cfg
 from sandanalyze.engine import SandboxManager
 from sandanalyze.inspector import disassemble_bytes, inspect_binary
 from sandanalyze.qdb_manager import QdbManager
+from sandanalyze.yara_engine import YaraManager
 
 
 MCP_TOOLS: list[dict[str, Any]] = [
@@ -142,15 +143,30 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["session_id"],
         },
     },
+    {
+        "name": "yara_scan",
+        "description": "Scan an uploaded binary against all YARA rules in the yara/ directory.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"filename": {"type": "string", "description": "Uploaded binary filename"}},
+            "required": ["filename"],
+        },
+    },
 ]
 
 
 class SandAnalyzeMCP:
-    """In-process & JSON-RPC 2.0 MCP server bound to SandboxManager and QdbManager."""
+    """In-process & JSON-RPC 2.0 MCP server bound to SandboxManager, QdbManager, and YaraManager."""
 
-    def __init__(self, sandbox_manager: SandboxManager, qdb_manager: QdbManager) -> None:
+    def __init__(
+        self,
+        sandbox_manager: SandboxManager,
+        qdb_manager: QdbManager,
+        yara_manager: YaraManager | None = None,
+    ) -> None:
         self.sandbox = sandbox_manager
         self.qdb = qdb_manager
+        self.yara = yara_manager or YaraManager(sandbox_manager.project_root)
 
     def list_tools(self) -> list[dict[str, Any]]:
         return MCP_TOOLS
@@ -303,6 +319,10 @@ class SandAnalyzeMCP:
             if not meta:
                 raise FileNotFoundError(f"Active QDB session not found: {args['session_id']}")
             return meta
+
+        if name == "yara_scan":
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return self.yara.scan_binary(path)
 
         raise ValueError(f"Unknown MCP tool: {name}")
 

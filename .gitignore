@@ -11,10 +11,11 @@ __pycache__/
 venv/
 env/
 
-# Uploaded binaries, generated reports, QDB sessions & local samples
+# Uploaded binaries, generated reports, QDB sessions, YARA rules & local samples
 uploads/
 reports/
 sessions/
+yara/
 exefiles/
 
 # Local config & logs

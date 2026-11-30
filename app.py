@@ -14,6 +14,7 @@ from sandanalyze.engine import SandboxManager
 from sandanalyze.inspector import disassemble_bytes, inspect_binary
 from sandanalyze.mcp_server import SandAnalyzeMCP
 from sandanalyze.qdb_manager import QdbManager
+from sandanalyze.yara_engine import YaraManager
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(BASE_DIR)
@@ -23,11 +24,12 @@ app = Flask(
     template_folder=os.path.join(BASE_DIR, "templates"),
     static_folder=os.path.join(BASE_DIR, "static"),
 )
-app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # 100 MB upload limit
+app.config["MAX_CONTENT_LENGTH"] = 150 * 1024 * 1024  # 150 MB upload limit
 
 manager = SandboxManager(BASE_DIR)
 qdb_manager = QdbManager(BASE_DIR, manager.uploads_dir, manager.rootfs_dir)
-mcp_server = SandAnalyzeMCP(manager, qdb_manager)
+yara_manager = YaraManager(BASE_DIR)
+mcp_server = SandAnalyzeMCP(manager, qdb_manager, yara_manager)
 
 
 @app.route("/")
@@ -316,6 +318,72 @@ def api_ai_chat():
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:
         return jsonify({"error": f"AI Assistant error: {exc}"}), 500
+
+
+# ---------------------------------------------------------------------------
+# YARA Rule Import (ZIP/RAR/TAR.GZ/TAR.BZ2/7Z/URL) & Scanning Endpoints
+# ---------------------------------------------------------------------------
+@app.route("/api/yara/rules", methods=["GET"])
+def api_yara_list():
+    return jsonify({**yara_manager.get_status(), "rules": yara_manager.list_rules()})
+
+
+@app.route("/api/yara/upload", methods=["POST"])
+def api_yara_upload():
+    if "file" not in request.files:
+        return jsonify({"error": "No file part in request"}), 400
+    f = request.files["file"]
+    if not f.filename:
+        return jsonify({"error": "Empty filename"}), 400
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="sandanalyze_yara_up_") as tmp:
+        tmp_path = os.path.join(tmp, os.path.basename(f.filename))
+        f.save(tmp_path)
+        try:
+            res = yara_manager.import_file(tmp_path, f.filename)
+            return jsonify(res), 201
+        except (ValueError, RuntimeError) as exc:
+            return jsonify({"error": str(exc)}), 400
+        except Exception as exc:
+            return jsonify({"error": f"Import failed: {exc}"}), 500
+
+
+@app.route("/api/yara/fetch", methods=["POST"])
+def api_yara_fetch():
+    payload = request.get_json(silent=True) or {}
+    url = (payload.get("url") or "").strip()
+    if not url:
+        return jsonify({"error": "URL is required"}), 400
+    try:
+        res = yara_manager.fetch_from_url(url)
+        return jsonify(res), 201
+    except (ValueError, RuntimeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Fetch failed: {exc}"}), 500
+
+
+@app.route("/api/yara/rules/<path:rel_path>", methods=["DELETE"])
+def api_yara_delete(rel_path: str):
+    try:
+        ok = yara_manager.delete_rule(rel_path)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not ok:
+        return jsonify({"error": "Rule not found"}), 404
+    return jsonify({"message": f"Deleted {rel_path}"})
+
+
+@app.route("/api/yara/scan/<path:filename>", methods=["POST"])
+def api_yara_scan(filename: str):
+    try:
+        path = manager.resolve_sample_path(filename)
+        return jsonify(yara_manager.scan_binary(path))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"YARA scan failed: {exc}"}), 500
 
 
 def main() -> None:
