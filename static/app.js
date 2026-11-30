@@ -827,43 +827,141 @@ function renderSignatures(r) {
 }
 
 function renderEntropy(r) {
-  const prof = r.entropy_profile || { overall: r.entropy || 0, status: "—", blocks: [] };
+  const prof = r.entropy_profile || { overall: r.entropy || 0, min: 0, max: 0, status: "—", blocks: [], byte_histogram: [], byte_classes: {} };
   const pts = prof.blocks || [];
-  let svg = "";
+  const fileSize = Math.max(1, r.size || 1);
+  const sections = r.sections || [];
+  const secColors = ["#71717a", "#a1a1aa", "#52525b", "#9ca3af", "#64748b", "#d4d4d8"];
+
+  // 1. High-resolution DIE-style Entropy Curve with Axes, Gridlines, Section Bands & Hover Crosshair
+  let curveSvg = "";
+  let legendHtml = "";
   if (pts.length > 1) {
-    const w = 640;
-    const h = 140;
-    const padX = 8;
-    const padY = 10;
-    const stepX = (w - padX * 2) / (pts.length - 1);
-    const coords = pts.map((p, i) => {
-      const x = (padX + i * stepX).toFixed(1);
-      const y = (h - padY - (Math.min(8, p.entropy) / 8) * (h - padY * 2)).toFixed(1);
-      return `${x},${y}`;
+    const w = 720;
+    const h = 210;
+    const padL = 38;
+    const padR = 14;
+    const padT = 14;
+    const padB = 26;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    const yFor = (val) => padT + plotH - (Math.max(0, Math.min(8, val)) / 8) * plotH;
+
+    // Section background bands (subtle matte monochrome tones)
+    let secBands = "";
+    const legendItems = [];
+    sections.forEach((s, idx) => {
+      const rawOff = parseInt(s.raw_offset || "0", 16) || 0;
+      const rawSz = s.raw_size || 0;
+      if (rawSz <= 0) return;
+      const x1 = padL + (rawOff / fileSize) * plotW;
+      const bw = Math.max(1.5, (rawSz / fileSize) * plotW);
+      const col = secColors[idx % secColors.length];
+      secBands += `<rect x="${x1.toFixed(1)}" y="${padT}" width="${bw.toFixed(1)}" height="${plotH}" fill="${col}" fill-opacity="0.09" stroke="${col}" stroke-opacity="0.22" stroke-width="0.6"/>`;
+      legendItems.push(`<span class="entropy-legend-item"><span class="entropy-swatch" style="background:${col}"></span>${escapeHtml(s.name)} (${s.entropy.toFixed(2)})</span>`);
     });
+    if (legendItems.length) {
+      legendHtml = `<div class="entropy-legend">${legendItems.join("")}</div>`;
+    }
+
+    // Horizontal Y-axis gridlines (0, 2, 4, 6, 8)
+    let gridLines = "";
+    [0, 2, 4, 6, 8].forEach((v) => {
+      const y = yFor(v).toFixed(1);
+      gridLines += `<line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="#1f1f25" stroke-width="1"/>`;
+      gridLines += `<text x="${padL - 6}" y="${(Number(y) + 3).toFixed(1)}" text-anchor="end" fill="#6e6e78" font-size="9.5" font-family="monospace">${v.toFixed(1)}</text>`;
+    });
+
+    // Vertical X-axis ticks (0%, 25%, 50%, 75%, 100%)
+    [0, 0.25, 0.5, 0.75, 1].forEach((frac) => {
+      const x = (padL + frac * plotW).toFixed(1);
+      const off = Math.floor(frac * fileSize);
+      gridLines += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${padT + plotH}" stroke="#18181e" stroke-width="1"/>`;
+      gridLines += `<text x="${x}" y="${h - 8}" text-anchor="${frac === 0 ? "start" : frac === 1 ? "end" : "middle"}" fill="#6e6e78" font-size="9" font-family="monospace">0x${off.toString(16)}</text>`;
+    });
+
+    // Curve coordinates
+    const stepX = plotW / (pts.length - 1);
+    const coords = pts.map((p, i) => `${(padL + i * stepX).toFixed(1)},${yFor(p.entropy).toFixed(1)}`);
     const polyPoints = coords.join(" ");
-    const areaPoints = `${padX},${h - padY} ${polyPoints} ${(padX + (pts.length - 1) * stepX).toFixed(1)},${h - padY}`;
-    const y7 = (h - padY - (7 / 8) * (h - padY * 2)).toFixed(1);
-    svg = `
-      <svg class="entropy-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
-        <line x1="0" y1="${y7}" x2="${w}" y2="${y7}" stroke="#7f1d1d" stroke-dasharray="4 4" stroke-width="1"/>
-        <polygon points="${areaPoints}" fill="rgba(96,165,250,0.14)"/>
-        <polyline points="${polyPoints}" fill="none" stroke="#60a5fa" stroke-width="1.6"/>
-        <text x="8" y="${Number(y7) - 3}" fill="#f87171" font-size="9" font-family="monospace">7.0 (packed threshold)</text>
-      </svg>`;
+    const areaPoints = `${padL},${(padT + plotH).toFixed(1)} ${polyPoints} ${(padL + plotW).toFixed(1)},${(padT + plotH).toFixed(1)}`;
+    const y7 = yFor(7.0).toFixed(1);
+
+    curveSvg = `
+      <svg class="entropy-svg" id="entropy-curve-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+        ${secBands}
+        ${gridLines}
+        <line x1="${padL}" y1="${y7}" x2="${w - padR}" y2="${y7}" stroke="#f87171" stroke-opacity="0.55" stroke-dasharray="4 3" stroke-width="1"/>
+        <text x="${padL + 6}" y="${(Number(y7) - 4).toFixed(1)}" fill="#f87171" fill-opacity="0.85" font-size="9" font-family="monospace">7.0 packed threshold</text>
+        <polygon points="${areaPoints}" fill="rgba(228,228,231,0.08)"/>
+        <polyline points="${polyPoints}" fill="none" stroke="#d4d4d8" stroke-width="1.6"/>
+        <line id="ent-cross-x" x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="#e4e4e7" stroke-opacity="0.4" stroke-width="1" style="display:none"/>
+        <circle id="ent-cross-dot" cx="${padL}" cy="${padT}" r="3.2" fill="#e4e4e7" stroke="#0c0c0e" stroke-width="1.2" style="display:none"/>
+      </svg>
+      <div class="entropy-tooltip">
+        <span id="ent-hover-info">Hover over the graph to inspect block offset &amp; entropy. Click to jump to Hex.</span>
+        <span>Block size: ${formatBytes(prof.block_size || 0)} (${pts.length} samples)</span>
+      </div>
+      ${legendHtml}`;
   }
 
-  const sections = r.sections || [];
+  // 2. 256-Byte Frequency Distribution Histogram (matte zinc tonal palette)
+  const hist = prof.byte_histogram || [];
+  let histSvg = "";
+  if (hist.length === 256) {
+    const w = 720;
+    const h = 150;
+    const padL = 38;
+    const padR = 14;
+    const padT = 12;
+    const padB = 24;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    const maxVal = Math.max(1, ...hist);
+    const barW = plotW / 256;
+    let bars = "";
+    for (let b = 0; b < 256; b++) {
+      const val = hist[b] || 0;
+      const bh = (Math.log1p(val) / Math.log1p(maxVal)) * plotH;
+      const x = (padL + b * barW).toFixed(2);
+      const y = (padT + plotH - bh).toFixed(1);
+      const col = b === 0 ? "#52525b" : b >= 32 && b <= 126 ? "#a1a1aa" : b >= 128 ? "#d4d4d8" : "#71717a";
+      bars += `<rect x="${x}" y="${y}" width="${Math.max(1, barW - 0.3).toFixed(2)}" height="${bh.toFixed(1)}" fill="${col}" fill-opacity="0.82"/>`;
+    }
+    let ticks = "";
+    [0, 32, 64, 96, 128, 160, 192, 224, 255].forEach((b) => {
+      const x = (padL + (b / 255) * plotW).toFixed(1);
+      ticks += `<text x="${x}" y="${h - 7}" text-anchor="middle" fill="#6e6e78" font-size="9" font-family="monospace">0x${b.toString(16).padStart(2, "0")}</text>`;
+    });
+    const bc = prof.byte_classes || {};
+    histSvg = `
+      <svg class="entropy-hist-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+        <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="#25252b" stroke-width="1"/>
+        ${bars}
+        ${ticks}
+        <text x="${padL - 5}" y="${padT + 8}" text-anchor="end" fill="#6e6e78" font-size="8.5" font-family="monospace">log</text>
+      </svg>
+      <div class="entropy-legend">
+        <span class="entropy-legend-item"><span class="entropy-swatch" style="background:#52525b"></span>NULL (0x00): ${bc.null ?? 0}%</span>
+        <span class="entropy-legend-item"><span class="entropy-swatch" style="background:#71717a"></span>Control: ${bc.control ?? 0}%</span>
+        <span class="entropy-legend-item"><span class="entropy-swatch" style="background:#a1a1aa"></span>ASCII (0x20-0x7E): ${bc.ascii ?? 0}%</span>
+        <span class="entropy-legend-item"><span class="entropy-swatch" style="background:#d4d4d8"></span>High (0x80-0xFF): ${bc.high ?? 0}%</span>
+      </div>`;
+  }
+
+  // 3. Per-Section Entropy Bars
   const secBars = sections.length
     ? sections
         .map((s) => {
           const pct = Math.min(100, Math.round((s.entropy / 8) * 100));
           const cls = s.entropy >= 7.0 ? "high" : s.entropy >= 6.2 ? "med" : "";
+          const tag = s.entropy >= 7.0 ? "Packed" : s.entropy >= 6.2 ? "Compressed" : "Normal";
           return `
             <div class="entropy-bar-row">
               <span>${escapeHtml(s.name)}</span>
               <div class="entropy-bar-track"><div class="entropy-bar-fill ${cls}" style="width:${pct}%"></div></div>
               <span>${s.entropy.toFixed(4)}</span>
+              <span class="muted">${tag}</span>
             </div>`;
         })
         .join("")
@@ -871,13 +969,82 @@ function renderEntropy(r) {
 
   $("#insp-entropy-body").innerHTML = `
     <div class="activity-block">
-      <div class="pane-head">File Entropy Profile — Overall: ${prof.overall} (${escapeHtml(prof.status)})</div>
-      <div class="entropy-chart-wrap">${svg || `<div class="empty-line">Not enough data for entropy graph.</div>`}</div>
+      <div class="pane-head">Entropy Overview — ${escapeHtml(prof.status)}</div>
+      <div class="entropy-stats-row">
+        <div class="entropy-stat"><span class="k">Overall</span><span class="v">${Number(prof.overall || 0).toFixed(4)} / 8.0</span></div>
+        <div class="entropy-stat"><span class="k">Min Block</span><span class="v">${Number(prof.min || 0).toFixed(4)}</span></div>
+        <div class="entropy-stat"><span class="k">Max Block</span><span class="v">${Number(prof.max || 0).toFixed(4)}</span></div>
+        <div class="entropy-stat"><span class="k">File Size</span><span class="v">${formatBytes(r.size || 0)}</span></div>
+      </div>
+      <div class="entropy-chart-wrap">${curveSvg || `<div class="empty-line">Not enough data for entropy graph.</div>`}</div>
+    </div>
+    <div class="activity-block">
+      <div class="pane-head">Byte Frequency Distribution (0x00 – 0xFF, Log Scale)</div>
+      <div class="entropy-chart-wrap">${histSvg || `<div class="empty-line">No byte histogram available.</div>`}</div>
     </div>
     <div class="activity-block">
       <div class="pane-head">Per-Section Entropy (0.0 – 8.0)</div>
       <div>${secBars}</div>
     </div>`;
+
+  // Interactive hover & click-to-Hex binding on the entropy curve SVG
+  const svgEl = $("#entropy-curve-svg");
+  if (svgEl && pts.length > 1) {
+    const padL = 38;
+    const padR = 14;
+    const padT = 14;
+    const padB = 26;
+    const w = 720;
+    const h = 210;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    const crossX = $("#ent-cross-x");
+    const crossDot = $("#ent-cross-dot");
+    const hoverInfo = $("#ent-hover-info");
+    let hoveredBlock = null;
+
+    svgEl.addEventListener("mousemove", (ev) => {
+      const rect = svgEl.getBoundingClientRect();
+      const svgX = ((ev.clientX - rect.left) / rect.width) * w;
+      const frac = Math.max(0, Math.min(1, (svgX - padL) / plotW));
+      const idx = Math.round(frac * (pts.length - 1));
+      const p = pts[idx];
+      if (!p) return;
+      hoveredBlock = p;
+      const cx = padL + (idx / (pts.length - 1)) * plotW;
+      const cy = padT + plotH - (Math.max(0, Math.min(8, p.entropy)) / 8) * plotH;
+      crossX.setAttribute("x1", cx.toFixed(1));
+      crossX.setAttribute("x2", cx.toFixed(1));
+      crossX.style.display = "";
+      crossDot.setAttribute("cx", cx.toFixed(1));
+      crossDot.setAttribute("cy", cy.toFixed(1));
+      crossDot.style.display = "";
+
+      let secName = "Headers / Overlay";
+      const offDec = p.offset_dec ?? parseInt(p.offset, 16);
+      for (const s of sections) {
+        const ro = parseInt(s.raw_offset || "0", 16) || 0;
+        if (offDec >= ro && offDec < ro + (s.raw_size || 0)) {
+          secName = s.name;
+          break;
+        }
+      }
+      hoverInfo.textContent = `Offset: ${p.offset}  |  Section: ${secName}  |  Entropy: ${p.entropy.toFixed(4)} / 8.0`;
+    });
+
+    svgEl.addEventListener("mouseleave", () => {
+      crossX.style.display = "none";
+      crossDot.style.display = "none";
+      hoveredBlock = null;
+    });
+
+    svgEl.addEventListener("click", () => {
+      if (hoveredBlock) {
+        switchInspectorView("hexdump");
+        loadHexAt(hoveredBlock.offset);
+      }
+    });
+  }
 }
 
 function renderExtractor(r) {

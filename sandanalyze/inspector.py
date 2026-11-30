@@ -151,27 +151,47 @@ def calculate_entropy(data: bytes) -> float:
     return round(entropy, 4)
 
 
-def compute_entropy_profile(data: bytes, blocks: int = 64) -> dict[str, Any]:
+def compute_entropy_profile(data: bytes, blocks: int = 128) -> dict[str, Any]:
     total = len(data)
     overall = calculate_entropy(data)
     if total == 0:
-        return {"overall": 0.0, "status": "Empty", "block_size": 0, "blocks": []}
+        return {
+            "overall": 0.0,
+            "min": 0.0,
+            "max": 0.0,
+            "status": "Empty",
+            "block_size": 0,
+            "blocks": [],
+            "byte_histogram": [0] * 256,
+            "byte_classes": {"null": 0.0, "ascii": 0.0, "control": 0.0, "high": 0.0},
+        }
 
     num_blocks = min(blocks, max(1, total))
     block_size = max(1, total // num_blocks)
     points: list[dict[str, Any]] = []
+    ent_vals: list[float] = []
     for i in range(num_blocks):
         start = i * block_size
         end = total if i == num_blocks - 1 else min(total, start + block_size)
         chunk = data[start:end]
+        e = calculate_entropy(chunk)
+        ent_vals.append(e)
         points.append(
             {
                 "index": i,
                 "offset": f"0x{start:08x}",
+                "offset_dec": start,
                 "size": len(chunk),
-                "entropy": calculate_entropy(chunk),
+                "entropy": e,
             }
         )
+
+    counts = Counter(data)
+    hist = [counts.get(b, 0) for b in range(256)]
+    null_cnt = hist[0]
+    ascii_cnt = sum(hist[32:127])
+    high_cnt = sum(hist[128:256])
+    ctrl_cnt = total - null_cnt - ascii_cnt - high_cnt
 
     if overall >= 7.2:
         status = "Packed / Encrypted (High Entropy)"
@@ -182,9 +202,18 @@ def compute_entropy_profile(data: bytes, blocks: int = 64) -> dict[str, Any]:
 
     return {
         "overall": overall,
+        "min": round(min(ent_vals), 4) if ent_vals else 0.0,
+        "max": round(max(ent_vals), 4) if ent_vals else 0.0,
         "status": status,
         "block_size": block_size,
         "blocks": points,
+        "byte_histogram": hist,
+        "byte_classes": {
+            "null": round(null_cnt * 100.0 / total, 2),
+            "ascii": round(ascii_cnt * 100.0 / total, 2),
+            "control": round(ctrl_cnt * 100.0 / total, 2),
+            "high": round(high_cnt * 100.0 / total, 2),
+        },
     }
 
 
