@@ -1396,30 +1396,34 @@ function renderCfgGraph(data) {
   $("#cfg-fit-btn").addEventListener("click", fitCfgToViewport);
 })();
 
-/* AI Assistant (MCP-Connected, .env-only credentials) */
-const AI_CFG_KEY = "sandanalyze_ai_cfg_v2";
+/* AI Assistant (MCP-Connected, .env-only credentials, auto model list) */
+const AI_CFG_KEY = "sandanalyze_ai_cfg_v3";
 let aiProviders = [];
+let aiSavedModels = {};
 
 function loadAiSettings() {
   try {
     const cfg = JSON.parse(localStorage.getItem(AI_CFG_KEY) || "{}");
+    aiSavedModels = cfg.models || {};
     if (cfg.provider && $("#ai-provider").querySelector(`option[value="${cfg.provider}"]`)) {
       $("#ai-provider").value = cfg.provider;
     }
-    if (cfg.model) $("#ai-model").value = cfg.model;
   } catch {
     // ignore
   }
-  updateAiProviderStatus();
+  fetchProviderModels();
 }
 
 function saveAiSettings() {
+  const pid = $("#ai-provider").value;
+  const model = $("#ai-model").value;
+  if (pid && model) aiSavedModels[pid] = model;
   try {
     localStorage.setItem(
       AI_CFG_KEY,
       JSON.stringify({
-        provider: $("#ai-provider").value,
-        model: $("#ai-model").value.trim(),
+        provider: pid,
+        models: aiSavedModels,
       })
     );
   } catch {
@@ -1427,25 +1431,52 @@ function saveAiSettings() {
   }
 }
 
-function updateAiProviderStatus() {
+async function fetchProviderModels() {
   const pid = $("#ai-provider").value;
   const p = aiProviders.find((x) => x.id === pid);
-  const el = $("#ai-provider-status");
-  if (!p) {
-    el.textContent = "";
-    return;
+  const statusEl = $("#ai-provider-status");
+  const modelSel = $("#ai-model");
+  if (!pid) return;
+
+  modelSel.innerHTML = `<option value="">Loading models...</option>`;
+  statusEl.textContent = p ? `${p.label}: fetching models...` : "Fetching models...";
+
+  try {
+    const res = await api(`/api/ai/models/${encodeURIComponent(pid)}`);
+    const models = res.models || [];
+    if (!models.length) {
+      modelSel.innerHTML = `<option value="">No models available</option>`;
+      statusEl.textContent = res.error ? `${p?.label || pid}: ${res.error}` : `${p?.label || pid}: no models returned`;
+      return;
+    }
+
+    modelSel.innerHTML = models
+      .map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`)
+      .join("");
+
+    const preferred = aiSavedModels[pid];
+    if (preferred && models.includes(preferred)) {
+      modelSel.value = preferred;
+    } else if (res.default_model && models.includes(res.default_model)) {
+      modelSel.value = res.default_model;
+    }
+    saveAiSettings();
+
+    statusEl.textContent = res.error
+      ? `${p?.label || pid}: ${res.error} (fallback)`
+      : `${p?.label || pid}: ${models.length} models loaded`;
+  } catch (err) {
+    modelSel.innerHTML = `<option value="">Failed to load</option>`;
+    statusEl.textContent = `${p?.label || pid}: ${err.message}`;
   }
-  $("#ai-model").placeholder = p.default_model || "Default from .env";
-  el.textContent = p.configured
-    ? `${p.label}: ready (${p.default_model})`
-    : `${p.label}: missing ${p.key_env} in .env`;
 }
 
 $("#ai-provider").addEventListener("change", () => {
   saveAiSettings();
-  updateAiProviderStatus();
+  fetchProviderModels();
 });
 $("#ai-model").addEventListener("change", saveAiSettings);
+$("#ai-refresh-models").addEventListener("click", fetchProviderModels);
 
 $("#ai-settings-toggle").addEventListener("click", () => {
   $("#ai-settings-panel").classList.toggle("hidden");
@@ -1490,10 +1521,23 @@ async function loadMcpTools() {
   }
 }
 
-function appendAiMessage(role, text, toolCalls = []) {
+function appendAiMessage(role, text, toolCalls = [], thinking = []) {
   const box = $("#ai-messages");
   const empty = box.querySelector(".empty-line");
   if (empty) empty.remove();
+
+  if (thinking && thinking.length) {
+    thinking.forEach((step, idx) => {
+      const det = document.createElement("details");
+      det.className = "ai-thinking";
+      det.open = true;
+      det.innerHTML = `
+        <summary>Thinking${thinking.length > 1 ? ` #${idx + 1}` : ""}</summary>
+        <pre>${escapeHtml(step)}</pre>
+      `;
+      box.appendChild(det);
+    });
+  }
 
   if (toolCalls && toolCalls.length) {
     for (const tc of toolCalls) {
@@ -1541,7 +1585,7 @@ async function sendAiPrompt(promptText) {
 
     const reply = res.reply || "(no response)";
     state.aiMessages.push({ role: "assistant", content: reply });
-    appendAiMessage("assistant", reply, res.tool_calls || []);
+    appendAiMessage("assistant", reply, res.tool_calls || [], res.thinking || []);
 
     const usedTools = (res.tool_calls || []).map((t) => t.tool);
     if (usedTools.some((t) => t.startsWith("qdb_"))) {

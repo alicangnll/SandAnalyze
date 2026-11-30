@@ -9,11 +9,20 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
 import requests
 
 from sandanalyze.mcp_server import SandAnalyzeMCP
+
+THINK_TAG_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL | re.IGNORECASE)
+
+
+def _extract_think_tags(text: str) -> tuple[str, list[str]]:
+    thoughts = [m.strip() for m in THINK_TAG_RE.findall(text or "") if m.strip()]
+    cleaned = THINK_TAG_RE.sub("", text or "").strip()
+    return cleaned, thoughts
 
 SYSTEM_PROMPT = (
     "You are SandAnalyze AI, a reverse-engineering and malware analysis assistant connected to "
@@ -201,6 +210,89 @@ def get_providers_status() -> list[dict[str, Any]]:
     return result
 
 
+def list_provider_models(provider_id: str) -> dict[str, Any]:
+    """Fetch available model IDs live from the provider's API using `.env` credentials."""
+    load_dotenv()
+    pid = (provider_id or "openai").lower()
+    meta = _all_providers().get(pid)
+    if not meta:
+        raise ValueError(f"Unsupported provider: {pid}")
+
+    key_env = meta["key_env"]
+    api_key = _get_env_val(meta, "key_env", "alt_key_env") if key_env else ""
+    base_url = (_get_env_val(meta, "base_url_env", "alt_base_url_env") or meta["default_base_url"]).rstrip("/")
+    proto_env = meta.get("protocol_env", "")
+    proto = (os.environ.get(proto_env, "").strip().lower() if proto_env else "") or meta["protocol"]
+    default_model = _get_env_val(meta, "model_env", "alt_model_env") or meta["default_model"]
+
+    if key_env and not api_key and not meta.get("optional_key"):
+        return {
+            "provider": pid,
+            "models": [],
+            "default_model": default_model,
+            "error": f"Missing {key_env} in .env",
+        }
+    if not base_url:
+        return {"provider": pid, "models": [], "default_model": default_model, "error": "Missing Base URL in .env"}
+
+    models: list[str] = []
+    try:
+        if proto == "anthropic":
+            headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
+            resp = requests.get(f"{base_url}/models", headers=headers, timeout=15)
+            resp.raise_for_status()
+            for item in resp.json().get("data", []):
+                if isinstance(item, dict) and item.get("id"):
+                    models.append(str(item["id"]))
+        elif proto == "gemini":
+            resp = requests.get(f"{base_url}/models", params={"key": api_key}, timeout=15)
+            resp.raise_for_status()
+            for item in resp.json().get("models", []):
+                if not isinstance(item, dict):
+                    continue
+                methods = item.get("supportedGenerationMethods") or []
+                if methods and "generateContent" not in methods:
+                    continue
+                name = str(item.get("name", ""))
+                if name.startswith("models/"):
+                    name = name[len("models/") :]
+                if name:
+                    models.append(name)
+        else:
+            # OpenAI-compatible (/models) with Ollama /api/tags fallback
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+            resp = requests.get(f"{base_url}/models", headers=headers, timeout=15)
+            if resp.status_code == 200:
+                payload = resp.json()
+                for item in payload.get("data", []) if isinstance(payload, dict) else []:
+                    if isinstance(item, dict) and item.get("id"):
+                        models.append(str(item["id"]))
+            elif pid == "ollama":
+                ollama_root = base_url[:-3] if base_url.endswith("/v1") else base_url
+                r2 = requests.get(f"{ollama_root}/api/tags", timeout=10)
+                r2.raise_for_status()
+                for item in r2.json().get("models", []):
+                    if isinstance(item, dict) and item.get("name"):
+                        models.append(str(item["name"]))
+            else:
+                resp.raise_for_status()
+    except Exception as exc:
+        return {
+            "provider": pid,
+            "models": [default_model] if default_model else [],
+            "default_model": default_model,
+            "error": str(exc),
+        }
+
+    unique_models = sorted(dict.fromkeys(models))
+    return {
+        "provider": pid,
+        "models": unique_models,
+        "default_model": unique_models[0] if (unique_models and default_model not in unique_models) else default_model,
+        "error": None,
+    }
+
+
 def _mcp_tools_to_openai(mcp_tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         {
@@ -271,6 +363,7 @@ def _chat_openai_compatible(
 
     convo = [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
     tool_trace: list[dict[str, Any]] = []
+    thinking_steps: list[str] = []
 
     for _ in range(max_steps):
         payload: dict[str, Any] = {
@@ -286,9 +379,18 @@ def _chat_openai_compatible(
         msg = data["choices"][0]["message"]
         convo.append(msg)
 
+        for rkey in ("reasoning_content", "reasoning"):
+            rval = msg.get(rkey)
+            if isinstance(rval, str) and rval.strip():
+                thinking_steps.append(rval.strip())
+
+        raw_content = msg.get("content") or ""
+        cleaned_content, tag_thoughts = _extract_think_tags(raw_content)
+        thinking_steps.extend(tag_thoughts)
+
         tool_calls = msg.get("tool_calls") or []
         if not tool_calls:
-            return {"reply": msg.get("content") or "", "tool_calls": tool_trace}
+            return {"reply": cleaned_content, "thinking": thinking_steps, "tool_calls": tool_trace}
 
         for tc in tool_calls:
             fn = tc.get("function") or {}
@@ -316,7 +418,7 @@ def _chat_openai_compatible(
                 }
             )
 
-    return {"reply": "Reached maximum MCP tool call steps.", "tool_calls": tool_trace}
+    return {"reply": "Reached maximum MCP tool call steps.", "thinking": thinking_steps, "tool_calls": tool_trace}
 
 
 def _chat_anthropic(
@@ -342,6 +444,7 @@ def _chat_anthropic(
         for m in messages
     ]
     tool_trace: list[dict[str, Any]] = []
+    thinking_steps: list[str] = []
 
     for _ in range(max_steps):
         payload = {
@@ -358,10 +461,16 @@ def _chat_anthropic(
         blocks = data.get("content") or []
         convo.append({"role": "assistant", "content": blocks})
 
+        for b in blocks:
+            if b.get("type") == "thinking" and b.get("thinking"):
+                thinking_steps.append(str(b["thinking"]).strip())
+
         tool_uses = [b for b in blocks if b.get("type") == "tool_use"]
         if not tool_uses:
-            text_parts = [b.get("text", "") for b in blocks if b.get("type") == "text"]
-            return {"reply": "\n".join(text_parts).strip(), "tool_calls": tool_trace}
+            raw_text = "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+            cleaned, tag_thoughts = _extract_think_tags(raw_text)
+            thinking_steps.extend(tag_thoughts)
+            return {"reply": cleaned, "thinking": thinking_steps, "tool_calls": tool_trace}
 
         tool_results = []
         for tu in tool_uses:
@@ -386,7 +495,7 @@ def _chat_anthropic(
             )
         convo.append({"role": "user", "content": tool_results})
 
-    return {"reply": "Reached maximum MCP tool call steps.", "tool_calls": tool_trace}
+    return {"reply": "Reached maximum MCP tool call steps.", "thinking": thinking_steps, "tool_calls": tool_trace}
 
 
 def _chat_gemini(
@@ -406,6 +515,7 @@ def _chat_gemini(
         for m in messages
     ]
     tool_trace: list[dict[str, Any]] = []
+    thinking_steps: list[str] = []
 
     for _ in range(max_steps):
         payload = {
@@ -422,10 +532,16 @@ def _chat_gemini(
         parts = content.get("parts") or []
         contents.append(content)
 
+        for p in parts:
+            if p.get("thought") and p.get("text"):
+                thinking_steps.append(str(p["text"]).strip())
+
         fn_calls = [p["functionCall"] for p in parts if "functionCall" in p]
         if not fn_calls:
-            text_parts = [p.get("text", "") for p in parts if "text" in p]
-            return {"reply": "\n".join(text_parts).strip(), "tool_calls": tool_trace}
+            raw_text = "\n".join(p.get("text", "") for p in parts if "text" in p and not p.get("thought"))
+            cleaned, tag_thoughts = _extract_think_tags(raw_text)
+            thinking_steps.extend(tag_thoughts)
+            return {"reply": cleaned, "thinking": thinking_steps, "tool_calls": tool_trace}
 
         fn_responses = []
         for fc in fn_calls:
@@ -448,7 +564,7 @@ def _chat_gemini(
 
         contents.append({"role": "user", "parts": fn_responses})
 
-    return {"reply": "Reached maximum MCP tool call steps.", "tool_calls": tool_trace}
+    return {"reply": "Reached maximum MCP tool call steps.", "thinking": thinking_steps, "tool_calls": tool_trace}
 
 
 def run_ai_chat(mcp: SandAnalyzeMCP, payload: dict[str, Any]) -> dict[str, Any]:

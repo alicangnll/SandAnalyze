@@ -681,8 +681,11 @@
                 <select id="ai-provider"></select>
               </div>
               <div class="field">
-                <label for="ai-model">Model (optional override)</label>
-                <input type="text" id="ai-model" placeholder="Default from .env" />
+                <label for="ai-model">Model (auto-fetched)</label>
+                <div style="display: flex; gap: 4px;">
+                  <select id="ai-model"></select>
+                  <button type="button" class="btn-xs" id="ai-refresh-models" title="Fetch models from API">↻</button>
+                </div>
               </div>
             </div>
             <div class="mono muted" id="ai-provider-status" style="font-size: 11px;"></div>

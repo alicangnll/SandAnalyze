@@ -8,7 +8,7 @@ from flask import Flask, jsonify, render_template, request, send_file
 from werkzeug.utils import secure_filename
 
 from sandanalyze import __version__
-from sandanalyze.ai_agent import get_providers_status, load_dotenv, run_ai_chat
+from sandanalyze.ai_agent import get_providers_status, list_provider_models, load_dotenv, run_ai_chat
 from sandanalyze.cfg import analyze_cfg
 from sandanalyze.engine import SandboxManager
 from sandanalyze.inspector import disassemble_bytes, inspect_binary
@@ -285,6 +285,14 @@ def api_ai_tools():
 @app.route("/api/ai/providers", methods=["GET"])
 def api_ai_providers():
     return jsonify({"providers": get_providers_status()})
+
+
+@app.route("/api/ai/models/<provider_id>", methods=["GET"])
+def api_ai_models(provider_id: str):
+    try:
+        return jsonify(list_provider_models(provider_id))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
 
 @app.route("/api/ai/tool-call", methods=["POST"])
