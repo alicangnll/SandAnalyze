@@ -2512,3 +2512,34 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   .workbench, .sandbox-split { grid-template-columns: 1fr; }
   .rail { border-right: none; border-bottom: 1px solid var(--border); }
 }
+
+/* Bottom Status Footer */
+.app-footer {
+  height: 24px;
+  flex-shrink: 0;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.app-footer-sep {
+  color: var(--dim);
+}
+
+.app-footer a {
+  color: var(--text);
+  text-decoration: none;
+  opacity: 0.85;
+}
+
+.app-footer a:hover {
+  text-decoration: underline;
+  opacity: 1;
+}
