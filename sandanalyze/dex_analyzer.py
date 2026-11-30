@@ -297,26 +297,40 @@ _FMT_UNITS = {
 }
 
 
-def load_dex_bytes(path: str) -> bytes | None:
-    """Return raw DEX bytes from a .dex file or classes.dex inside an .apk."""
+def load_all_dex_bytes(path: str) -> list[tuple[str, bytes]]:
+    """Return list of (dex_name, raw_bytes) from a .dex file or ALL *.dex inside an .apk."""
     if not os.path.isfile(path):
-        return None
+        return []
     with open(path, "rb") as f:
         magic = f.read(4)
     if magic == b"dex\n":
         with open(path, "rb") as f:
-            return f.read()
+            return [(os.path.basename(path), f.read())]
     if magic == b"PK\x03\x04":
         try:
             with zipfile.ZipFile(path, "r") as zf:
-                if "classes.dex" in zf.namelist():
-                    return zf.read("classes.dex")
-                for n in zf.namelist():
-                    if n.endswith(".dex"):
-                        return zf.read(n)
+                dex_names = [n for n in zf.namelist() if n.endswith(".dex") and "/" not in n]
+                if not dex_names:
+                    dex_names = [n for n in zf.namelist() if n.endswith(".dex")]
+                # Natural sort: classes.dex, classes2.dex, classes3.dex, ..., classes10.dex
+                def _dex_key(name: str) -> tuple[int, str]:
+                    base = os.path.basename(name)
+                    if base == "classes.dex":
+                        return (0, base)
+                    digits = "".join(ch for ch in base if ch.isdigit())
+                    return (int(digits) if digits else 999, base)
+
+                dex_names.sort(key=_dex_key)
+                return [(n, zf.read(n)) for n in dex_names[:16]]
         except Exception:
-            return None
-    return None
+            return []
+    return []
+
+
+def load_dex_bytes(path: str) -> bytes | None:
+    """Return primary DEX bytes from a .dex file or classes.dex inside an .apk."""
+    all_dex = load_all_dex_bytes(path)
+    return all_dex[0][1] if all_dex else None
 
 
 class DexFile:
@@ -647,25 +661,41 @@ class DexFile:
 # ---------------------------------------------------------------------------
 # Public Entry Points (used by inspector.py, cfg.py, decompiler.py)
 # ---------------------------------------------------------------------------
+def _load_multi_dex(path: str) -> list[tuple[int, str, DexFile]]:
+    out: list[tuple[int, str, DexFile]] = []
+    for idx, (dname, raw) in enumerate(load_all_dex_bytes(path)):
+        try:
+            dex = DexFile(raw)
+            for m in dex.defined_methods:
+                uid = (idx << 28) | m["insns_off"]
+                m["dex_index"] = idx
+                m["dex_name"] = dname
+                m["addr_int"] = uid
+                m["address"] = f"0x{uid:x}"
+            out.append((idx, dname, dex))
+        except Exception:
+            continue
+    return out
+
+
 def disassemble_dex_preview(path: str, max_instructions: int = 80) -> list[dict[str, str]]:
-    """Return Smali disassembly rows for Inspector -> Disasm."""
-    dex_bytes = load_dex_bytes(path)
-    if not dex_bytes:
+    """Return Smali disassembly rows across all DEX files for Inspector -> Disasm."""
+    dex_list = _load_multi_dex(path)
+    if not dex_list:
         return []
-    dex = DexFile(dex_bytes)
     rows: list[dict[str, str]] = []
-    # Prefer non-framework app methods first
+    all_methods = [(dex, m) for _, _, dex in dex_list for m in dex.defined_methods]
     ordered = sorted(
-        dex.defined_methods,
-        key=lambda m: (1 if m["full_name"].startswith(("android.", "androidx.", "kotlin.", "java.")) else 0, -m["insns_size"]),
+        all_methods,
+        key=lambda dm: (1 if dm[1]["full_name"].startswith(("android.", "androidx.", "kotlin.", "java.")) else 0, -dm[1]["insns_size"]),
     )
-    for m in ordered:
+    for dex, m in ordered:
         if len(rows) >= max_instructions:
             break
         rows.append(
             {
                 "address": m["address"],
-                "bytes": "",
+                "bytes": m.get("dex_name", ""),
                 "mnemonic": ".method",
                 "op_str": m["smali_sig"],
             }
@@ -683,20 +713,23 @@ def disassemble_dex_preview(path: str, max_instructions: int = 80) -> list[dict[
 
 
 def analyze_dex_cfg(path: str, target_addr: int | None = None) -> dict[str, Any]:
-    """Build an IDA-style Dalvik Smali Control Flow Graph for a DEX/APK method."""
-    dex_bytes = load_dex_bytes(path)
-    if not dex_bytes:
-        return {"arch": "Dalvik/Smali", "functions": [], "blocks": [], "edges": [], "block_count": 0, "edge_count": 0}
-    dex = DexFile(dex_bytes)
-    methods = sorted(
-        dex.defined_methods,
-        key=lambda m: (1 if m["full_name"].startswith(("android.", "androidx.", "kotlin.", "java.")) else 0, m["addr_int"]),
-    )
-    functions = [{"address": m["address"], "name": m["name"], "full_name": m["full_name"]} for m in methods[:120]]
-    if not methods:
+    """Build an IDA-style Dalvik Smali Control Flow Graph across all DEX files in an APK."""
+    dex_list = _load_multi_dex(path)
+    if not dex_list:
         return {"arch": "Dalvik/Smali", "functions": [], "blocks": [], "edges": [], "block_count": 0, "edge_count": 0}
 
-    active = next((m for m in methods if target_addr is not None and m["addr_int"] == target_addr), methods[0])
+    all_pairs = [(dex, m) for _, _, dex in dex_list for m in dex.defined_methods]
+    all_pairs.sort(
+        key=lambda dm: (1 if dm[1]["full_name"].startswith(("android.", "androidx.", "kotlin.", "java.")) else 0, dm[1]["addr_int"])
+    )
+    functions = [
+        {"address": m["address"], "name": m["name"], "full_name": m["full_name"], "dex": m.get("dex_name", "classes.dex")}
+        for _, m in all_pairs[:200]
+    ]
+    if not all_pairs:
+        return {"arch": "Dalvik/Smali", "functions": [], "blocks": [], "edges": [], "block_count": 0, "edge_count": 0}
+
+    dex, active = next(((d, m) for d, m in all_pairs if target_addr is not None and m["addr_int"] == target_addr), all_pairs[0])
     insns = dex.disassemble_method(active, max_insns=250)
     if not insns:
         return {"arch": "Dalvik/Smali", "active_function": {"address": active["address"], "name": active["name"]}, "functions": functions, "blocks": [], "edges": [], "block_count": 0, "edge_count": 0}
@@ -816,9 +849,11 @@ def decompile_dex_method(
     if active_fn["address"].lower() in renames:
         active_fn["name"] = renames[active_fn["address"].lower()]
 
-    dex_bytes = load_dex_bytes(path)
-    dex = DexFile(dex_bytes) if dex_bytes else None
-    m_meta = next((m for m in (dex.defined_methods if dex else []) if m["address"].lower() == active_fn["address"].lower()), None)
+    dex_list = _load_multi_dex(path)
+    m_meta = next(
+        (m for _, _, d in dex_list for m in d.defined_methods if m["address"].lower() == active_fn["address"].lower()),
+        None,
+    )
 
     ret_java = _pretty_type(m_meta["ret_type"]) if m_meta else "void"
     params_java = ", ".join(f"{_pretty_type(pt)} p{i}" for i, pt in enumerate(m_meta["params"])) if m_meta else ""

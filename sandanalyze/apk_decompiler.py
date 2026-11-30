@@ -16,7 +16,7 @@ import struct
 import zipfile
 from typing import Any
 
-from sandanalyze.dex_analyzer import DexFile, _pretty_type, _read_uleb128, load_dex_bytes
+from sandanalyze.dex_analyzer import DexFile, _pretty_type, _read_uleb128, load_all_dex_bytes
 
 
 # ---------------------------------------------------------------------------
@@ -563,27 +563,34 @@ def decompile_apk_project(path: str, selected_file: str | None = None) -> dict[s
                 manifest_xml = decode_axml(zf.read("AndroidManifest.xml"))
                 files_index.append({"path": "AndroidManifest.xml", "kind": "xml", "methods": 0})
 
-    dex_bytes = load_dex_bytes(path)
-    if not dex_bytes:
-        raise ValueError("No classes.dex found inside file")
+    all_dex = load_all_dex_bytes(path)
+    if not all_dex:
+        raise ValueError("No *.dex found inside file")
 
-    dex = DexFile(dex_bytes)
-    classes = _parse_full_classes(dex, max_classes=150)
-    cls_by_path: dict[str, dict[str, Any]] = {}
-    for c in classes:
-        cls_by_path[c["file_path"]] = c
-        files_index.append({"path": c["file_path"], "kind": "java", "methods": len(c["methods"])})
+    cls_by_path: dict[str, tuple[DexFile, dict[str, Any]]] = {}
+    total_methods = 0
+    for _dname, dex_bytes in all_dex:
+        try:
+            dex = DexFile(dex_bytes)
+        except Exception:
+            continue
+        for c in _parse_full_classes(dex, max_classes=150):
+            if c["file_path"] not in cls_by_path:
+                cls_by_path[c["file_path"]] = (dex, c)
+                total_methods += len(c["methods"])
+                files_index.append({"path": c["file_path"], "kind": "java", "methods": len(c["methods"])})
 
-    # Choose which file to render
+    ordered_paths = list(cls_by_path.keys())
     target = selected_file
     if not target or (target != "AndroidManifest.xml" and target not in cls_by_path):
-        target = classes[0]["file_path"] if classes else ("AndroidManifest.xml" if manifest_xml else "")
+        target = ordered_paths[0] if ordered_paths else ("AndroidManifest.xml" if manifest_xml else "")
 
     if target == "AndroidManifest.xml" and manifest_xml is not None:
         source = manifest_xml
         lang = "xml"
     elif target in cls_by_path:
-        source = _render_java_class(dex, cls_by_path[target])
+        dex_inst, cls_obj = cls_by_path[target]
+        source = _render_java_class(dex_inst, cls_obj)
         lang = "java"
     else:
         source = "// No decompilable Java classes found."
@@ -591,8 +598,9 @@ def decompile_apk_project(path: str, selected_file: str | None = None) -> dict[s
 
     return {
         "filename": os.path.basename(path),
-        "class_count": len(classes),
-        "method_count": sum(len(c["methods"]) for c in classes),
+        "dex_count": len(all_dex),
+        "class_count": len(cls_by_path),
+        "method_count": total_methods,
         "files": files_index,
         "active_file": target,
         "language": lang,
@@ -601,12 +609,13 @@ def decompile_apk_project(path: str, selected_file: str | None = None) -> dict[s
 
 
 def export_apk_java_zip(path: str) -> tuple[str, bytes]:
-    """Export the full decompiled APK Java project (Manifest + all .java files) as a ZIP."""
+    """Export the full decompiled APK Java project (Manifest + all .java from all DEXes) as a ZIP."""
     if not os.path.isfile(path):
         raise FileNotFoundError(f"File not found: {path}")
 
     base = os.path.splitext(os.path.basename(path))[0]
     buf = io.BytesIO()
+    seen_paths: set[str] = set()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as out_zf:
         with open(path, "rb") as f:
             magic = f.read(4)
@@ -614,9 +623,14 @@ def export_apk_java_zip(path: str) -> tuple[str, bytes]:
             with zipfile.ZipFile(path, "r") as in_zf:
                 if "AndroidManifest.xml" in in_zf.namelist():
                     out_zf.writestr("AndroidManifest.xml", decode_axml(in_zf.read("AndroidManifest.xml")))
-        dex_bytes = load_dex_bytes(path)
-        if dex_bytes:
-            dex = DexFile(dex_bytes)
+        for _dname, dex_bytes in load_all_dex_bytes(path):
+            try:
+                dex = DexFile(dex_bytes)
+            except Exception:
+                continue
             for cls in _parse_full_classes(dex, max_classes=300):
+                if cls["file_path"] in seen_paths:
+                    continue
+                seen_paths.add(cls["file_path"])
                 out_zf.writestr(cls["file_path"], _render_java_class(dex, cls))
     return f"{base}_java_src.zip", buf.getvalue()

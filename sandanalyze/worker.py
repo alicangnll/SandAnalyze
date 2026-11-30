@@ -542,18 +542,12 @@ def _run_qiling(config: dict[str, Any]) -> int:
                         print(f"[*] Switching emulation ABI to {chosen_lib['abi']} ({'64-bit' if is_64 else '32-bit'})", flush=True)
 
                 if chosen_lib is None:
-                    # Deep Dalvik DEX behavioral & API call analysis so Sandbox APIs/Alerts/IOCs tabs are populated
+                    # Deep Multi-DEX behavioral & API call analysis so Sandbox APIs/Alerts/IOCs tabs are populated
                     try:
-                        from sandanalyze.dex_analyzer import DexFile, load_dex_bytes
+                        from sandanalyze.dex_analyzer import DexFile, load_all_dex_bytes
 
-                        dex_bytes = load_dex_bytes(src)
-                        if dex_bytes:
-                            dex = DexFile(dex_bytes)
-                            print(
-                                f"[+] Parsed classes.dex | Methods={len(dex.defined_methods)} | "
-                                f"MethodRefs={len(dex.methods)} | Strings={len(dex.strings)}",
-                                flush=True,
-                            )
+                        all_dex = load_all_dex_bytes(src)
+                        if all_dex:
                             sensitive_markers = [
                                 ("Runtime;->exec", "process_exec", "high"),
                                 ("ProcessBuilder", "process_exec", "high"),
@@ -570,29 +564,36 @@ def _run_qiling(config: dict[str, Any]) -> int:
                                 ("android/app/Activity;->onCreate", "activity_lifecycle", "info"),
                             ]
                             seen_refs: set[str] = set()
-                            for mref in dex.methods:
-                                sig = mref["smali_sig"]
-                                for needle, tag, sev in sensitive_markers:
-                                    if needle in sig and sig not in seen_refs:
-                                        seen_refs.add(sig)
-                                        report["apis"].append({
-                                            "api": sig,
-                                            "args": {"category": tag},
-                                            "ret_val": mref["ret_type"],
-                                            "pc": "classes.dex",
-                                            "context": "dalvik_dex",
-                                        })
-                                        if sev in ("high", "medium"):
-                                            report["alerts"].append({"severity": sev, "type": tag, "detail": sig})
-                                        print(f"[=] DEX API [{tag}]: {sig}", flush=True)
+                            logged_methods = 0
+                            for dname, dex_bytes in all_dex:
+                                dex = DexFile(dex_bytes)
+                                print(
+                                    f"[+] Parsed {dname} | Methods={len(dex.defined_methods)} | "
+                                    f"MethodRefs={len(dex.methods)} | Strings={len(dex.strings)}",
+                                    flush=True,
+                                )
+                                for mref in dex.methods:
+                                    sig = mref["smali_sig"]
+                                    for needle, tag, sev in sensitive_markers:
+                                        if needle in sig and sig not in seen_refs:
+                                            seen_refs.add(sig)
+                                            report["apis"].append({
+                                                "api": sig,
+                                                "args": {"category": tag, "dex": dname},
+                                                "ret_val": mref["ret_type"],
+                                                "pc": dname,
+                                                "context": "dalvik_dex",
+                                            })
+                                            if sev in ("high", "medium"):
+                                                report["alerts"].append({"severity": sev, "type": tag, "detail": f"{dname}: {sig}"})
+                                            print(f"[=] DEX API [{tag}] ({dname}): {sig}", flush=True)
+                                            break
+                                for am in dex.defined_methods:
+                                    if logged_methods >= 20:
                                         break
-                            # Log top app methods discovered
-                            app_methods = [
-                                m for m in dex.defined_methods
-                                if not m["full_name"].startswith(("android.", "androidx.", "kotlin.", "java."))
-                            ][:15]
-                            for am in app_methods:
-                                print(f"[+] App Method: {am['smali_sig']} @ {am['address']}", flush=True)
+                                    if not am["full_name"].startswith(("android.", "androidx.", "kotlin.", "java.")):
+                                        print(f"[+] App Method ({dname}): {am['smali_sig']} @ {am['address']}", flush=True)
+                                        logged_methods += 1
                     except Exception as dex_exc:
                         print(f"[!] DEX analysis note: {dex_exc}", flush=True)
 
