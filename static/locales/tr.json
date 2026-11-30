@@ -572,5 +572,8 @@
   "subtip.tls": "TLS ve Dönen Çağrılar (Callbacks): TLS Callback fonksiyonları normal Giriş Noktasından (main) ÖNCE çalışır. Zararlılar anti-debug kontrollerini sıkça buraya gizler.",
   "subtip.elf": "ELF Yapısı: Linux/BSD/Android yerel dosya biçimidir. ELF Header mimariyi, Program Headers RAM segmentlerini (PT_LOAD), Dynamic bağlı kütüphaneleri, Symbols ise fonksiyon adlarını gösterir.",
   "subtip.macho": "Mach-O Yapısı: macOS/iOS yerel dosya biçimidir. Load Commands segmentleri (__TEXT, __DATA), giriş noktasını (LC_MAIN), kod imzasını ve bağlı dylib kütüphanelerini tanımlar.",
-  "subtip.apk_java": "APK -> Java Projesi: Android Multi-DEX bayt kodunu (classes.dex, classes2.dex...) okunabilir Java sınıflarına çevirir ve ikili AndroidManifest.xml dosyasını (izinler, aktiviteler) çözer. Tüm projeyi .zip olarak indirebilirsiniz."
+  "subtip.apk_java": "APK -> Java Projesi: Android Multi-DEX bayt kodunu (classes.dex, classes2.dex...) okunabilir Java sınıflarına çevirir ve ikili AndroidManifest.xml dosyasını (izinler, aktiviteler) çözer. Tüm projeyi .zip olarak indirebilirsiniz.",
+  "err.unpack_failed": "Paket açma / ayıklama başarısız",
+  "err.not_upx": "Bu dosya UPX ile paketlenmemiş (UPX! başlığı veya UPX0/UPX1 bölümü yok). Gömülü payload çıkarmak için 'Gömülü PE / ZIP Oy' butonunu veya dinamik çözüm için Sandbox'ı kullanın.",
+  "err.upx_nonstandard": "UPX imzası tespit edildi ancak bu dosya değiştirilmiş/standart dışı bir UPX stub kullanıyor. Açılmış davranışını yakalamak için ReverseEasy Sandbox'ta çalıştırın."
 }

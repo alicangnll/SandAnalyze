@@ -572,5 +572,8 @@
   "subtip.tls": "TLS (Thread Local Storage) & Callbacks: Code registered in TLS Callbacks executes BEFORE the normal Entry Point (main). Malware frequently hides anti-debugging checks inside TLS callbacks.",
   "subtip.elf": "ELF Structure: Linux/BSD/Android native binary format. ELF Header defines CPU/ABI, Program Headers describe RAM segments (PT_LOAD), Dynamic lists shared libraries (DT_NEEDED), and Symbols list function/variable names.",
   "subtip.macho": "Mach-O Structure: macOS/iOS native binary format. Load Commands configure segments (__TEXT, __DATA), entry point (LC_MAIN), code signature, and linked dynamic libraries (dylibs).",
-  "subtip.apk_java": "APK -> Java Project: Decompiles Android Multi-DEX bytecode (classes.dex, classes2.dex...) into readable Java class files and decodes the binary AndroidManifest.xml (permissions, activities, services). Export the full project as a .zip."
+  "subtip.apk_java": "APK -> Java Project: Decompiles Android Multi-DEX bytecode (classes.dex, classes2.dex...) into readable Java class files and decodes the binary AndroidManifest.xml (permissions, activities, services). Export the full project as a .zip.",
+  "err.unpack_failed": "Unpack / Carve failed",
+  "err.not_upx": "This binary is not UPX-packed (no UPX! header or UPX0/UPX1 sections). Use 'Carve Embedded PEs / ZIPs' to extract embedded payloads or run it in Sandbox.",
+  "err.upx_nonstandard": "UPX signature detected, but this binary uses a modified UPX stub. Run it in ReverseEasy Sandbox to capture unpacked behavior."
 }

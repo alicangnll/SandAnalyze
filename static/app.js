@@ -2975,10 +2975,17 @@ function renderXrefs() {
 $("#xrefs-filter").addEventListener("input", renderXrefs);
 $("#xrefs-reload-btn").addEventListener("click", () => state.selectedSample && loadXrefs(state.selectedSample));
 
+function translateBackendError(msg) {
+  const s = String(msg || "");
+  if (/not UPX-packed/i.test(s)) return t("err.not_upx", s);
+  if (/modified UPX stub/i.test(s)) return t("err.upx_nonstandard", s);
+  return s;
+}
+
 /* UPX Unpack & Payload Carver */
 async function runUnpackAction(action) {
   if (!state.selectedSample) return;
-  const label = action === "upx" ? "Running UPX unpack..." : "Carving embedded payloads...";
+  const label = `${action === "upx" ? t("btn.upx_unpack", "UPX Unpack") : t("btn.carve_payloads", "Carve Embedded PEs / ZIPs")}...`;
   $("#ext-action-status").textContent = label;
   setLoading("#subtab-extractor", true, label);
   try {
@@ -2991,8 +2998,9 @@ async function runUnpackAction(action) {
     showToast(res.message);
     if (res.extracted?.length) await loadSamples();
   } catch (err) {
-    $("#ext-action-status").textContent = err.message;
-    showToast(`Unpack/Carve failed: ${err.message}`);
+    const localized = translateBackendError(err.message);
+    $("#ext-action-status").textContent = localized;
+    showToast(`${t("err.unpack_failed", "Unpack / Carve failed")}: ${localized}`, "error");
   } finally {
     setLoading("#subtab-extractor", false);
   }

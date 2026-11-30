@@ -572,5 +572,8 @@
   "subtip.tls": "TLS e Callbacks: Código executado ANTES do Entry Point principal; frequentemente usado para anti-debug.",
   "subtip.elf": "Estrutura ELF: Formato nativo Linux/Android (cabeçalho ELF, segmentos PT_LOAD, bibliotecas dinâmicas, símbolos).",
   "subtip.macho": "Estrutura Mach-O: Formato nativo macOS/iOS (comandos de carga, segmentos __TEXT/__DATA, dylibs).",
-  "subtip.apk_java": "APK -> Java: Descompila Multi-DEX para classes Java e decodifica AndroidManifest.xml binário com exportação para ZIP."
+  "subtip.apk_java": "APK -> Java: Descompila Multi-DEX para classes Java e decodifica AndroidManifest.xml binário com exportação para ZIP.",
+  "err.unpack_failed": "Falha ao desempacotar / extrair",
+  "err.not_upx": "Este binário não está empacotado com UPX (sem cabeçalho UPX! ou seções UPX0/UPX1). Use 'Extrair PEs / ZIPs embutidos' ou execute no Sandbox.",
+  "err.upx_nonstandard": "Assinatura UPX detectada, mas o arquivo usa um stub UPX modificado. Execute no ReverseEasy Sandbox."
 }

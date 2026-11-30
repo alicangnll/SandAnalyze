@@ -572,5 +572,8 @@
   "subtip.tls": "TLS и Callbacks: Код в TLS-коллбэках выполняется ДО основной точки входа — часто используется для анти-отладки.",
   "subtip.elf": "Структура ELF: Формат Linux/Android (заголовок ELF, сегменты PT_LOAD, динамические библиотеки, символы).",
   "subtip.macho": "Структура Mach-O: Формат macOS/iOS (команды загрузки, сегменты __TEXT/__DATA, связанные dylib).",
-  "subtip.apk_java": "APK -> Java: Декомпилирует Multi-DEX в исходники Java и декодирует бинарный AndroidManifest.xml с экспортом в ZIP."
+  "subtip.apk_java": "APK -> Java: Декомпилирует Multi-DEX в исходники Java и декодирует бинарный AndroidManifest.xml с экспортом в ZIP.",
+  "err.unpack_failed": "Ошибка распаковки / извлечения",
+  "err.not_upx": "Этот файл не упакован UPX (нет заголовка UPX! и секций UPX0/UPX1). Используйте 'Извлечь встроенные PE / ZIP' или запустите в песочнице.",
+  "err.upx_nonstandard": "Обнаружена сигнатура UPX, но файл использует модифицированный загрузчик UPX. Запустите его в песочнице ReverseEasy."
 }
