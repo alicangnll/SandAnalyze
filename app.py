@@ -47,7 +47,7 @@ manager = SandboxManager(BASE_DIR)
 qdb_manager = QdbManager(BASE_DIR, manager.uploads_dir, manager.rootfs_dir)
 yara_manager = YaraManager(BASE_DIR)
 annotations_store = AnnotationsStore(BASE_DIR)
-mcp_server = SandAnalyzeMCP(manager, qdb_manager, yara_manager)
+mcp_server = SandAnalyzeMCP(manager, qdb_manager, yara_manager, annotations_store)
 
 
 @app.route("/")

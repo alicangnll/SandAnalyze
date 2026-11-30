@@ -1,26 +1,52 @@
 """SandAnalyze MCP (Model Context Protocol) JSON-RPC 2.0 Server.
 
-Exposes binary inspection, CFG analysis, sandbox emulation, and interactive QDB
-debugging as standard MCP tools. Can be served both:
-  - Over HTTP via Flask (`POST /mcp`)
-  - Over stdio (`python3 -m sandanalyze.mcp_server`)
+Exposes deep static & dynamic binary analysis capabilities as standard MCP tools:
+  - Deep PE / ELF / Mach-O / Android APK (Multi-DEX) header & structure inspection
+  - Arbitrary hex reading, byte/ASCII/UTF-16LE binary search, regex string search
+  - Multi-architecture disassembly (x86/x64/ARM/ARM64/MIPS/PowerPC/RISC-V/SPARC)
+  - Control Flow Graph (CFG), Global Call Graph, Cross-References (Xrefs)
+  - Multi-architecture Pseudo-C / Pseudo-Java Decompiler & APK -> Java Project
+  - Address conversion (File Offset <-> RVA <-> VA), Entropy/Histogram, Memory Map
+  - Binary Diff, Hex/NOP Patching, UPX Unpack & Payload Carving, Artifact Extraction
+  - Persistent Analyst Annotations (Notes, Function Renames, Bookmarks)
+  - YARA scanning, Sandbox emulation (ReverseEasy / Qiling), and QDB debugging
+
+Served both over HTTP (`POST /mcp`) and stdio (`python3 -m sandanalyze.mcp_server`).
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from typing import Any
 
 from sandanalyze import __version__
+from sandanalyze.apk_decompiler import decompile_apk_project
 from sandanalyze.cfg import analyze_cfg
+from sandanalyze.decompiler import decompile_function
 from sandanalyze.engine import SandboxManager
-from sandanalyze.inspector import disassemble_bytes, inspect_binary
+from sandanalyze.inspector import (
+    disassemble_bytes,
+    extract_artifact,
+    inspect_binary,
+    read_hex_slice,
+    search_binary,
+)
 from sandanalyze.qdb_manager import QdbManager
+from sandanalyze.re_tools import (
+    AnnotationsStore,
+    analyze_xrefs,
+    build_call_graph,
+    diff_binaries,
+    patch_binary,
+    unpack_or_carve,
+)
 from sandanalyze.yara_engine import YaraManager
 
+ALL_ARCHS = ["x86", "x86_64", "arm", "arm64", "mips", "mips64", "powerpc", "riscv32", "riscv64", "sparc"]
 
 MCP_TOOLS: list[dict[str, Any]] = [
     {
@@ -29,20 +55,120 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}, "required": []},
     },
     {
+        "name": "get_environment",
+        "description": "Get SandAnalyze runtime environment status: installed engines (Qiling, ReverseEasy, Capstone, pefile, YARA), rootfs availability, and supported sandbox profiles.",
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
         "name": "inspect_binary",
-        "description": "Perform static analysis on an uploaded binary (PE/ELF/Mach-O headers, hashes, entropy, sections, imports, entry disassembly, and top strings).",
+        "description": "Deep static inspection of PE, ELF, Mach-O, Android APK/DEX, or raw binaries. Use `detail` to drill into exact low-level structures without truncating data.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "filename": {"type": "string", "description": "Uploaded binary filename"},
-                "include_strings": {"type": "boolean", "description": "Include extracted strings (default true)"},
+                "detail": {
+                    "type": "string",
+                    "enum": [
+                        "summary",
+                        "headers",
+                        "sections",
+                        "imports",
+                        "exports",
+                        "signatures",
+                        "mitigations",
+                        "entropy",
+                        "memmap",
+                        "resources",
+                        "tls",
+                        "exceptions",
+                        "elf",
+                        "macho",
+                        "apk",
+                        "full",
+                    ],
+                    "description": "Which structural layer to return (default: summary).",
+                },
+                "include_strings": {"type": "boolean", "description": "Include top strings in summary mode (default true)"},
             },
             "required": ["filename"],
         },
     },
     {
+        "name": "read_hex",
+        "description": "Read raw bytes and formatted hex+ASCII dump from any file offset and length.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded binary filename"},
+                "offset": {"type": "string", "description": "File offset (hex like '0x1000' or decimal, default '0')"},
+                "length": {"type": "integer", "description": "Bytes to read (1 to 8192, default 512)"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "search_binary",
+        "description": "Search raw binary bytes for an ASCII string, UTF-16LE string, or hex byte sequence (e.g. '4d 5a 90 00').",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded binary filename"},
+                "query": {"type": "string", "description": "Pattern to search for"},
+                "mode": {"type": "string", "enum": ["ascii", "utf16", "hex"], "description": "Search mode (default ascii)"},
+                "max_hits": {"type": "integer", "description": "Maximum matches to return (default 100)"},
+            },
+            "required": ["filename", "query"],
+        },
+    },
+    {
+        "name": "search_strings",
+        "description": "Search and filter extracted ASCII & UTF-16LE strings by substring or regular expression.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded binary filename"},
+                "query": {"type": "string", "description": "Substring or regex pattern (optional; empty returns top strings)"},
+                "regex": {"type": "boolean", "description": "Treat query as regex (default false)"},
+                "min_len": {"type": "integer", "description": "Minimum string length (default 4)"},
+                "limit": {"type": "integer", "description": "Maximum strings to return (default 120)"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "disassemble_range",
+        "description": "Disassemble raw bytes starting from any file offset (or PE virtual address) using the binary's architecture or an explicit CPU architecture.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded binary filename"},
+                "offset": {"type": "string", "description": "File offset (hex or decimal, e.g. '0x1000')"},
+                "va": {"type": "string", "description": "Optional virtual address (auto-mapped to file offset via sections)"},
+                "size": {"type": "integer", "description": "Bytes to decode (default 256, max 4096)"},
+                "max_instructions": {"type": "integer", "description": "Max instructions to return (default 80)"},
+                "arch": {"type": "string", "enum": ["auto", *ALL_ARCHS], "description": "CPU architecture (default auto)"},
+                "endian": {"type": "string", "enum": ["auto", "little", "big"], "description": "Byte order (default auto)"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "disassemble_shellcode",
+        "description": "Disassemble raw hex-encoded shellcode bytes across all supported CPU architectures.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "hex": {"type": "string", "description": "Hex-encoded machine code bytes"},
+                "arch": {"type": "string", "enum": ALL_ARCHS, "description": "Target CPU architecture (default x86_64)"},
+                "endian": {"type": "string", "enum": ["little", "big"], "description": "Byte order (default little; PowerPC defaults big)"},
+                "base_addr": {"type": "string", "description": "Optional base address (default 0x10000)"},
+            },
+            "required": ["hex"],
+        },
+    },
+    {
         "name": "get_cfg",
-        "description": "Extract functions and Control Flow Graph (basic blocks & edges) for a binary or specific function address.",
+        "description": "Extract discovered functions and Control Flow Graph (basic blocks, instructions, and true/false/jump edges) for native binaries or Android Dalvik/APK methods.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -53,28 +179,186 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "disassemble_shellcode",
-        "description": "Disassemble raw hex shellcode bytes using Capstone.",
+        "name": "get_call_graph",
+        "description": "Build the Global Call Graph showing all discovered functions and caller -> callee relationships (with in-degree / out-degree).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"filename": {"type": "string", "description": "Uploaded binary filename"}},
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "decompile_function",
+        "description": "Decompile a function (or entry point) into structured Pseudo-C or Pseudo-Java code across x86/x64/ARM/ARM64/MIPS/PowerPC/RISC-V/SPARC and Dalvik/Smali.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "hex": {"type": "string", "description": "Hex-encoded machine code bytes"},
-                "arch": {"type": "string", "enum": ["x86", "x86_64", "arm", "arm64"], "description": "Target architecture"},
+                "filename": {"type": "string", "description": "Uploaded binary filename"},
+                "address": {"type": "string", "description": "Optional hex function address"},
             },
-            "required": ["hex"],
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "get_xrefs",
+        "description": "Compute cross-references (API calls, string references, and function calls) across the binary, optionally filtered by query.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded binary filename"},
+                "query": {"type": "string", "description": "Optional filter matching target symbol, string, function name, or address"},
+                "limit": {"type": "integer", "description": "Max xrefs to return (default 120)"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "convert_address",
+        "description": "Convert between File Offset, RVA, and Virtual Address (VA) for a binary and identify the containing section and permissions.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded binary filename"},
+                "kind": {"type": "string", "enum": ["offset", "rva", "va"], "description": "Input address type"},
+                "value": {"type": "string", "description": "Address value (hex like '0x1000' or decimal)"},
+            },
+            "required": ["filename", "kind", "value"],
+        },
+    },
+    {
+        "name": "get_entropy_profile",
+        "description": "Get detailed 128-block Shannon entropy profile, per-section entropy, byte frequency histogram, and packing/encryption assessment.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"filename": {"type": "string", "description": "Uploaded binary filename"}},
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "get_memory_map",
+        "description": "Get the virtual memory layout (VA start/end, RVA, virtual vs raw size, permissions, and RWX detection) of a binary.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"filename": {"type": "string", "description": "Uploaded binary filename"}},
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "diff_binaries",
+        "description": "Compare two uploaded binaries: hashes, sizes, section entropy/size changes, added/removed imports, and string differences.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "file_a": {"type": "string", "description": "First binary filename"},
+                "file_b": {"type": "string", "description": "Second binary filename"},
+            },
+            "required": ["file_a", "file_b"],
+        },
+    },
+    {
+        "name": "patch_binary",
+        "description": "Apply raw hex or NOP (0x90) patches at file offsets and save a new patched binary copy into uploads/.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Source binary filename"},
+                "patches": {
+                    "type": "array",
+                    "description": "List of patch objects: {offset: '0x1040', hex: '90 90'} or {offset: '0x1040', nop_count: 4}",
+                    "items": {"type": "object"},
+                },
+                "out_filename": {"type": "string", "description": "Optional output filename"},
+            },
+            "required": ["filename", "patches"],
+        },
+    },
+    {
+        "name": "unpack_or_carve",
+        "description": "Attempt UPX unpacking ('upx') or carve embedded PE/ZIP payloads ('carve') from a binary and save extracted files to uploads/.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded binary filename"},
+                "action": {"type": "string", "enum": ["upx", "carve"], "description": "Action to perform (default carve)"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "extract_artifact",
+        "description": "Extract an embedded PE resource, overlay, or APK archive entry by kind and index (optionally saving it to uploads/ for further analysis).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded binary filename"},
+                "kind": {"type": "string", "description": "Artifact kind from inspect_binary(detail='resources'), e.g. 'resource', 'overlay', 'apk_entry'"},
+                "index": {"type": "integer", "description": "Artifact index (default 0)"},
+                "save_to_uploads": {"type": "boolean", "description": "Save extracted artifact into uploads/ (default false)"},
+            },
+            "required": ["filename", "kind"],
+        },
+    },
+    {
+        "name": "decompile_apk_java",
+        "description": "Decompile an Android APK/DEX into a Java project structure with decoded AndroidManifest.xml (AXML). Pass `file_path` to read the full Java/XML source of a specific file.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded APK or DEX filename"},
+                "file_path": {"type": "string", "description": "Optional path inside the decompiled Java project (e.g. 'AndroidManifest.xml' or 'sources/com/app/MainActivity.java')"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "get_annotations",
+        "description": "Read persistent analyst notes, custom function renames, and address bookmarks for a binary.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"filename": {"type": "string", "description": "Uploaded binary filename"}},
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "set_annotations",
+        "description": "Update persistent analyst notes, function renames ({'0x401000': 'decrypt_cfg'}), or address bookmarks for a binary.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded binary filename"},
+                "notes": {"type": "string", "description": "Optional full notes text"},
+                "renames": {"type": "object", "description": "Optional map of hex address -> custom function name"},
+                "bookmarks": {"type": "array", "description": "Optional list of {address, label} bookmark objects", "items": {"type": "object"}},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "yara_list_rules",
+        "description": "List all available YARA rule files in the yara/ directory.",
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "yara_scan",
+        "description": "Scan an uploaded binary against all YARA rules in the yara/ directory.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"filename": {"type": "string", "description": "Uploaded binary filename"}},
+            "required": ["filename"],
         },
     },
     {
         "name": "run_sandbox",
-        "description": "Run a binary in ReverseEasy (behavioral Qiling+ mode) or standard Qiling sandbox and return results.",
+        "description": "Run a binary in ReverseEasy (behavioral Qiling+ mode) or standard Qiling sandbox across Windows, Linux (x86/x64/ARM/ARM64/MIPS/PowerPC/RISC-V), Android, iOS, macOS, or FreeBSD.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "filename": {"type": "string", "description": "Uploaded binary filename"},
                 "mode": {
                     "type": "string",
-                    "description": "Profile id: reverseeasy_pe, windows_sandbox, windows_disk, linux_x86_64, linux_x86, linux_arm, android_arm64, android_arm, ios_arm64, macos_x86_64, freebsd_x86_64",
+                    "description": "Profile id (e.g. reverseeasy_pe, windows_sandbox, linux_x86_64, linux_arm64, linux_mipsel, linux_powerpc, linux_riscv64, android_arm64, macos_x86_64)",
                 },
+                "arch": {"type": "string", "description": "Optional architecture override (auto, x86_64, x86, arm64, arm, mips, powerpc, riscv64, riscv32)"},
                 "timeout": {"type": "integer", "description": "Timeout in ms (default 5000)"},
             },
             "required": ["filename", "mode"],
@@ -82,7 +366,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_job_report",
-        "description": "Get console output and structured behavioral report (API calls, file/registry/network activity, memory maps) for a sandbox job.",
+        "description": "Get console output and structured behavioral report (API calls, file/registry/network activity, processes, alerts, IOCs, memory maps) for a sandbox job.",
         "inputSchema": {
             "type": "object",
             "properties": {"job_id": {"type": "string", "description": "Sandbox job ID"}},
@@ -96,20 +380,20 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "qdb_start_session",
-        "description": "Start an interactive QDB debugger session (recorded to .cast and .log) for an uploaded binary.",
+        "description": "Start an interactive QDB debugger session (recorded to .cast and .log) for native binaries or pure Dalvik APKs.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "filename": {"type": "string", "description": "Uploaded binary filename"},
-                "mode": {"type": "string", "description": "Qiling profile (e.g. windows_sandbox, linux_x86_64, android_arm64)"},
-                "arch": {"type": "string", "description": "auto, x86_64, x86, arm64, arm"},
+                "mode": {"type": "string", "description": "Qiling profile (e.g. windows_sandbox, linux_x86_64, linux_arm64, android_arm)"},
+                "arch": {"type": "string", "description": "auto, x86_64, x86, arm64, arm, mips, powerpc, riscv64, riscv32"},
             },
             "required": ["filename"],
         },
     },
     {
         "name": "qdb_send_command",
-        "description": "Send an interactive command to a running QDB session (e.g. 'r' for registers, 's' step, 'n' next, 'c' continue, 'm' memory map, 'd' disasm, 'b 0x401000' breakpoint) and return the latest terminal output.",
+        "description": "Send an interactive command to a running QDB session (native: r, s, n, c, m, dis, b 0x...; Dalvik APK: methods, dis <idx>, decompile <idx>, strings, classes, s, n, c, r) and return terminal output.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -143,30 +427,43 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["session_id"],
         },
     },
-    {
-        "name": "yara_scan",
-        "description": "Scan an uploaded binary against all YARA rules in the yara/ directory.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"filename": {"type": "string", "description": "Uploaded binary filename"}},
-            "required": ["filename"],
-        },
-    },
 ]
 
 
+def _parse_int(val: Any, default: int = 0) -> int:
+    if val is None or val == "":
+        return default
+    if isinstance(val, int):
+        return val
+    return int(str(val).strip(), 0)
+
+
+def _va_to_file_offset(rep: dict[str, Any], va: int) -> int | None:
+    image_base = _parse_int(rep.get("image_base"), 0)
+    for sec in rep.get("sections", []):
+        vaddr = _parse_int(sec.get("virtual_address"), 0)
+        vsize = max(_parse_int(sec.get("virtual_size"), 0), _parse_int(sec.get("raw_size"), 0))
+        raw_off = _parse_int(sec.get("raw_offset"), 0)
+        sec_va = vaddr if (image_base and vaddr >= image_base) else (image_base + vaddr)
+        if sec_va <= va < sec_va + vsize:
+            return raw_off + (va - sec_va)
+    return None
+
+
 class SandAnalyzeMCP:
-    """In-process & JSON-RPC 2.0 MCP server bound to SandboxManager, QdbManager, and YaraManager."""
+    """In-process & JSON-RPC 2.0 MCP server bound to all SandAnalyze analysis engines."""
 
     def __init__(
         self,
         sandbox_manager: SandboxManager,
         qdb_manager: QdbManager,
         yara_manager: YaraManager | None = None,
+        annotations_store: AnnotationsStore | None = None,
     ) -> None:
         self.sandbox = sandbox_manager
         self.qdb = qdb_manager
         self.yara = yara_manager or YaraManager(sandbox_manager.project_root)
+        self.annotations = annotations_store or AnnotationsStore(sandbox_manager.project_root)
 
     def list_tools(self) -> list[dict[str, Any]]:
         return MCP_TOOLS
@@ -192,37 +489,206 @@ class SandAnalyzeMCP:
         if name == "list_binaries":
             return {"binaries": self.sandbox.list_samples()}
 
+        if name == "get_environment":
+            return self.sandbox.get_environment_status()
+
         if name == "inspect_binary":
             path = self.sandbox.resolve_sample_path(args["filename"])
             rep = inspect_binary(path)
-            # Compact payload for LLM context efficiency
-            compact = {
+            detail = str(args.get("detail", "summary")).lower()
+
+            if detail == "full":
+                out = dict(rep)
+                out["strings"] = rep.get("strings", [])[:250]
+                return out
+
+            base_meta = {
                 "filename": rep["filename"],
                 "size": rep["size"],
                 "format": rep["format"],
                 "arch": rep["arch"],
                 "bits": rep["bits"],
+                "endian": rep.get("endian"),
                 "entry_point": rep.get("entry_point"),
+                "image_base": rep.get("image_base"),
                 "entropy": rep["entropy"],
                 "platform_hint": rep["platform_hint"],
                 "hashes": rep["hashes"],
+            }
+
+            if detail == "headers":
+                return {
+                    **base_meta,
+                    "dos_header": rep.get("dos_header"),
+                    "dos_stub": rep.get("dos_stub"),
+                    "file_header": rep.get("file_header"),
+                    "optional_header": rep.get("optional_header"),
+                    "data_directories": rep.get("data_directories"),
+                    "rich_header": rep.get("rich_header"),
+                    "version_info": rep.get("version_info"),
+                    "elf_info": rep.get("elf_info"),
+                    "macho_info": rep.get("macho_info"),
+                    "apk_info": rep.get("apk_info"),
+                }
+            if detail == "sections":
+                return {**base_meta, "sections": rep.get("sections", []), "sections_summary": rep.get("sections_summary")}
+            if detail == "imports":
+                return {**base_meta, "imports": rep.get("imports", []), "imports_summary": rep.get("imports_summary")}
+            if detail == "exports":
+                return {**base_meta, "exports": rep.get("exports", [])}
+            if detail == "signatures":
+                return {**base_meta, "signatures": rep.get("signatures", []), "authenticode": rep.get("authenticode")}
+            if detail == "mitigations":
+                return {**base_meta, "mitigations": rep.get("mitigations", [])}
+            if detail == "entropy":
+                return {**base_meta, "entropy_profile": rep.get("entropy_profile"), "byte_histogram": rep.get("byte_histogram")}
+            if detail == "memmap":
+                return {**base_meta, "memory_map": rep.get("memory_map", [])}
+            if detail == "resources":
+                return {**base_meta, "extractables": rep.get("extractables", [])}
+            if detail == "tls":
+                return {**base_meta, "tls": rep.get("tls")}
+            if detail == "exceptions":
+                return {**base_meta, "exceptions": rep.get("exceptions", [])}
+            if detail == "elf":
+                return {**base_meta, "elf_info": rep.get("elf_info")}
+            if detail == "macho":
+                return {**base_meta, "macho_info": rep.get("macho_info")}
+            if detail == "apk":
+                return {**base_meta, "apk_info": rep.get("apk_info")}
+
+            # Default: compact summary + key structure counts
+            compact = {
+                **base_meta,
+                "signatures": rep.get("signatures", []),
+                "mitigations": rep.get("mitigations", []),
                 "sections": rep.get("sections", []),
-                "imports": rep.get("imports", [])[:20],
-                "disassembly": rep.get("disassembly", [])[:35],
+                "imports_count": sum(len(i.get("functions", [])) for i in rep.get("imports", [])),
+                "imports": rep.get("imports", [])[:25],
+                "exports_count": len(rep.get("exports", [])),
+                "exports": rep.get("exports", [])[:25],
+                "extractables_count": len(rep.get("extractables", [])),
+                "disassembly": rep.get("disassembly", [])[:40],
+                "available_details": [
+                    "headers", "sections", "imports", "exports", "signatures",
+                    "mitigations", "entropy", "memmap", "resources", "tls",
+                    "exceptions", "elf", "macho", "apk", "full",
+                ],
             }
             if args.get("include_strings", True):
-                compact["strings"] = rep.get("strings", [])[:80]
+                compact["strings"] = rep.get("strings", [])[:100]
             return compact
 
-        if name == "get_cfg":
+        if name == "read_hex":
             path = self.sandbox.resolve_sample_path(args["filename"])
-            addr = int(args["address"], 0) if args.get("address") else None
+            offset = max(0, _parse_int(args.get("offset"), 0))
+            length = max(1, min(8192, int(args.get("length", 512))))
+            res = read_hex_slice(path, offset=offset, length=length)
+            with open(path, "rb") as f:
+                f.seek(offset)
+                raw = f.read(length)
+            res["raw_hex"] = raw.hex()
+            return res
+
+        if name == "search_binary":
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            mode = str(args.get("mode", "ascii"))
+            max_hits = max(1, min(500, int(args.get("max_hits", 100))))
+            return search_binary(path, str(args["query"]), mode=mode, max_hits=max_hits)
+
+        if name == "search_strings":
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            rep = inspect_binary(path)
+            all_strings: list[str] = rep.get("strings", [])
+            query = str(args.get("query") or "")
+            use_regex = bool(args.get("regex", False))
+            min_len = max(1, int(args.get("min_len", 4)))
+            limit = max(1, min(500, int(args.get("limit", 120))))
+
+            filtered = [s for s in all_strings if len(s) >= min_len]
+            if query:
+                if use_regex:
+                    rx = re.compile(query, re.IGNORECASE)
+                    filtered = [s for s in filtered if rx.search(s)]
+                else:
+                    q_low = query.lower()
+                    filtered = [s for s in filtered if q_low in s.lower()]
+            return {
+                "filename": args["filename"],
+                "total_strings": len(all_strings),
+                "matched_count": len(filtered),
+                "strings": filtered[:limit],
+            }
+
+        if name == "disassemble_range":
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            rep = inspect_binary(path)
+            arch = str(args.get("arch", "auto"))
+            if arch == "auto":
+                arch = str(rep.get("arch") or "x86_64").lower()
+            endian = str(args.get("endian", "auto"))
+            if endian == "auto":
+                endian = "big" if str(rep.get("endian", "")).lower().startswith("big") else "little"
+
+            va_arg = args.get("va")
+            if va_arg:
+                va_int = _parse_int(va_arg, 0)
+                offset = _va_to_file_offset(rep, va_int)
+                if offset is None:
+                    raise ValueError(f"Virtual address {hex(va_int)} does not map to any file section.")
+                base_addr = va_int
+            else:
+                offset = max(0, _parse_int(args.get("offset"), 0))
+                base_addr = offset
+
+            size = max(1, min(4096, int(args.get("size", 256))))
+            max_insns = max(1, min(400, int(args.get("max_instructions", 80))))
+            with open(path, "rb") as f:
+                f.seek(offset)
+                raw = f.read(size)
+            insns = disassemble_bytes(raw, arch=arch, base_addr=base_addr, max_instructions=max_insns, endian=endian)
+            return {
+                "filename": args["filename"],
+                "offset": hex(offset),
+                "base_addr": hex(base_addr),
+                "arch": arch,
+                "endian": endian,
+                "bytes_read": len(raw),
+                "instruction_count": len(insns),
+                "instructions": insns,
+            }
+
+        if name == "disassemble_shellcode":
+            hex_str = str(args.get("hex", "")).replace(" ", "").replace("\\x", "").replace("0x", "").strip()
+            raw = bytes.fromhex(hex_str)
+            arch = str(args.get("arch", "x86_64")).lower()
+            endian = str(args.get("endian") or ("big" if arch in ("powerpc", "ppc32", "ppc64", "sparc") else "little"))
+            base_addr = _parse_int(args.get("base_addr"), 0x10000)
+            return {
+                "size": len(raw),
+                "arch": arch,
+                "endian": endian,
+                "base_addr": hex(base_addr),
+                "instructions": disassemble_bytes(raw, arch=arch, base_addr=base_addr, endian=endian),
+            }
+
+        if name == "get_cfg":
+            fname = args["filename"]
+            path = self.sandbox.resolve_sample_path(fname)
+            addr = _parse_int(args.get("address")) if args.get("address") else None
             cfg = analyze_cfg(path, target_addr=addr)
+            renames = {k.lower(): v for k, v in self.annotations.get(fname).get("renames", {}).items()}
+            for f in cfg.get("functions", []):
+                if f["address"].lower() in renames:
+                    f["name"] = renames[f["address"].lower()]
+            if cfg.get("active_function") and cfg["active_function"]["address"].lower() in renames:
+                cfg["active_function"]["name"] = renames[cfg["active_function"]["address"].lower()]
             return {
                 "filename": cfg["filename"],
                 "arch": cfg.get("arch"),
                 "active_function": cfg.get("active_function"),
-                "functions": cfg.get("functions", [])[:40],
+                "function_count": len(cfg.get("functions", [])),
+                "functions": cfg.get("functions", [])[:60],
                 "block_count": cfg.get("block_count", 0),
                 "edge_count": cfg.get("edge_count", 0),
                 "blocks": [
@@ -232,27 +698,222 @@ class SandAnalyzeMCP:
                         "is_entry": b["is_entry"],
                         "instructions": [f"{i['address']}: {i['mnemonic']} {i['op_str']}" for i in b["instructions"]],
                     }
-                    for b in cfg.get("blocks", [])[:25]
+                    for b in cfg.get("blocks", [])[:35]
                 ],
-                "edges": cfg.get("edges", [])[:60],
+                "edges": cfg.get("edges", [])[:80],
             }
 
-        if name == "disassemble_shellcode":
-            hex_str = str(args.get("hex", "")).replace(" ", "").replace("\\x", "").replace("0x", "").strip()
-            raw = bytes.fromhex(hex_str)
-            arch = args.get("arch", "x86")
-            return {"size": len(raw), "arch": arch, "instructions": disassemble_bytes(raw, arch=arch)}
+        if name == "get_call_graph":
+            fname = args["filename"]
+            path = self.sandbox.resolve_sample_path(fname)
+            renames = self.annotations.get(fname).get("renames", {})
+            cg = build_call_graph(path, renames=renames)
+            return {
+                "filename": fname,
+                "arch": cg.get("arch"),
+                "node_count": cg.get("node_count", 0),
+                "edge_count": cg.get("edge_count", 0),
+                "nodes": [
+                    {
+                        "id": n["id"],
+                        "name": n["name"],
+                        "address": n["address"],
+                        "is_entry": n.get("is_entry", False),
+                        "in_degree": n.get("in_degree", 0),
+                        "out_degree": n.get("out_degree", 0),
+                    }
+                    for n in cg.get("nodes", [])[:120]
+                ],
+                "edges": cg.get("edges", [])[:200],
+            }
+
+        if name == "decompile_function":
+            fname = args["filename"]
+            path = self.sandbox.resolve_sample_path(fname)
+            addr = _parse_int(args.get("address")) if args.get("address") else None
+            renames = self.annotations.get(fname).get("renames", {})
+            return decompile_function(path, target_addr=addr, custom_names=renames)
+
+        if name == "get_xrefs":
+            fname = args["filename"]
+            path = self.sandbox.resolve_sample_path(fname)
+            renames = self.annotations.get(fname).get("renames", {})
+            res = analyze_xrefs(path, renames=renames)
+            xrefs = res.get("xrefs", [])
+            query = str(args.get("query") or "").strip().lower()
+            limit = max(1, min(500, int(args.get("limit", 120))))
+            if query:
+                xrefs = [
+                    x for x in xrefs
+                    if query in json.dumps(x, default=str).lower()
+                ]
+            return {
+                "filename": fname,
+                "arch": res.get("arch"),
+                "total_xrefs": len(res.get("xrefs", [])),
+                "matched_count": len(xrefs),
+                "xrefs": xrefs[:limit],
+            }
+
+        if name == "convert_address":
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            rep = inspect_binary(path)
+            kind = str(args["kind"]).lower()
+            val = _parse_int(args["value"], 0)
+            image_base = _parse_int(rep.get("image_base"), 0)
+
+            hit_sec = None
+            file_off = rva = va = None
+
+            for sec in rep.get("sections", []):
+                s_va = _parse_int(sec.get("virtual_address"), 0)
+                s_vsize = max(_parse_int(sec.get("virtual_size"), 0), _parse_int(sec.get("raw_size"), 0))
+                s_raw = _parse_int(sec.get("raw_offset"), 0)
+                s_rsize = _parse_int(sec.get("raw_size"), 0)
+                s_rva = (s_va - image_base) if (image_base and s_va >= image_base) else s_va
+                abs_va = image_base + s_rva
+
+                if kind == "offset" and s_raw <= val < s_raw + max(s_rsize, 1):
+                    hit_sec = sec
+                    file_off = val
+                    rva = s_rva + (val - s_raw)
+                    va = image_base + rva
+                    break
+                if kind == "rva" and s_rva <= val < s_rva + max(s_vsize, 1):
+                    hit_sec = sec
+                    rva = val
+                    va = image_base + rva
+                    file_off = s_raw + (val - s_rva)
+                    break
+                if kind == "va" and abs_va <= val < abs_va + max(s_vsize, 1):
+                    hit_sec = sec
+                    va = val
+                    rva = val - image_base
+                    file_off = s_raw + (rva - s_rva)
+                    break
+
+            return {
+                "filename": args["filename"],
+                "image_base": hex(image_base),
+                "input": {"kind": kind, "value": hex(val)},
+                "file_offset": hex(file_off) if file_off is not None else None,
+                "rva": hex(rva) if rva is not None else None,
+                "va": hex(va) if va is not None else None,
+                "section": hit_sec,
+            }
+
+        if name == "get_entropy_profile":
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            rep = inspect_binary(path)
+            return {
+                "filename": rep["filename"],
+                "size": rep["size"],
+                "overall_entropy": rep["entropy"],
+                "entropy_profile": rep.get("entropy_profile"),
+                "sections_entropy": [
+                    {"name": s.get("name"), "entropy": s.get("entropy"), "raw_size": s.get("raw_size"), "virtual_size": s.get("virtual_size")}
+                    for s in rep.get("sections", [])
+                ],
+                "byte_histogram": rep.get("byte_histogram"),
+            }
+
+        if name == "get_memory_map":
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            rep = inspect_binary(path)
+            return {
+                "filename": rep["filename"],
+                "format": rep["format"],
+                "arch": rep["arch"],
+                "image_base": rep.get("image_base"),
+                "memory_map": rep.get("memory_map", []),
+            }
+
+        if name == "diff_binaries":
+            path_a = self.sandbox.resolve_sample_path(args["file_a"])
+            path_b = self.sandbox.resolve_sample_path(args["file_b"])
+            return diff_binaries(path_a, path_b)
+
+        if name == "patch_binary":
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return patch_binary(
+                path,
+                patches=args.get("patches") or [],
+                uploads_dir=self.sandbox.uploads_dir,
+                out_filename=args.get("out_filename"),
+            )
+
+        if name == "unpack_or_carve":
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            action = str(args.get("action", "carve")).lower()
+            return unpack_or_carve(path, uploads_dir=self.sandbox.uploads_dir, action=action)
+
+        if name == "extract_artifact":
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            kind = str(args["kind"])
+            idx = int(args.get("index", 0))
+            out_name, data = extract_artifact(path, kind=kind, index=idx)
+            saved_as = None
+            if args.get("save_to_uploads", False):
+                safe = os.path.basename(out_name) or f"extracted_{kind}_{idx}.bin"
+                dest = os.path.join(self.sandbox.uploads_dir, safe)
+                with open(dest, "wb") as f:
+                    f.write(data)
+                saved_as = safe
+            return {
+                "artifact_name": out_name,
+                "size": len(data),
+                "saved_to_uploads": saved_as,
+                "preview_hex": data[:256].hex(),
+                "preview_ascii": "".join(chr(b) if 32 <= b < 127 else "." for b in data[:256]),
+            }
+
+        if name == "decompile_apk_java":
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            sel = args.get("file_path")
+            res = decompile_apk_project(path, selected_file=sel)
+            if not sel:
+                # Keep overview concise while listing all files
+                return {
+                    "filename": args["filename"],
+                    "file_count": res.get("file_count", len(res.get("files", []))),
+                    "dex_count": res.get("dex_count"),
+                    "files": res.get("files", [])[:200],
+                    "active_file": res.get("active_file"),
+                    "source_preview": (res.get("source") or "")[:4000],
+                }
+            return res
+
+        if name == "get_annotations":
+            return self.annotations.get(args["filename"])
+
+        if name == "set_annotations":
+            fname = args["filename"]
+            current = self.annotations.get(fname)
+            if "notes" in args:
+                current["notes"] = str(args["notes"])
+            if "renames" in args and isinstance(args["renames"], dict):
+                current["renames"].update({str(k): str(v) for k, v in args["renames"].items()})
+            if "bookmarks" in args and isinstance(args["bookmarks"], list):
+                current["bookmarks"] = args["bookmarks"]
+            return self.annotations.save(fname, current)
+
+        if name == "yara_list_rules":
+            return {"rules": self.yara.list_rules()}
+
+        if name == "yara_scan":
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return self.yara.scan_binary(path)
 
         if name == "run_sandbox":
             job = self.sandbox.start_job(
                 {
                     "filename": args["filename"],
                     "mode": args.get("mode", "windows_sandbox"),
+                    "arch": args.get("arch", "auto"),
                     "timeout": int(args.get("timeout", 5000)),
                     "capture_telemetry": True,
                 }
             )
-            # Wait briefly (up to 4s) for quick jobs to complete
             for _ in range(16):
                 cur = self.sandbox.get_job(job.id)
                 if cur and cur.status != "running":
@@ -319,10 +980,6 @@ class SandAnalyzeMCP:
             if not meta:
                 raise FileNotFoundError(f"Active QDB session not found: {args['session_id']}")
             return meta
-
-        if name == "yara_scan":
-            path = self.sandbox.resolve_sample_path(args["filename"])
-            return self.yara.scan_binary(path)
 
         raise ValueError(f"Unknown MCP tool: {name}")
 

@@ -1294,23 +1294,33 @@ function renderMemoryMap(r) {
   );
 }
 
+function translateEntropyStatus(status) {
+  const s = String(status || "");
+  if (/packed|encrypted/i.test(s)) return t("ent.packed_high", s);
+  if (/compressed/i.test(s)) return t("ent.compressed", s);
+  if (/low/i.test(s)) return t("ent.low", s);
+  if (/normal/i.test(s)) return t("ent.normal", s);
+  return s || "—";
+}
+
 function renderSummary(r) {
   const hashes = r.hashes || {};
+  const pad = (lbl) => lbl.padEnd(15);
   const hashLines = [
-    `Filename     : ${r.filename}`,
-    `Size         : ${r.size} bytes (${formatBytes(r.size)})`,
-    `Format       : ${r.format || "—"} (${r.arch || "?"}${r.bits ? ` ${r.bits}-bit` : ""})`,
-    `Entry Point  : ${r.entry_point || "—"}  |  ImageBase: ${r.image_base || "—"}`,
-    `Compile Time : ${r.compile_time || "—"}`,
-    `Subsystem    : ${r.subsystem || "—"}`,
-    `Entropy      : ${r.entropy} (${r.entropy_profile?.status || "—"})`,
+    `${pad(t("sum.filename", "Filename"))} : ${r.filename}`,
+    `${pad(t("sum.size", "Size"))} : ${r.size} ${t("sum.bytes", "bytes")} (${formatBytes(r.size)})`,
+    `${pad(t("sum.format", "Format"))} : ${r.format || "—"} (${r.arch || "?"}${r.bits ? ` ${r.bits}-bit` : ""})`,
+    `${pad(t("sum.entry_point", "Entry Point"))} : ${r.entry_point || "—"}  |  ${t("sum.image_base", "ImageBase")}: ${r.image_base || "—"}`,
+    `${pad(t("sum.compile_time", "Compile Time"))} : ${r.compile_time || "—"}`,
+    `${pad(t("sum.subsystem", "Subsystem"))} : ${r.subsystem || "—"}`,
+    `${pad(t("sum.entropy", "Entropy"))} : ${r.entropy} (${translateEntropyStatus(r.entropy_profile?.status)})`,
     ``,
-    `CRC32        : ${hashes.crc32 || "—"}`,
-    `MD5          : ${hashes.md5 || "—"}`,
-    `SHA1         : ${hashes.sha1 || "—"}`,
-    `SHA256       : ${hashes.sha256 || "—"}`,
-    `SHA512       : ${hashes.sha512 || "—"}`,
-    `Imphash      : ${r.imphash || "—"}`,
+    `${pad("CRC32")} : ${hashes.crc32 || "—"}`,
+    `${pad("MD5")} : ${hashes.md5 || "—"}`,
+    `${pad("SHA1")} : ${hashes.sha1 || "—"}`,
+    `${pad("SHA256")} : ${hashes.sha256 || "—"}`,
+    `${pad("SHA512")} : ${hashes.sha512 || "—"}`,
+    `${pad("Imphash")} : ${r.imphash || "—"}`,
   ];
   const blocks = [
     `<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.summary_hashes", "File Summary & Cryptographic Hashes"))}</div><pre>${escapeHtml(hashLines.join("\n"))}</pre></div>`,
@@ -1318,7 +1328,7 @@ function renderSummary(r) {
 
   if (r.mitigations) {
     const mitLines = Object.entries(r.mitigations)
-      .map(([k, v]) => `${k.padEnd(18)} : ${v ? "ENABLED" : "disabled"}`)
+      .map(([k, v]) => `${k.padEnd(18)} : ${v ? t("sum.enabled", "ENABLED") : t("sum.disabled", "disabled")}`)
       .join("\n");
     blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.mitigations", "Security Mitigations (DllCharacteristics)"))}</div><pre>${escapeHtml(mitLines)}</pre></div>`);
   }
@@ -1336,7 +1346,7 @@ function renderSignatures(r) {
     const rows = sigs.map((s) => `${s.category.padEnd(22)} | ${s.name.padEnd(24)} | ${s.detail}`).join("\n");
     blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.detected_sigs", "Detected Compilers / Packers / Linkers"))} (${sigs.length})</div><pre>${escapeHtml(rows)}</pre></div>`);
   } else {
-    blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.detected_sigs", "Detected Compilers / Packers / Linkers"))}</div><pre>No known packer or compiler signature matched.</pre></div>`);
+    blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.detected_sigs", "Detected Compilers / Packers / Linkers"))}</div><pre>${escapeHtml(t("sig.none_matched", "No known packer or compiler signature matched."))}</pre></div>`);
   }
 
   if (r.rich_header && r.rich_header.length) {
@@ -1348,8 +1358,8 @@ function renderSignatures(r) {
 
   const sig = r.signature || { signed: false, certificates: [] };
   let sigBody = sig.signed
-    ? `SIGNED (${sig.cert_type || "Authenticode"}, offset=${sig.offset}, size=${formatBytes(sig.size)})`
-    : "UNSIGNED (no Authenticode certificate directory present)";
+    ? `${t("sig.signed", "SIGNED")} (${sig.cert_type || "Authenticode"}, ${t("tbl.offset", "Offset")}=${sig.offset}, ${t("tbl.size", "Size")}=${formatBytes(sig.size)})`
+    : t("sig.unsigned", "UNSIGNED (no Authenticode certificate directory present)");
   if (sig.certificates && sig.certificates.length) {
     sigBody += "\n\n" + JSON.stringify(sig.certificates, null, 2);
   }
@@ -1424,15 +1434,15 @@ function renderEntropy(r) {
         ${secBands}
         ${gridLines}
         <line x1="${padL}" y1="${y7}" x2="${w - padR}" y2="${y7}" stroke="#f87171" stroke-opacity="0.55" stroke-dasharray="4 3" stroke-width="1"/>
-        <text x="${padL + 6}" y="${(Number(y7) - 4).toFixed(1)}" fill="#f87171" fill-opacity="0.85" font-size="9" font-family="monospace">7.0 packed threshold</text>
+        <text x="${padL + 6}" y="${(Number(y7) - 4).toFixed(1)}" fill="#f87171" fill-opacity="0.85" font-size="9" font-family="monospace">${escapeHtml(t("ent.threshold", "7.0 packed threshold"))}</text>
         <polygon points="${areaPoints}" fill="rgba(228,228,231,0.08)"/>
         <polyline points="${polyPoints}" fill="none" stroke="#d4d4d8" stroke-width="1.6"/>
         <line id="ent-cross-x" x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="#e4e4e7" stroke-opacity="0.4" stroke-width="1" style="display:none"/>
         <circle id="ent-cross-dot" cx="${padL}" cy="${padT}" r="3.2" fill="#e4e4e7" stroke="#0c0c0e" stroke-width="1.2" style="display:none"/>
       </svg>
       <div class="entropy-tooltip">
-        <span id="ent-hover-info">Hover over the graph to inspect block offset &amp; entropy. Click to jump to Hex.</span>
-        <span>Block size: ${formatBytes(prof.block_size || 0)} (${pts.length} samples)</span>
+        <span id="ent-hover-info">${escapeHtml(t("ent.hover_hint", "Hover over the graph to inspect block offset & entropy. Click to jump to Hex."))}</span>
+        <span>${escapeHtml(t("ent.block_size", "Block size"))}: ${formatBytes(prof.block_size || 0)} (${pts.length} ${escapeHtml(t("ent.samples", "samples"))})</span>
       </div>
       ${legendHtml}`;
   }
@@ -1501,7 +1511,7 @@ function renderEntropy(r) {
 
   $("#insp-entropy-body").innerHTML = `
     <div class="activity-block">
-      <div class="pane-head">${escapeHtml(t("dyn.entropy_overview", "Entropy Overview"))} — ${escapeHtml(prof.status)}</div>
+      <div class="pane-head">${escapeHtml(t("dyn.entropy_overview", "Entropy Overview"))} — ${escapeHtml(translateEntropyStatus(prof.status))}</div>
       <div class="entropy-stats-row">
         <div class="entropy-stat"><span class="k">${escapeHtml(t("dyn.k_overall", "Overall"))}</span><span class="v">${Number(prof.overall || 0).toFixed(4)} / 8.0</span></div>
         <div class="entropy-stat"><span class="k">${escapeHtml(t("dyn.k_min_block", "Min Block"))}</span><span class="v">${Number(prof.min || 0).toFixed(4)}</span></div>
