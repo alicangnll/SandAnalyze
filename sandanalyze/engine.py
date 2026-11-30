@@ -284,6 +284,15 @@ class SandboxManager:
             with self._lock:
                 job.return_code = rc
                 job.finished_at = time.time()
+                if rc < 0 and job.status != "stopped":
+                    sig_num = -rc
+                    sig_names = {4: "SIGILL (Illegal Instruction)", 6: "SIGABRT", 11: "SIGSEGV"}
+                    sig_label = sig_names.get(sig_num, f"signal {sig_num}")
+                    job.logs.append(
+                        f"[!] Worker crashed with native {sig_label} inside Unicorn/Qiling JIT. "
+                        "On macOS Apple Silicon, 32-bit ARM emulation can hit Unicorn JIT bugs — "
+                        "running SandAnalyze via Docker (docker compose up) is recommended for ARM/Linux targets."
+                    )
                 if job.status != "stopped":
                     job.status = "completed" if rc == 0 else "failed"
 

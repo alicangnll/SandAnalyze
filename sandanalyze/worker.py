@@ -475,15 +475,22 @@ def _run_qiling(config: dict[str, Any]) -> int:
 
             env = {"ANDROID_DATA": "/data", "ANDROID_ROOT": "/system"}
             profile_key = "OS64" if is_64 else "OS32"
+            # Avoid gevent greenlet + Unicorn JIT SIGILL crashes on macOS Apple Silicon
+            use_mt = platform.system() == "Linux"
             ql = Qiling(
                 [target_bin, *extra_args],
                 rootfs,
                 env=env,
                 profile={profile_key: {"mmap_address": 0x68000000}},
-                multithread=True,
+                multithread=use_mt,
                 verbose=verbose,
             )
             ql.os.set_syscall("close", my_syscall_close)
+            if ql.os.thread_management is None:
+                def my_syscall_futex(_ql: Qiling, *a: Any) -> int:
+                    return 0
+
+                ql.os.set_syscall("futex", my_syscall_futex)
             ql.add_fs_mapper("/proc/self/task/2000/maps", FakeMaps(ql))
             attach_telemetry(ql)
             _apply_debugger(ql, debugger)
@@ -511,6 +518,11 @@ def _run_qiling(config: dict[str, Any]) -> int:
                 kwargs["profile"] = {"OS64": {"mmap_address": 0x68000000}}
 
             ql = Qiling([target_bin, *extra_args], rootfs, **kwargs)
+            if ql.os.thread_management is None:
+                try:
+                    ql.os.set_syscall("futex", lambda _ql, *a: 0)
+                except Exception:
+                    pass
             if mode == "ios_arm64":
                 # Enable ARM64 FP/NEON so SIMD/FP instructions (e.g. stp d9, d8) do not trap with EXCP_UDEF
                 try:
@@ -545,12 +557,17 @@ def _run_qiling(config: dict[str, Any]) -> int:
             rootfs = config.get("rootfs") or os.path.join(rootfs_base, default_rootfs)
             target_bin = _ensure_bin_copy(src, rootfs)
 
-            kwargs = {"verbose": verbose}
+            kwargs = {"verbose": verbose, "multithread": False}
             if mode == "linux_x86":
                 kwargs["ostype"] = QL_OS.LINUX
                 kwargs["archtype"] = QL_ARCH.X86
 
             ql = Qiling([target_bin, *extra_args], rootfs, **kwargs)
+            if ql.os.thread_management is None:
+                try:
+                    ql.os.set_syscall("futex", lambda _ql, *a: 0)
+                except Exception:
+                    pass
 
             patch_addr = config.get("patch_addr")
             patch_hex = config.get("patch_hex")
