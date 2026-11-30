@@ -10,6 +10,7 @@ from werkzeug.utils import secure_filename
 
 from sandanalyze import __version__
 from sandanalyze.ai_agent import get_providers_status, list_provider_models, load_dotenv, run_ai_chat
+from sandanalyze.apk_decompiler import decompile_apk_project, export_apk_java_zip
 from sandanalyze.cfg import analyze_cfg
 from sandanalyze.decompiler import decompile_function
 from sandanalyze.engine import SandboxManager
@@ -270,6 +271,32 @@ def api_unpack_sample(filename: str):
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:
         return jsonify({"error": f"Unpack/carve failed: {exc}"}), 500
+
+
+@app.route("/api/apk/java/<path:filename>", methods=["GET"])
+def api_apk_java(filename: str):
+    try:
+        path = manager.resolve_sample_path(filename)
+        selected_file = request.args.get("file")
+        return jsonify(decompile_apk_project(path, selected_file=selected_file))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"APK Java decompilation failed: {exc}"}), 500
+
+
+@app.route("/api/apk/java/<path:filename>/download", methods=["GET"])
+def api_apk_java_download(filename: str):
+    try:
+        path = manager.resolve_sample_path(filename)
+        out_name, raw = export_apk_java_zip(path)
+        return send_file(io.BytesIO(raw), as_attachment=True, download_name=out_name, mimetype="application/zip")
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"APK Java export failed: {exc}"}), 500
 
 
 @app.route("/api/annotations/<path:filename>", methods=["GET", "POST"])

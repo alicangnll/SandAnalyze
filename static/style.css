@@ -1721,6 +1721,57 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
 .diff-removed { color: #d98282; }
 .diff-changed { color: #e2b86b; }
 
+/* APK -> Java Project Browser */
+.apk-java-split {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.apk-java-files {
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.apk-java-file-row {
+  padding: 4px 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  border-radius: 2px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.apk-java-file-row:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.apk-java-file-row.active {
+  background: #23232c;
+  color: #ffffff;
+}
+
+.apk-java-code {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.apk-java-code .code-view {
+  flex: 1;
+  overflow: auto;
+}
+
 .tools-form {
   padding: 10px 12px;
   display: flex;

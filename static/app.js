@@ -466,6 +466,9 @@ function switchInspectorView(subtab) {
   if (subtab === "diff") {
     populateDiffSelect();
   }
+  if (subtab === "apk_java" && state.selectedSample && state.apkJavaData?.forSample !== state.selectedSample) {
+    loadApkJavaProject(state.selectedSample);
+  }
 }
 
 $$("#inspector-tree .die-node").forEach((btn) => {
@@ -684,10 +687,18 @@ function renderInspection(r) {
   const isPe = fmt.startsWith("PE");
   const isElf = fmt === "ELF";
   const isMacho = fmt === "Mach-O";
+  const isApk = fmt.startsWith("APK") || fmt.startsWith("DEX");
   $$("#inspector-tree .pe-only-tree").forEach((el) => el.classList.toggle("hidden", !isPe));
   $$("#inspector-tree .elf-only-tree").forEach((el) => el.classList.toggle("hidden", !isElf));
   $$("#inspector-tree .macho-only-tree").forEach((el) => el.classList.toggle("hidden", !isMacho));
+  $$("#inspector-tree .apk-only-tree").forEach((el) => el.classList.toggle("hidden", !isApk));
   state.xrefsData = null;
+  state.apkJavaData = null;
+  const expJavaBtn = $("#dec-export-java-btn");
+  if (expJavaBtn) {
+    expJavaBtn.classList.toggle("hidden", !isApk);
+    expJavaBtn.href = `/api/apk/java/${encodeURIComponent(r.filename)}/download`;
+  }
   renderElfMachoViews(r);
   populateDiffSelect();
   loadAnnotations(r.filename);
@@ -2874,6 +2885,54 @@ $("#bm-add-btn").addEventListener("click", async () => {
   $("#bm-addr-input").value = "";
   $("#bm-label-input").value = "";
   await saveAnnotations({ bookmarks: next });
+});
+
+/* APK -> Java Project Decompiler Browser */
+async function loadApkJavaProject(filename, file = null) {
+  if (!filename) return;
+  try {
+    const qs = file ? `?file=${encodeURIComponent(file)}` : "";
+    const data = await api(`/api/apk/java/${encodeURIComponent(filename)}${qs}`);
+    state.apkJavaData = { ...data, forSample: filename };
+    $("#apk-java-stats").textContent = `${data.class_count} classes · ${data.method_count} methods`;
+    $("#apk-java-zip-btn").href = `/api/apk/java/${encodeURIComponent(filename)}/download`;
+    $("#apk-java-active-file").textContent = data.active_file || "—";
+    $("#apk-java-source").innerHTML = highlightPseudoC(data.source || "");
+    renderApkJavaFiles();
+  } catch (err) {
+    showToast(`APK Java decompiler error: ${err.message}`);
+  }
+}
+
+function renderApkJavaFiles() {
+  const files = state.apkJavaData?.files || [];
+  const active = state.apkJavaData?.active_file;
+  const q = ($("#apk-java-filter").value || "").toLowerCase();
+  const list = q ? files.filter((f) => f.path.toLowerCase().includes(q)) : files;
+  const box = $("#apk-java-files");
+  box.innerHTML = list.length
+    ? list
+        .map(
+          (f) =>
+            `<div class="apk-java-file-row ${f.path === active ? "active" : ""}" data-path="${escapeHtml(f.path)}" title="${escapeHtml(f.path)}">${escapeHtml(f.path.replace(/^sources\//, ""))}</div>`
+        )
+        .join("")
+    : `<div class="empty-line">No matching files.</div>`;
+  $$(".apk-java-file-row").forEach((el) =>
+    el.addEventListener("click", () => loadApkJavaProject(state.selectedSample, el.dataset.path))
+  );
+}
+
+$("#apk-java-filter").addEventListener("input", renderApkJavaFiles);
+$("#apk-java-copy-btn").addEventListener("click", async () => {
+  const src = state.apkJavaData?.source;
+  if (!src) return;
+  try {
+    await navigator.clipboard.writeText(src);
+    showToast("Java/XML source copied");
+  } catch {
+    showToast("Copy failed");
+  }
 });
 
 /* IDA-Style Pseudo-Code Decompiler */
