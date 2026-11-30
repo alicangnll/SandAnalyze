@@ -326,6 +326,29 @@ def _run_qiling(config: dict[str, Any]) -> int:
     capture_telemetry = bool(config.get("capture_telemetry", True))
     block_counter = {"count": 0}
 
+    def _classify_and_record_api(name: str, args: Any, ret_val: Any, pc: Any, context: str = "qiling") -> None:
+        if len(report["apis"]) >= 2000:
+            return
+        norm_args = {str(k): str(v) for k, v in args.items()} if isinstance(args, dict) else args
+        pc_str = hex(pc) if isinstance(pc, int) else (str(pc) if pc is not None else None)
+        ret_str = hex(ret_val) if isinstance(ret_val, int) else (str(ret_val) if ret_val is not None else None)
+        entry = {
+            "api": str(name),
+            "args": norm_args,
+            "ret_val": ret_str,
+            "pc": pc_str,
+            "context": context,
+        }
+        report["apis"].append(entry)
+
+        low = str(name).lower()
+        if any(k in low for k in ("file", "directory", "path", "open", "readfile", "writefile")):
+            report["file_access"].append({"api": str(name), "params": norm_args, "ret_val": ret_str})
+        if low.startswith("reg") or "key" in low and ("ntopen" in low or "ntquery" in low or "ntset" in low):
+            report["registry_access"].append({"api": str(name), "params": norm_args, "ret_val": ret_str})
+        if any(k in low for k in ("internet", "http", "url", "wsa", "socket", "connect", "dns", "recv", "send")):
+            report["network_events"].append({"type": str(name), "params": norm_args, "ret_val": ret_str})
+
     def attach_telemetry(ql_inst: Qiling, is_windows: bool = False) -> None:
         if not capture_telemetry:
             return
@@ -338,25 +361,27 @@ def _run_qiling(config: dict[str, Any]) -> int:
         except Exception:
             pass
 
+        # Hook Qiling's built-in stats.log_api_call to capture ALL Windows API / syscall invocations
+        stats = getattr(ql_inst.os, "stats", None)
+        if stats is not None and hasattr(stats, "log_api_call"):
+            orig_log_api = stats.log_api_call
+
+            def _wrapped_log_api(address: Any, name: Any, params: Any, retval: Any = None, retaddr: Any = None, *a: Any, **kw: Any):
+                try:
+                    _classify_and_record_api(str(name), params or {}, retval, address)
+                except Exception:
+                    pass
+                return orig_log_api(address, name, params, retval, retaddr, *a, **kw)
+
+            stats.log_api_call = _wrapped_log_api
+            return
+
+        # Fallback: hook monitored Windows APIs via QL_INTERCEPT if stats.log_api_call is absent
         if is_windows:
             for api_name in WINDOWS_MONITORED_APIS:
                 def _make_hook(name: str):
                     def _hook(_ql: Qiling, address: int, params: dict[str, Any]):
-                        entry = {
-                            "api": name,
-                            "args": {k: str(v) for k, v in (params or {}).items()},
-                            "ret_val": None,
-                            "pc": hex(address) if isinstance(address, int) else str(address),
-                            "context": "qiling",
-                        }
-                        if len(report["apis"]) < 1000:
-                            report["apis"].append(entry)
-                        if "File" in name:
-                            report["file_access"].append({"api": name, "params": entry["args"]})
-                        elif "Reg" in name:
-                            report["registry_access"].append({"api": name, "params": entry["args"]})
-                        elif any(k in name for k in ("Internet", "URL", "WSA", "connect")):
-                            report["network_events"].append({"type": name, "params": entry["args"]})
+                        _classify_and_record_api(name, params or {}, None, address)
                         return address, params
 
                     return _hook
@@ -365,6 +390,35 @@ def _run_qiling(config: dict[str, Any]) -> int:
                     ql_inst.os.set_api(api_name, _make_hook(api_name), QL_INTERCEPT.ENTER)
                 except Exception:
                     pass
+
+    def harvest_qiling_stats(ql_inst: Qiling) -> None:
+        stats = getattr(ql_inst.os, "stats", None)
+        if stats is None:
+            return
+
+        # Harvest strings seen during emulation
+        raw_strings = getattr(stats, "strings", None)
+        if isinstance(raw_strings, dict):
+            report["dynamic_strings"] = [str(s) for s in list(raw_strings.keys())[:300]]
+        elif isinstance(raw_strings, (list, set)):
+            report["dynamic_strings"] = [str(s) for s in list(raw_strings)[:300]]
+
+        # If log_api_call wrapper didn't capture anything, harvest stats.call_api / api_calls directly
+        if not report["apis"]:
+            for attr in ("call_api", "api_calls", "syscalls"):
+                calls = getattr(stats, attr, None)
+                if isinstance(calls, dict):
+                    for api_name, records in calls.items():
+                        if isinstance(records, list):
+                            for rec in records:
+                                if isinstance(rec, dict):
+                                    _classify_and_record_api(
+                                        api_name,
+                                        rec.get("params", {}),
+                                        rec.get("retval", rec.get("ret_val")),
+                                        rec.get("address", rec.get("pc")),
+                                    )
+                    break
 
     def capture_mem_maps(ql_inst: Qiling) -> None:
         try:
@@ -560,6 +614,7 @@ def _run_qiling(config: dict[str, Any]) -> int:
         return 1
     finally:
         if ql is not None:
+            harvest_qiling_stats(ql)
             capture_mem_maps(ql)
         report["summary"].update(
             {
