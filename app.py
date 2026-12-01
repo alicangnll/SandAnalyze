@@ -430,6 +430,56 @@ def api_memforensics_artifact(filename: str):
         return jsonify({"error": f"Artifact inspection failed: {exc}"}), 500
 
 
+@app.route("/api/winartifact/<path:filename>", methods=["GET"])
+def api_winartifact(filename: str):
+    """Parse a standalone Windows DFIR artifact (regf Hive, $MFT, Prefetch .pf, .lnk, .evtx)."""
+    try:
+        from sandanalyze.win_artifacts import analyze_windows_artifact
+
+        path = manager.resolve_sample_path(filename)
+        return jsonify(analyze_windows_artifact(path))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Windows artifact parse failed: {exc}"}), 500
+
+
+@app.route("/api/timeline/<path:filename>", methods=["GET"])
+def api_timeline_single(filename: str):
+    """Build a chronological UTC Super Timeline for a single sample."""
+    try:
+        from sandanalyze.timeline_engine import build_super_timeline
+
+        path = manager.resolve_sample_path(filename)
+        limit = int(request.args.get("limit") or 500)
+        return jsonify(build_super_timeline([(filename, path)], limit=min(max(10, limit), 1500)))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Timeline failed: {exc}"}), 500
+
+
+@app.route("/api/timeline", methods=["GET"])
+def api_timeline_all():
+    """Build a unified workspace-wide Super Timeline across uploaded samples."""
+    try:
+        from sandanalyze.timeline_engine import build_super_timeline
+
+        limit = int(request.args.get("limit") or 600)
+        samples = manager.list_samples()[:12]
+        pairs = []
+        for s in samples:
+            try:
+                pairs.append((s["name"], manager.resolve_sample_path(s["name"])))
+            except Exception:
+                pass
+        return jsonify(build_super_timeline(pairs, limit=min(max(10, limit), 1500)))
+    except Exception as exc:
+        return jsonify({"error": f"Workspace timeline failed: {exc}"}), 500
+
+
 @app.route("/api/mbr/<path:filename>", methods=["GET"])
 def api_mbr(filename: str):
     """Parse a Master Boot Record (512-byte MBR) or MBR/GPT raw disk image."""

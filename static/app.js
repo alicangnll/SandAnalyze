@@ -938,6 +938,9 @@ function switchInspectorView(subtab, mfTab, ufedTab, pcapTab, dockerTab, mbrTab)
   if (subtab === "pcap") switchPcapTab(pcapTab || state.pcapSubTab || "overview");
   if (subtab === "docker") switchDockerTab(dockerTab || state.dockerSubTab || "overview");
   if (subtab === "mbr") switchMbrTab(mbrTab || state.mbrSubTab || "overview");
+  if (subtab === "timeline" && state.selectedSample) {
+    loadSuperTimeline(state.selectedSample);
+  }
   if (subtab === "xrefs" && state.selectedSample && state.xrefsData?.forSample !== state.selectedSample) {
     loadXrefs(state.selectedSample);
   }
@@ -1234,6 +1237,7 @@ function renderInspection(r) {
   renderPcap(r.pcap_info || null);
   renderDocker(r.docker_info || null);
   renderMbr(r.mbr_info || null);
+  renderWinArtifact(r.win_artifact_info || null);
   populateDiffSelect();
   loadAnnotations(r.filename);
 
@@ -4212,6 +4216,211 @@ function renderMbr(mb) {
   $$("#insp-mbr-body .mf-subtab-btn").forEach((btn) =>
     btn.addEventListener("click", () => switchMbrTab(btn.dataset.mbrtab))
   );
+}
+
+async function loadWinArtifact(filename) {
+  const host = $("#insp-winartifact-body");
+  if (!host || !filename) return;
+  setLoading("#subtab-winartifact", true, `Parsing Windows DFIR artifact (${filename})...`);
+  try {
+    const data = await api(`/api/winartifact/${encodeURIComponent(filename)}`);
+    renderWinArtifact(data);
+  } catch (err) {
+    host.innerHTML = `<div class="activity-block"><div class="pane-head">Windows Artifact Parse Error</div><pre>${escapeHtml(err.message)}</pre></div>`;
+  } finally {
+    setLoading("#subtab-winartifact", false);
+  }
+}
+
+function renderWinArtifact(wa) {
+  const host = $("#insp-winartifact-body");
+  if (!host) return;
+  if (!wa) {
+    host.innerHTML = `
+      <div class="activity-block">
+        <div class="pane-head">Windows DFIR Artifacts &amp; Standalone Registry Hive</div>
+        <div style="padding:12px;">
+          <p class="muted" style="margin:0 0 10px;">Supports standalone <strong>Windows Registry Hives (<code>regf</code>)</strong> with full <code>nk</code>/<code>vk</code> key-value browsing, <strong>NTFS <code>$MFT</code></strong> (deleted files, ADS, mathematical timestomping), <strong>Prefetch (<code>.pf</code>)</strong>, <strong>Shortcuts (<code>.lnk</code>)</strong>, and <strong>Event Logs (<code>.evtx</code>)</strong>.</p>
+          <button type="button" class="btn btn-primary btn-sm" id="wa-run-btn">Parse Selected File as Windows Artifact</button>
+        </div>
+      </div>`;
+    $("#wa-run-btn")?.addEventListener("click", () => state.selectedSample && loadWinArtifact(state.selectedSample));
+    return;
+  }
+
+  const meta = wa.meta || {};
+  const blocks = [];
+  blocks.push(`
+    <div class="activity-block">
+      <div class="pane-head">${escapeHtml(wa.format || "Windows Artifact")} — ${escapeHtml(wa.filename || "")}</div>
+      <div class="env-grid">
+        ${Object.entries(meta).map(([k, v]) => `
+          <div class="env-item">
+            <span class="env-key">${escapeHtml(k)}</span>
+            <span class="env-val">${escapeHtml(Array.isArray(v) ? v.join(", ") : String(v ?? "—"))}</span>
+          </div>`).join("")}
+      </div>
+    </div>`);
+
+  if (wa.anomalies?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">Structural Forensic Anomalies (${wa.anomalies.length})</div>
+        <div class="fa-list">
+          ${wa.anomalies.map((a) => {
+            const sev = a.severity === "high" ? "high" : (a.severity === "medium" ? "medium" : "info");
+            return `<div class="fa-card sev-${sev}"><div class="fa-head"><span class="fa-badge sev-${sev}">${sev.toUpperCase()}</span><span class="fa-type">${escapeHtml(a.title)}</span></div><div class="fa-detail">${escapeHtml(a.detail)}</div></div>`;
+          }).join("")}
+        </div>
+      </div>`);
+  }
+
+  if (wa.kind === "regf" && wa.keys?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>Registry Key &amp; Value Tree (${wa.keys.length} keys · ${wa.summary?.value_count || 0} values)</span>
+          <input type="text" id="wa-reg-filter" placeholder="Filter key path or value..." style="width:210px;height:22px;font-size:11px;padding:1px 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;font-family:var(--mono);" />
+        </div>
+        <div style="padding:8px 10px;display:flex;flex-direction:column;gap:6px;">
+          ${wa.keys.map((k) => {
+            const valsStr = (k.values || []).map((v) => `${v.name}=${v.value}`).join(" ");
+            return `
+              <details class="wa-reg-node" data-search="${escapeHtml(`${k.path} ${valsStr}`.toLowerCase())}" ${k.depth <= 1 ? "open" : ""} style="border:1px solid var(--border);border-radius:3px;padding:4px 8px;background:var(--bg);">
+                <summary style="cursor:pointer;font-family:var(--mono);font-size:11.5px;color:#93c5fd;">
+                  ${escapeHtml(k.path)} <span class="muted">(${(k.values || []).length} vals · ${escapeHtml(k.last_write_utc || "—")} @ ${escapeHtml(k.offset)})</span>
+                </summary>
+                ${(k.values || []).length ? `
+                  <table class="data-table" style="margin-top:6px;">
+                    <thead><tr><th>Value Name</th><th>Type</th><th>Data</th></tr></thead>
+                    <tbody>
+                      ${k.values.map((v) => `<tr><td class="mono">${escapeHtml(v.name)}</td><td class="mono muted">${escapeHtml(v.type)}</td><td class="mono" style="word-break:break-all;">${escapeHtml(v.value)}</td></tr>`).join("")}
+                    </tbody>
+                  </table>` : `<div class="muted mono" style="padding:4px 0;font-size:11px;">(no values)</div>`}
+              </details>`;
+          }).join("")}
+        </div>
+      </div>`);
+  } else if (wa.kind === "mft" && wa.records?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>NTFS $MFT Records (${wa.records.length})</span>
+          <input type="text" id="wa-mft-filter" placeholder="Filter filename, ADS, timestomp..." style="width:210px;height:22px;font-size:11px;padding:1px 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;font-family:var(--mono);" />
+        </div>
+        <table class="data-table">
+          <thead><tr><th>#</th><th>Name</th><th>Size</th><th>$SI Created</th><th>$FN Created</th><th>ADS / Flags</th></tr></thead>
+          <tbody>
+            ${wa.records.map((r) => `
+              <tr class="wa-mft-row" data-search="${escapeHtml(`${r.name} ${(r.ads || []).join(" ")} ${r.timestomp || ""} ${r.deleted ? "deleted" : ""}`.toLowerCase())}">
+                <td class="mono muted">${r.entry}</td>
+                <td class="mono">${escapeHtml(r.name)}${r.deleted ? ' <span class="status-tag">DELETED</span>' : ""}</td>
+                <td class="mono muted">${formatBytes(r.size || 0)}</td>
+                <td class="mono muted">${escapeHtml(r.si_created || "—")}</td>
+                <td class="mono muted">${escapeHtml(r.fn_created || "—")}</td>
+                <td style="color:${r.timestomp ? "#f87171" : "var(--muted)"};">${escapeHtml([r.timestomp, ...(r.ads || []).map((a) => `ADS:${a}`)].filter(Boolean).join(" | ") || "—")}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  } else if (wa.kind === "prefetch" && wa.file_refs?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">Prefetch Referenced Files &amp; DLLs (${wa.file_refs.length})</div>
+        <pre>${escapeHtml(wa.file_refs.join("\n"))}</pre>
+      </div>`);
+  } else if (wa.kind === "evtx" && wa.events?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">EVTX Event Records (${wa.events.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Record ID</th><th>Timestamp (UTC)</th><th>Decoded Fields Preview</th></tr></thead>
+          <tbody>
+            ${wa.events.map((ev) => `<tr><td class="mono muted">${ev.record_id}</td><td class="mono muted">${escapeHtml(ev.timestamp_utc || "—")}</td><td class="mono">${escapeHtml(ev.preview || "—")}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+
+  host.innerHTML = `<div style="padding:8px;">${blocks.join("")}</div>`;
+  $("#wa-reg-filter")?.addEventListener("input", (e) => {
+    const q = (e.target.value || "").trim().toLowerCase();
+    $$(".wa-reg-node").forEach((el) => el.classList.toggle("hidden", q && !(el.dataset.search || "").includes(q)));
+  });
+  $("#wa-mft-filter")?.addEventListener("input", (e) => {
+    const q = (e.target.value || "").trim().toLowerCase();
+    $$(".wa-mft-row").forEach((el) => el.classList.toggle("hidden", q && !(el.dataset.search || "").includes(q)));
+  });
+}
+
+async function loadSuperTimeline(filename = null) {
+  const host = $("#insp-timeline-body");
+  if (!host) return;
+  const url = filename ? `/api/timeline/${encodeURIComponent(filename)}` : "/api/timeline";
+  setLoading("#subtab-timeline", true, filename ? `Building Super Timeline (${filename})...` : "Building Workspace Super Timeline...");
+  try {
+    const data = await api(url);
+    renderSuperTimeline(data, filename);
+  } catch (err) {
+    host.innerHTML = `<div class="activity-block"><div class="pane-head">Super Timeline Error</div><pre>${escapeHtml(err.message)}</pre></div>`;
+  } finally {
+    setLoading("#subtab-timeline", false);
+  }
+}
+
+function renderSuperTimeline(tl, scopeFilename) {
+  const host = $("#insp-timeline-body");
+  if (!host) return;
+  const events = tl.events || [];
+  const sources = tl.sources || [];
+  host.innerHTML = `
+    <div style="padding:8px;">
+      <div class="activity-block">
+        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span>Unified Super Timeline — ${escapeHtml(scopeFilename || "All Workspace Artifacts")} (${tl.total_events || 0} UTC events)</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button type="button" class="btn-xs" id="tml-scope-single">Selected File</button>
+            <button type="button" class="btn-xs" id="tml-scope-all">Merge All Samples</button>
+            <select id="tml-src-filter" style="height:22px;font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;">
+              <option value="all">All Sources</option>
+              ${sources.map((sr) => `<option value="${escapeHtml(sr)}">${escapeHtml(sr)}</option>`).join("")}
+            </select>
+            <input type="text" id="tml-text-filter" placeholder="Filter timestamp, source, detail..." style="width:190px;height:22px;font-size:11px;padding:1px 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;font-family:var(--mono);" />
+          </div>
+        </div>
+        ${events.length ? `
+          <table class="data-table">
+            <thead><tr><th>Timestamp (UTC)</th><th>Source</th><th>Category</th><th>Sample</th><th>Event Detail</th></tr></thead>
+            <tbody>
+              ${events.map((ev) => {
+                const c = ev.severity === "high" ? "#f87171" : (ev.severity === "medium" ? "#fbbf24" : "var(--text)");
+                return `
+                  <tr class="tml-row" data-src="${escapeHtml(ev.source)}" data-search="${escapeHtml(`${ev.timestamp} ${ev.source} ${ev.category} ${ev.sample} ${ev.detail}`.toLowerCase())}">
+                    <td class="mono muted">${escapeHtml(ev.timestamp)}</td>
+                    <td class="mono"><strong>${escapeHtml(ev.source)}</strong></td>
+                    <td class="muted">${escapeHtml(ev.category)}</td>
+                    <td class="mono muted">${escapeHtml(ev.sample)}</td>
+                    <td class="mono" style="color:${c};">${escapeHtml(ev.detail)}</td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>` : `<pre style="margin:0;padding:10px 12px;">No timestamped forensic events recovered for this selection.</pre>`}
+      </div>
+    </div>`;
+
+  $("#tml-scope-single")?.addEventListener("click", () => state.selectedSample && loadSuperTimeline(state.selectedSample));
+  $("#tml-scope-all")?.addEventListener("click", () => loadSuperTimeline(null));
+  const applyTmlFilter = () => {
+    const q = ($("#tml-text-filter")?.value || "").trim().toLowerCase();
+    const sr = $("#tml-src-filter")?.value || "all";
+    $$(".tml-row").forEach((r) => {
+      const okSrc = sr === "all" || r.dataset.src === sr;
+      const okTxt = !q || (r.dataset.search || "").includes(q);
+      r.classList.toggle("hidden", !(okSrc && okTxt));
+    });
+  };
+  $("#tml-text-filter")?.addEventListener("input", applyTmlFilter);
+  $("#tml-src-filter")?.addEventListener("change", applyTmlFilter);
 }
 
 function renderSummary(r) {

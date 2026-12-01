@@ -363,6 +363,40 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "analyze_windows_artifact",
+        "description": "Parse standalone Windows DFIR artifacts: Registry Hive (`regf` nk/vk key-value tree), NTFS `$MFT` (deleted files, ADS, mathematical timestomping detection), Windows Prefetch (`.pf`), Shortcut (`.lnk`), and Event Log (`.evtx`).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded Windows artifact filename (regf hive, $MFT, .pf, .lnk, .evtx)"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "inspect_registry_hive",
+        "description": "Browse and filter keys/values inside a standalone Windows Registry Hive (`regf`) file by optional path/key/value substring.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded regf registry hive filename"},
+                "query": {"type": "string", "description": "Optional substring filter on key path or value"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "build_super_timeline",
+        "description": "Build a unified chronological UTC Super Timeline (Plaso/Timesketch-style) across RAM, PCAP, UFED, Docker, and Windows artifacts for a single file or all uploaded samples.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Optional single filename (omit to merge timeline across workspace samples)"},
+                "limit": {"type": "integer", "description": "Maximum events to return (default 400)"},
+            },
+        },
+    },
+    {
         "name": "analyze_mbr_disk",
         "description": "Parse a 512-byte Master Boot Record (MBR) or MBR/GPT disk image: disk signature, 4 primary MBR partition entries (boot flag, CHS C/H/S, type, LBA start/end, sectors, VBR filesystem), protective MBR -> full EFI GPT header & partitions, 16-bit x86 real-mode boot code disassembly @ 0x7C00, and structural bootkit/partition anomalies.",
         "inputSchema": {
@@ -1073,6 +1107,37 @@ class SandAnalyzeMCP:
             off = int(off_s, 0) if off_s else None
             idx = int(args["index"]) if args.get("index") is not None else None
             return inspect_memory_module(path, offset=off, name=args.get("name"), index=idx)
+
+        if name == "analyze_windows_artifact":
+            from sandanalyze.win_artifacts import analyze_windows_artifact
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return analyze_windows_artifact(path)
+
+        if name == "inspect_registry_hive":
+            from sandanalyze.win_artifacts import analyze_windows_artifact
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            res = analyze_windows_artifact(path)
+            q = (args.get("query") or "").strip().lower()
+            keys = res.get("keys", [])
+            if q:
+                keys = [
+                    k for k in keys
+                    if q in k["path"].lower() or any(q in v["name"].lower() or q in v["value"].lower() for v in k.get("values", []))
+                ]
+            return {"meta": res.get("meta"), "query": q, "matched_keys": len(keys), "keys": keys[:150]}
+
+        if name == "build_super_timeline":
+            from sandanalyze.timeline_engine import build_super_timeline
+
+            limit = int(args.get("limit") or 400)
+            fn = (args.get("filename") or "").strip()
+            if fn:
+                pairs = [(fn, self.sandbox.resolve_sample_path(fn))]
+            else:
+                pairs = [(s["name"], self.sandbox.resolve_sample_path(s["name"])) for s in self.sandbox.list_samples()[:12]]
+            return build_super_timeline(pairs, limit=min(max(10, limit), 1500))
 
         if name == "analyze_mbr_disk":
             from sandanalyze.mbr_analyzer import analyze_mbr_image

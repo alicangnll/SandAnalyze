@@ -1832,11 +1832,13 @@ def inspect_binary(path: str) -> dict[str, Any]:
         from sandanalyze.memory_forensics import analyze_memory_image, detect_memory_image
         from sandanalyze.pcap_analyzer import analyze_pcap_file, detect_pcap_file
         from sandanalyze.ufed_analyzer import analyze_ufed_image, detect_ufed_image
+        from sandanalyze.win_artifacts import analyze_windows_artifact, detect_windows_artifact
 
         pcap_det = detect_pcap_file(path, head=data[:16])
         docker_det = detect_docker_image(path, head=data[:512]) if not pcap_det["is_pcap"] else {"is_docker": False}
         ufed_det = detect_ufed_image(path, head=data[:4096]) if not (pcap_det["is_pcap"] or docker_det["is_docker"]) else {"is_ufed": False}
-        mbr_det = detect_mbr_image(path, head=data[:1024]) if not (pcap_det["is_pcap"] or docker_det["is_docker"] or ufed_det["is_ufed"]) else {"is_mbr": False}
+        winart_det = detect_windows_artifact(path, head=data[:64]) if not (pcap_det["is_pcap"] or docker_det["is_docker"] or ufed_det["is_ufed"]) else {"is_win_artifact": False}
+        mbr_det = detect_mbr_image(path, head=data[:1024]) if not (pcap_det["is_pcap"] or docker_det["is_docker"] or ufed_det["is_ufed"] or winart_det["is_win_artifact"]) else {"is_mbr": False}
         if pcap_det["is_pcap"]:
             pc = analyze_pcap_file(path)
             result["pcap_info"] = pc
@@ -1877,6 +1879,19 @@ def inspect_binary(path: str) -> dict[str, Any]:
             result["format"] = uf["format"]
             result["arch"] = "Mobile Forensics (UFED)"
             result["platform_hint"] = "mobile"
+        elif winart_det["is_win_artifact"]:
+            wa = analyze_windows_artifact(path)
+            result["win_artifact_info"] = wa
+            result["format"] = wa["format"]
+            result["arch"] = f"Windows Artifact ({wa['kind'].upper()})"
+            result["platform_hint"] = "windows"
+            result.setdefault("signatures", []).append(
+                {
+                    "category": "Windows Artifact",
+                    "name": wa["format"],
+                    "detail": ", ".join(f"{k}={v}" for k, v in (wa.get("summary") or {}).items()),
+                }
+            )
         elif mbr_det["is_mbr"]:
             mb = analyze_mbr_image(path)
             result["mbr_info"] = mb
