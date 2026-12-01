@@ -5326,6 +5326,26 @@ async function restoreSessionState() {
   }
   if (!snap || typeof snap !== "object") return;
 
+  const hasSample = !!(snap.selectedSample && state.samples.some((s) => s.name === snap.selectedSample));
+  const hasAi = Array.isArray(snap.aiMessages) && snap.aiMessages.length > 0;
+  if (!hasSample && !hasAi && !snap.selectedJobId && !snap.qdbSessionId) return;
+
+  const summaryParts = [];
+  if (hasSample) summaryParts.push(snap.selectedSample);
+  if (hasAi) summaryParts.push(`${snap.aiMessages.length} AI msg`);
+  if (snap.savedAt) {
+    summaryParts.push(new Date(snap.savedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+  }
+
+  const ok = await uiConfirm(
+    `Previous session found (${summaryParts.join(" · ")}). Would you like to restore your binary, open tabs, and AI chat history?`,
+    { title: "Restore Previous Session?", confirmText: "Restore Session", danger: false }
+  );
+  if (!ok) {
+    try { localStorage.removeItem(SESSION_KEY); } catch {}
+    return;
+  }
+
   // 1. Restore minimized dock state from saved layout
   try {
     const lay = JSON.parse(localStorage.getItem(LAYOUT_KEY) || "{}");
@@ -5338,7 +5358,7 @@ async function restoreSessionState() {
   } catch {}
 
   // 2. Restore AI Assistant chat history
-  if (Array.isArray(snap.aiMessages) && snap.aiMessages.length) {
+  if (hasAi) {
     state.aiMessages = snap.aiMessages.slice(-40);
     for (const m of state.aiMessages) {
       if (m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string") {
@@ -5356,7 +5376,7 @@ async function restoreSessionState() {
   }
 
   // 4. Restore selected binary, Inspector subtab, Pseudo-Code function, CFG function, and APK Java file
-  if (snap.selectedSample && state.samples.some((s) => s.name === snap.selectedSample)) {
+  if (hasSample) {
     await selectSample(snap.selectedSample);
     if (snap.activeInspectorSubtab) {
       const tabBtn = $(`#inspector-tree [data-subtab="${CSS.escape(snap.activeInspectorSubtab)}"]`);
@@ -5402,7 +5422,6 @@ window.addEventListener("beforeunload", () => {
   initTabCompletions();
   try {
     await Promise.all([loadEnvironment(), loadSamples(), loadJobList(), loadQdbSessions(), loadMcpTools(), loadYaraRules()]);
-    await restoreSessionState();
   } finally {
     const splash = $("#boot-splash");
     if (splash) {
@@ -5410,4 +5429,5 @@ window.addEventListener("beforeunload", () => {
       setTimeout(() => splash.remove(), 220);
     }
   }
+  await restoreSessionState();
 })();
