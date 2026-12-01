@@ -216,26 +216,34 @@ _STORE_CASTS = {
 
 
 def _load_pe_context(path: str) -> tuple[bool, dict[int, str], bytes, int]:
-    """Return (is_pe, iat_map, mapped_image, image_base)."""
-    iat: dict[int, str] = {}
-    if pefile is None:
-        return False, iat, b"", 0
-    try:
-        with open(path, "rb") as f:
-            if f.read(2) != b"MZ":
-                return False, iat, b"", 0
-        pe = pefile.PE(path)
-        image_base = pe.OPTIONAL_HEADER.ImageBase
-        if hasattr(pe, "DIRECTORY_ENTRY_IMPORT"):
-            for entry in pe.DIRECTORY_ENTRY_IMPORT:
-                for imp in entry.imports:
-                    if imp.address:
-                        name = imp.name.decode("ascii", errors="replace") if imp.name else f"ord_{imp.ordinal}"
-                        iat[imp.address] = name
-        mapped = pe.get_memory_mapped_image()
-        return True, iat, mapped, image_base
-    except Exception:
-        return False, iat, b"", 0
+    """Return (is_pe, iat_map, mapped_image, image_base), cached per file version."""
+    from sandanalyze.cache import DEX_PARSE_CACHE, file_fingerprint
+
+    fp = file_fingerprint(path)
+
+    def _build() -> tuple[bool, dict[int, str], bytes, int]:
+        iat: dict[int, str] = {}
+        if pefile is None:
+            return False, iat, b"", 0
+        try:
+            with open(path, "rb") as f:
+                if f.read(2) != b"MZ":
+                    return False, iat, b"", 0
+            pe = pefile.PE(path, fast_load=True)
+            pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"]])
+            image_base = pe.OPTIONAL_HEADER.ImageBase
+            if hasattr(pe, "DIRECTORY_ENTRY_IMPORT"):
+                for entry in pe.DIRECTORY_ENTRY_IMPORT:
+                    for imp in entry.imports:
+                        if imp.address:
+                            name = imp.name.decode("ascii", errors="replace") if imp.name else f"ord_{imp.ordinal}"
+                            iat[imp.address] = name
+            mapped = pe.get_memory_mapped_image()
+            return True, iat, mapped, image_base
+        except Exception:
+            return False, iat, b"", 0
+
+    return DEX_PARSE_CACHE.get_or_compute(("pe_ctx", fp), _build)
 
 
 def _try_read_string_at(va: int, mapped: bytes, image_base: int) -> str | None:

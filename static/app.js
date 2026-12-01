@@ -1010,30 +1010,62 @@ async function loadSamples() {
   updateSelectedTargetUI();
 }
 
+let sampleSelectSeq = 0;
+
 async function selectSample(filename) {
+  const seq = ++sampleSelectSeq;
   state.selectedSample = filename;
+  state.cfgLoadedFor = null;
+  state.decLoadedFor = null;
+  state.xrefsData = null;
+  state.apkJavaData = null;
+  decHistory.length = 0;
+  $("#dec-back-btn")?.classList.add("hidden");
+  $("#dec-search-results")?.classList.add("hidden");
+  if ($("#yara-matches-body")) {
+    $("#yara-matches-body").innerHTML = `<tr><td colspan="4" class="muted">${escapeHtml(t("msg.no_yara_matches", "Click 'Scan Selected Binary' to scan with all rules in yara/."))}</td></tr>`;
+  }
+  if ($("#yara-scan-meta")) $("#yara-scan-meta").textContent = "";
+
   $$(".file-row").forEach((el) => el.classList.toggle("active", el.dataset.name === filename));
   updateSelectedTargetUI();
+  saveSessionState();
 
-  setLoading("#win-inspector .win-body", true, `${t("loading.inspecting", "Inspecting binary...")} (${filename})`);
-  try {
-    const report = await api(`/api/inspect/${encodeURIComponent(filename)}`);
-    state.inspection = report;
-    renderInspection(report);
-    updateSelectedTargetUI();
-    state.cfgLoadedFor = null;
-    state.decLoadedFor = null;
-    if ($("#win-graph").classList.contains("open")) {
-      loadCfg(filename);
-    }
-    if ($("#win-decompiler").classList.contains("open")) {
-      loadDecompiler(filename);
-    }
-  } catch (err) {
-    showToast(`Inspection failed: ${err.message}`);
-  } finally {
-    setLoading("#win-inspector .win-body", false);
+  // Launch ALL open windows in parallel immediately (do not block Pseudo-Code / Graph behind Inspector!)
+  const tasks = [];
+
+  if ($("#win-decompiler")?.classList.contains("open")) {
+    tasks.push(loadDecompiler(filename));
   }
+  if ($("#win-graph")?.classList.contains("open")) {
+    tasks.push(loadCfg(filename));
+  }
+
+  tasks.push(
+    (async () => {
+      setLoading("#win-inspector .win-body", true, `${t("loading.inspecting", "Inspecting binary...")} (${filename})`);
+      try {
+        const report = await api(`/api/inspect/${encodeURIComponent(filename)}`);
+        if (seq !== sampleSelectSeq) return; // User already switched to another binary
+        state.inspection = report;
+        renderInspection(report);
+        updateSelectedTargetUI();
+        // Refresh active dynamic Inspector subtab if currently visible
+        const activeSub = state.activeInspectorSubtab;
+        if (activeSub === "xrefs" && typeof loadXrefs === "function") {
+          loadXrefs(filename);
+        } else if (activeSub === "apk_java" && (report.format || "").startsWith("APK") && typeof loadApkJavaProject === "function") {
+          loadApkJavaProject(filename);
+        }
+      } catch (err) {
+        if (seq === sampleSelectSeq) showToast(`Inspection failed: ${err.message}`);
+      } finally {
+        if (seq === sampleSelectSeq) setLoading("#win-inspector .win-body", false);
+      }
+    })()
+  );
+
+  await Promise.allSettled(tasks);
 }
 
 function renderInspection(r) {
@@ -4481,8 +4513,9 @@ async function sendAiPrompt(promptText) {
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let buf = "";
+    let streamDone = false;
 
-    while (true) {
+    while (!streamDone) {
       const { value, done } = await reader.read();
       if (done) break;
       buf += decoder.decode(value, { stream: true });
@@ -4533,6 +4566,8 @@ async function sendAiPrompt(promptText) {
           wireCopyBtns(msgBody);
           box.scrollTop = box.scrollHeight;
         } else if (evt.type === "error") {
+          streamDone = true;
+          try { await reader.cancel(); } catch {}
           throw new Error(evt.error || "Unknown AI error");
         } else if (evt.type === "done") {
           if (hasThinking) thinkSummary.textContent = "Thinking";
@@ -4543,6 +4578,9 @@ async function sendAiPrompt(promptText) {
             msgBody.innerHTML = renderAiMarkdown(fullReply);
             wireCopyBtns(msgBody);
           }
+          streamDone = true;
+          try { await reader.cancel(); } catch {}
+          break;
         }
       }
     }
