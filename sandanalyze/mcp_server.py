@@ -363,6 +363,17 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "analyze_mbr_disk",
+        "description": "Parse a 512-byte Master Boot Record (MBR) or MBR/GPT disk image: disk signature, 4 primary MBR partition entries (boot flag, CHS C/H/S, type, LBA start/end, sectors, VBR filesystem), protective MBR -> full EFI GPT header & partitions, 16-bit x86 real-mode boot code disassembly @ 0x7C00, and structural bootkit/partition anomalies.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded MBR sector or raw disk image filename"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
         "name": "analyze_docker_image",
         "description": "Analyze a Docker (`docker save`) or OCI container image archive: config/Env/Entrypoint/Cmd/User, Dockerfile build history, layer-by-layer filesystem diff, deleted/whiteout files still recoverable from earlier layers, SUID/SGID binaries, ELF/PE/Mach-O executables, and high-entropy leaked ENV/history tokens.",
         "inputSchema": {
@@ -1062,6 +1073,12 @@ class SandAnalyzeMCP:
             off = int(off_s, 0) if off_s else None
             idx = int(args["index"]) if args.get("index") is not None else None
             return inspect_memory_module(path, offset=off, name=args.get("name"), index=idx)
+
+        if name == "analyze_mbr_disk":
+            from sandanalyze.mbr_analyzer import analyze_mbr_image
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return analyze_mbr_image(path)
 
         if name == "analyze_docker_image":
             from sandanalyze.docker_analyzer import analyze_docker_image

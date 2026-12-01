@@ -430,6 +430,22 @@ def api_memforensics_artifact(filename: str):
         return jsonify({"error": f"Artifact inspection failed: {exc}"}), 500
 
 
+@app.route("/api/mbr/<path:filename>", methods=["GET"])
+def api_mbr(filename: str):
+    """Parse a Master Boot Record (512-byte MBR) or MBR/GPT raw disk image."""
+    try:
+        from sandanalyze.mbr_analyzer import analyze_mbr_image
+
+        path = manager.resolve_sample_path(filename)
+        return jsonify(analyze_mbr_image(path))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"MBR/Disk analysis failed: {exc}"}), 500
+
+
 @app.route("/api/docker/<path:filename>", methods=["GET"])
 def api_docker(filename: str):
     """Analyze a Docker (`docker save`) or OCI container image archive."""

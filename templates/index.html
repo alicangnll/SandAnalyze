@@ -293,6 +293,17 @@
                   <button class="die-node" data-subtab="docker" data-dockertab="files"><span class="die-tag">FIL</span><span>Layer Filesystem</span></button>
                 </div>
               </div>
+              <div class="die-sep"></div>
+              <div class="die-group" data-group="mbr">
+                <button class="die-node die-branch" data-subtab="mbr" data-mbrtab="overview" data-toggle-group="mbr">
+                  <span class="die-caret">▾</span><span class="die-tag">MBR</span><span>MBR / Disk</span>
+                </button>
+                <div class="die-children">
+                  <button class="die-node" data-subtab="mbr" data-mbrtab="overview"><span class="die-tag">PRT</span><span>MBR &amp; Partitions</span></button>
+                  <button class="die-node" data-subtab="mbr" data-mbrtab="bootcode"><span class="die-tag">ASM</span><span>Boot Code (0x7C00)</span></button>
+                  <button class="die-node" data-subtab="mbr" data-mbrtab="gpt"><span class="die-tag">GPT</span><span>GPT / EFI Table</span></button>
+                </div>
+              </div>
             </nav>
 
             <!-- Right Detail Pane -->
@@ -825,6 +836,11 @@
               <!-- DOCKER / OCI CONTAINER IMAGE FORENSICS -->
               <div class="subview" id="subtab-docker">
                 <div class="activity-scroll" id="insp-docker-body"></div>
+              </div>
+
+              <!-- MBR / GPT DISK & BOOTKIT FORENSICS -->
+              <div class="subview" id="subtab-mbr">
+                <div class="activity-scroll" id="insp-mbr-body"></div>
               </div>
             </div>
           </div>

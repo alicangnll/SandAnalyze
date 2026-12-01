@@ -899,7 +899,18 @@ function switchDockerTab(dockerTab) {
   });
 }
 
-function switchInspectorView(subtab, mfTab, ufedTab, pcapTab, dockerTab) {
+function switchMbrTab(mbrTab) {
+  const target = mbrTab || state.mbrSubTab || "overview";
+  state.mbrSubTab = target;
+  $$("#insp-mbr-body .mf-subtab-btn").forEach((b) => b.classList.toggle("active", b.dataset.mbrtab === target));
+  $$("#insp-mbr-body .mf-subtab-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.mbrtabPane !== target));
+  $$("#inspector-tree .die-node[data-subtab='mbr']").forEach((n) => {
+    const isBranch = n.classList.contains("die-branch");
+    n.classList.toggle("active", !isBranch && n.dataset.mbrtab === target);
+  });
+}
+
+function switchInspectorView(subtab, mfTab, ufedTab, pcapTab, dockerTab, mbrTab) {
   $$("#inspector-tree .die-node").forEach((n) => {
     if (subtab === "memforensics") {
       const targetMf = mfTab || state.mfSubTab || "overview";
@@ -913,24 +924,20 @@ function switchInspectorView(subtab, mfTab, ufedTab, pcapTab, dockerTab) {
     } else if (subtab === "docker") {
       const targetDk = dockerTab || state.dockerSubTab || "overview";
       n.classList.toggle("active", n.dataset.subtab === "docker" && !n.classList.contains("die-branch") && n.dataset.dockertab === targetDk);
+    } else if (subtab === "mbr") {
+      const targetMb = mbrTab || state.mbrSubTab || "overview";
+      n.classList.toggle("active", n.dataset.subtab === "mbr" && !n.classList.contains("die-branch") && n.dataset.mbrtab === targetMb);
     } else {
       n.classList.toggle("active", n.dataset.subtab === subtab);
     }
   });
   $$("#win-inspector .subview").forEach((v) => v.classList.toggle("active", v.id === `subtab-${subtab}`));
   updateInspectorSubtip(subtab);
-  if (subtab === "memforensics") {
-    switchMemForensicsTab(mfTab || state.mfSubTab || "overview");
-  }
-  if (subtab === "ufed") {
-    switchUfedTab(ufedTab || state.ufedSubTab || "overview");
-  }
-  if (subtab === "pcap") {
-    switchPcapTab(pcapTab || state.pcapSubTab || "overview");
-  }
-  if (subtab === "docker") {
-    switchDockerTab(dockerTab || state.dockerSubTab || "overview");
-  }
+  if (subtab === "memforensics") switchMemForensicsTab(mfTab || state.mfSubTab || "overview");
+  if (subtab === "ufed") switchUfedTab(ufedTab || state.ufedSubTab || "overview");
+  if (subtab === "pcap") switchPcapTab(pcapTab || state.pcapSubTab || "overview");
+  if (subtab === "docker") switchDockerTab(dockerTab || state.dockerSubTab || "overview");
+  if (subtab === "mbr") switchMbrTab(mbrTab || state.mbrSubTab || "overview");
   if (subtab === "xrefs" && state.selectedSample && state.xrefsData?.forSample !== state.selectedSample) {
     loadXrefs(state.selectedSample);
   }
@@ -953,7 +960,7 @@ $$("#inspector-tree .die-node").forEach((btn) => {
       if (grp) grp.classList.toggle("collapsed");
     }
     if (btn.dataset.subtab) {
-      switchInspectorView(btn.dataset.subtab, btn.dataset.mftab || null, btn.dataset.ufedtab || null, btn.dataset.pcaptab || null, btn.dataset.dockertab || null);
+      switchInspectorView(btn.dataset.subtab, btn.dataset.mftab || null, btn.dataset.ufedtab || null, btn.dataset.pcaptab || null, btn.dataset.dockertab || null, btn.dataset.mbrtab || null);
     }
   });
 });
@@ -1226,6 +1233,7 @@ function renderInspection(r) {
   renderUfed(r.ufed_info || null);
   renderPcap(r.pcap_info || null);
   renderDocker(r.docker_info || null);
+  renderMbr(r.mbr_info || null);
   populateDiffSelect();
   loadAnnotations(r.filename);
 
@@ -4032,6 +4040,177 @@ function renderDocker(dk) {
         showToast(`Docker extract failed: ${err.message}`);
       }
     })
+  );
+}
+
+async function loadMbr(filename) {
+  const host = $("#insp-mbr-body");
+  if (!host || !filename) return;
+  setLoading("#subtab-mbr", true, `Parsing MBR / GPT Disk Sector (${filename})...`);
+  try {
+    const data = await api(`/api/mbr/${encodeURIComponent(filename)}`);
+    renderMbr(data);
+  } catch (err) {
+    host.innerHTML = `<div class="activity-block"><div class="pane-head">MBR / Disk Parse Error</div><pre>${escapeHtml(err.message)}</pre></div>`;
+  } finally {
+    setLoading("#subtab-mbr", false);
+  }
+}
+
+function renderMbr(mb) {
+  const host = $("#insp-mbr-body");
+  if (!host) return;
+  if (!mb) {
+    host.innerHTML = `
+      <div class="activity-block">
+        <div class="pane-head">Master Boot Record (MBR) &amp; GPT Disk Forensics</div>
+        <div style="padding:12px;">
+          <p class="muted" style="margin:0 0 10px;">Parses 512-byte Master Boot Records (<code>.mbr</code>) and raw MBR/GPT disk images: disk signature, 4 primary partition entries (Boot flag, CHS C/H/S, Type, LBA start/end, sectors, VBR filesystem), Protective MBR &rarr; full EFI GPT table, 16-bit x86 real-mode boot code disassembly @ <code>0x7C00</code>, and structural bootkit anomalies.</p>
+          <button type="button" class="btn btn-primary btn-sm" id="mbr-run-btn">Parse MBR / GPT on Selected File</button>
+        </div>
+      </div>`;
+    $("#mbr-run-btn")?.addEventListener("click", () => state.selectedSample && loadMbr(state.selectedSample));
+    return;
+  }
+
+  const s = mb.summary || {};
+  const activeTab = state.mbrSubTab || "overview";
+  const panes = { overview: [], bootcode: [], gpt: [] };
+
+  const formatBootHex = (hexStr) => {
+    if (!hexStr) return "—";
+    const rows = [];
+    for (let i = 0; i < hexStr.length; i += 32) {
+      const slice = hexStr.slice(i, i + 32);
+      const bytes = [];
+      let ascii = "";
+      for (let j = 0; j < slice.length; j += 2) {
+        const b = parseInt(slice.slice(j, j + 2), 16);
+        bytes.push(slice.slice(j, j + 2).toUpperCase());
+        ascii += b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ".";
+      }
+      rows.push(`${String(i / 2).padStart(3, "0")}: ${bytes.join(" ").padEnd(47)}  ${ascii}`);
+    }
+    return rows.join("\n");
+  };
+
+  // --- TAB 1: MBR Header, Anomalies & 4 Partition Entries ---
+  panes.overview.push(`
+    <div class="activity-block">
+      <div class="pane-head">Master Boot Record Snapshot — ${escapeHtml(mb.format || "MBR")}</div>
+      <div class="entropy-stats-row">
+        <div class="entropy-stat"><span class="k">Boot Signature (510-511)</span><span class="v mono" style="color:${mb.signature_valid ? "#34d399" : "#f87171"};">${escapeHtml(mb.signature_hex)} [${mb.signature_valid ? "VALID" : "INVALID"}]</span></div>
+        <div class="entropy-stat"><span class="k">Disk Signature (440-443)</span><span class="v mono">${escapeHtml(mb.disk_signature)}</span></div>
+        <div class="entropy-stat"><span class="k">Unused (444-445)</span><span class="v mono">${escapeHtml(mb.unused_bytes)}</span></div>
+        <div class="entropy-stat"><span class="k">Boot Code Entropy</span><span class="v mono">${mb.boot_code_entropy}</span></div>
+        <div class="entropy-stat"><span class="k">Active / Used Parts</span><span class="v">${s.active_partitions || 0} / ${s.used_partitions || 0} (of 4)</span></div>
+        <div class="entropy-stat"><span class="k">Bootkit Anomalies</span><span class="v" style="color:${(s.anomaly_count || 0) ? "#f87171" : "#34d399"};">${s.anomaly_count || 0}</span></div>
+      </div>
+    </div>`);
+
+  if (mb.anomalies?.length) {
+    panes.overview.push(`
+      <div class="activity-block">
+        <div class="pane-head">Structural Bootkit &amp; Partition Anomalies (${mb.anomalies.length})</div>
+        <div class="fa-list">
+          ${mb.anomalies.map((a) => {
+            const sev = a.severity === "high" ? "high" : (a.severity === "medium" ? "medium" : "info");
+            return `<div class="fa-card sev-${sev}"><div class="fa-head"><span class="fa-badge sev-${sev}">${sev.toUpperCase()}</span><span class="fa-type">${escapeHtml(a.title)}</span></div><div class="fa-detail">${escapeHtml(a.detail)}</div></div>`;
+          }).join("")}
+        </div>
+      </div>`);
+  }
+
+  panes.overview.push(`
+    <div class="activity-block">
+      <div class="pane-head">MBR Primary Partition Table (Bytes 446–509 · 4 × 16-byte Entries)</div>
+      <table class="data-table">
+        <thead><tr><th>#</th><th>Boot Flag</th><th>Type</th><th>Start CHS (C/H/S)</th><th>End CHS (C/H/S)</th><th>Start LBA</th><th>Sectors / Size</th><th>VBR FS</th></tr></thead>
+        <tbody>
+          ${(mb.partitions || []).map((p) => {
+            const sc = p.start_chs || {};
+            const ec = p.end_chs || {};
+            return `
+              <tr>
+                <td class="mono muted">#${p.index} (${escapeHtml(p.offset)})</td>
+                <td class="mono" style="color:${p.active ? "#34d399" : "var(--muted)"};">${escapeHtml(p.boot_flag)} [${escapeHtml(p.boot_flag_label)}]</td>
+                <td><span class="mono">${escapeHtml(p.type_hex)}</span> · ${escapeHtml(p.type_name)}</td>
+                <td class="mono muted">${sc.cylinder ?? 0} / ${sc.head ?? 0} / ${sc.sector ?? 0}</td>
+                <td class="mono muted">${ec.cylinder ?? 0} / ${ec.head ?? 0} / ${ec.sector ?? 0}</td>
+                <td class="mono">${(p.start_lba || 0).toLocaleString()}</td>
+                <td class="mono">${(p.sectors || 0).toLocaleString()} <span class="muted">(${formatBytes(p.size_bytes || 0)})</span></td>
+                <td class="mono">${escapeHtml(p.vbr_fs || "—")}</td>
+              </tr>`;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>`);
+
+  // --- TAB 2: 16-bit Real-Mode Boot Code (0x7C00) ---
+  const dis = mb.boot_code_disasm || [];
+  panes.bootcode.push(`
+    <div class="activity-block">
+      <div class="pane-head">16-bit Real-Mode x86 Boot Code Disassembly @ 0x7C00 (${dis.length} instructions · INT 13h=${mb.boot_code_traits?.int13_disk_io ? "YES" : "NO"}, BDA 0x413=${mb.boot_code_traits?.bda_413_mem_tamper ? "YES" : "NO"})</div>
+      ${dis.length ? `
+        <table class="data-table">
+          <thead><tr><th>Address</th><th>Bytes</th><th>Mnemonic</th><th>Operands</th></tr></thead>
+          <tbody>
+            ${dis.map((i) => `<tr><td class="asm-addr">${escapeHtml(i.address)}</td><td class="asm-bytes">${escapeHtml(i.bytes)}</td><td class="asm-mnem">${highlightAsmMnemonic(i.mnemonic)}</td><td class="asm-op">${highlightAsmOperands(i.op_str)}</td></tr>`).join("")}
+          </tbody>
+        </table>` : `<pre style="margin:0;padding:8px 12px;">Boot code region (bytes 0-439) is empty or non-executable.</pre>`}
+    </div>`);
+  panes.bootcode.push(`
+    <div class="activity-block">
+      <div class="pane-head">Boot Code Raw Hex &amp; ASCII (Bytes 0–439)</div>
+      <pre style="margin:0;padding:8px 12px;">${escapeHtml(formatBootHex(mb.boot_code_hex))}</pre>
+    </div>`);
+
+  // --- TAB 3: GPT / EFI Table ---
+  if (mb.gpt) {
+    const g = mb.gpt;
+    panes.gpt.push(`
+      <div class="activity-block">
+        <div class="pane-head">EFI GPT Header (Sector 1 · ${escapeHtml(g.signature)})</div>
+        <div class="entropy-stats-row">
+          <div class="entropy-stat"><span class="k">Disk GUID</span><span class="v mono">${escapeHtml(g.disk_guid)}</span></div>
+          <div class="entropy-stat"><span class="k">Revision</span><span class="v mono">${escapeHtml(g.revision)}</span></div>
+          <div class="entropy-stat"><span class="k">Usable LBA Range</span><span class="v mono">${g.first_usable_lba} .. ${g.last_usable_lba}</span></div>
+          <div class="entropy-stat"><span class="k">Backup LBA</span><span class="v mono">${g.backup_lba}</span></div>
+        </div>
+      </div>`);
+    panes.gpt.push(`
+      <div class="activity-block">
+        <div class="pane-head">GPT Partitions (${(g.partitions || []).length})</div>
+        <table class="data-table">
+          <thead><tr><th>#</th><th>Name</th><th>Type</th><th>Start LBA</th><th>End LBA</th><th>Size</th><th>VBR FS</th></tr></thead>
+          <tbody>
+            ${(g.partitions || []).map((gp) => `<tr><td class="mono muted">#${gp.index}</td><td class="mono">${escapeHtml(gp.name)}</td><td>${escapeHtml(gp.type_name)}<div class="muted mono" style="font-size:10px;">${escapeHtml(gp.type_guid)}</div></td><td class="mono">${gp.start_lba}</td><td class="mono">${gp.end_lba}</td><td class="mono">${formatBytes(gp.size_bytes)}</td><td class="mono">${escapeHtml(gp.vbr_fs || "—")}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  } else {
+    panes.gpt.push(`<div class="activity-block"><div class="pane-head">GPT / EFI Table</div><pre>No EFI PART GPT header present at Sector 1 (classic MBR or 512-byte sector-only capture).</pre></div>`);
+  }
+
+  const tabDefs = [
+    { id: "overview", label: "MBR & Partitions", cnt: s.used_partitions || 0 },
+    { id: "bootcode", label: "Boot Code (0x7C00)", cnt: s.boot_insns || 0 },
+    { id: "gpt", label: "GPT / EFI", cnt: s.gpt_partitions || 0 },
+  ];
+
+  host.innerHTML = `
+    <div class="mf-subtabs" role="tablist">
+      ${tabDefs.map((tb) => `
+        <button type="button" class="mf-subtab-btn${tb.id === activeTab ? " active" : ""}" data-mbrtab="${tb.id}" role="tab">
+          ${escapeHtml(tb.label)}<span class="mf-subtab-cnt">${escapeHtml(String(tb.cnt))}</span>
+        </button>`).join("")}
+    </div>
+    <div style="padding:8px;">
+      ${tabDefs.map((tb) => `<div class="mf-subtab-pane${tb.id === activeTab ? "" : " hidden"}" data-mbrtab-pane="${tb.id}">${panes[tb.id].join("")}</div>`).join("")}
+    </div>`;
+
+  $$("#insp-mbr-body .mf-subtab-btn").forEach((btn) =>
+    btn.addEventListener("click", () => switchMbrTab(btn.dataset.mbrtab))
   );
 }
 
