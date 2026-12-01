@@ -1970,17 +1970,19 @@ function renderMemForensics(mf) {
     initLinuxFileManager(allFilePaths);
   }
 
-  // Double-click any process row in pstree / psscan to open the Process Inspector Modal
+  // Single-click any process row in pstree / psscan to open the Process Inspector Modal
   $$(".mf-proc-row").forEach((row) =>
-    row.addEventListener("dblclick", () => {
+    row.addEventListener("click", (e) => {
+      if (e.target.closest(".mf-hex-jump, button, a")) return;
       if (!state.selectedSample) return;
       openMemProcessModal(row.dataset.name, row.dataset.off);
     })
   );
 
-  // Double-click any module / driver row in malfind / drivers to open the Module Inspector Modal
+  // Single-click any module / driver row in malfind / drivers to open the Module Inspector Modal
   $$(".mf-mod-row").forEach((row) =>
-    row.addEventListener("dblclick", () => {
+    row.addEventListener("click", (e) => {
+      if (e.target.closest(".mf-hex-jump, .mf-extract-btn, button, a")) return;
       if (!state.selectedSample) return;
       openMemModuleModal(row.dataset.name, row.dataset.off, row.dataset.idx);
     })
@@ -1999,7 +2001,8 @@ function renderMemForensics(mf) {
     })
   );
   $$(".mf-extract-btn").forEach((btn) =>
-    btn.addEventListener("click", async () => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
       if (!state.selectedSample) return;
       try {
         const res = await api(`/api/inspect/${encodeURIComponent(state.selectedSample)}/extract`, {
