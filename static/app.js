@@ -483,7 +483,9 @@ function openWindow(winId, snapIfHidden = null) {
       w.style.height = `${Math.min(540, Math.floor(dh * 0.78))}px`;
     }
   }
+  w.classList.remove("minimized");
   focusWindow(winId);
+  renderMinimizedDock();
   syncNavTabs();
   saveWindowLayout();
   if (winId === "graph" && state.selectedSample && state.cfgLoadedFor !== state.selectedSample) {
@@ -494,10 +496,56 @@ function openWindow(winId, snapIfHidden = null) {
   }
 }
 
+function minimizeWindow(winId) {
+  const w = $(`#win-${winId}`);
+  if (!w) return;
+  w.classList.add("minimized");
+  w.classList.remove("focused");
+  renderMinimizedDock();
+  syncNavTabs();
+}
+
+function restoreWindow(winId) {
+  const w = $(`#win-${winId}`);
+  if (!w) return;
+  w.classList.remove("minimized");
+  w.classList.add("open");
+  focusWindow(winId);
+  renderMinimizedDock();
+  syncNavTabs();
+}
+
+function renderMinimizedDock() {
+  const dock = $("#minimized-dock");
+  if (!dock) return;
+  const minimized = $$(".win.open.minimized");
+  dock.innerHTML = minimized
+    .map((w) => {
+      const id = w.dataset.win;
+      const title = w.querySelector(".win-title")?.textContent?.trim() || id;
+      return `<div class="min-dock-chip" data-restore="${escapeHtml(id)}" title="Restore ${escapeHtml(title)}">
+        <span>${escapeHtml(title)}</span>
+        <span class="min-dock-close" data-min-close="${escapeHtml(id)}" title="Close">x</span>
+      </div>`;
+    })
+    .join("");
+  dock.querySelectorAll(".min-dock-chip").forEach((chip) => {
+    chip.addEventListener("click", (e) => {
+      const closeId = e.target.closest?.("[data-min-close]")?.dataset.minClose;
+      if (closeId) {
+        closeWindow(closeId);
+        return;
+      }
+      restoreWindow(chip.dataset.restore);
+    });
+  });
+}
+
 function closeWindow(winId) {
   const w = $(`#win-${winId}`);
   if (!w) return;
-  w.classList.remove("open", "focused");
+  w.classList.remove("open", "focused", "minimized");
+  renderMinimizedDock();
   syncNavTabs();
   saveWindowLayout();
 }
@@ -582,7 +630,21 @@ function initWindowManager() {
       });
     });
 
-    winEl.querySelector("[data-close]")?.addEventListener("click", (e) => {
+    const closeBtn = winEl.querySelector("[data-close]");
+    if (closeBtn && !winEl.querySelector(".win-min")) {
+      const minBtn = document.createElement("button");
+      minBtn.type = "button";
+      minBtn.className = "win-btn win-min";
+      minBtn.title = "Minimize to bottom-right";
+      minBtn.textContent = "_";
+      minBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        minimizeWindow(winId);
+      });
+      closeBtn.parentNode.insertBefore(minBtn, closeBtn);
+    }
+
+    closeBtn?.addEventListener("click", (e) => {
       e.stopPropagation();
       closeWindow(winId);
     });

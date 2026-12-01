@@ -195,6 +195,11 @@ def run_reverseeasy(config: dict[str, Any], patch_qiling_compat: Any, write_repo
         f"anti_analysis_bypass={anti_analysis_bypass} | api_hammering={api_hammering}",
         flush=True,
     )
+    from sandanalyze.worker import _extract_file_iocs, _patch_qiling_pe_ordinal_fallback
+
+    _patch_qiling_pe_ordinal_fallback()
+    if config.get("file_path"):
+        _extract_file_iocs(config["file_path"], report)
 
     ql: Any = None
     try:

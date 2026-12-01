@@ -82,8 +82,153 @@ def _new_report(engine: str, mode: str, target: str) -> dict[str, Any]:
         "dynamic_strings": [],
         "memory_maps": [],
         "entry_points": [],
+        "alerts": [],
+        "strings": [],
+        "iocs": {"urls": [], "ips": [], "domains": []},
         "errors": [],
     }
+
+
+def _patch_qiling_pe_ordinal_fallback() -> None:
+    """Prevent Qiling's QlLoaderPE.init_imports from crashing with KeyError when a PE imports by ordinal
+    (e.g. comctl32.dll ordinal #380) that is missing from Wine/rootfs DLLs by providing a safe `xor eax, eax; ret` stub.
+    """
+    try:
+        from qiling.loader.pe import QlLoaderPE
+    except Exception:
+        return
+    if getattr(QlLoaderPE, "_sandanalyze_ord_patched", False):
+        return
+
+    class _OrdinalFallbackDict(dict):
+        def __init__(self, orig: dict, ql_inst: Any, dll_name: str):
+            super().__init__(orig)
+            self._ql = ql_inst
+            self._dll = dll_name
+
+        def __missing__(self, key: Any) -> int:
+            if isinstance(key, int):
+                stub_base = 0x7FF00000 if getattr(self._ql.arch, "bits", 64) == 64 else 0x7F000000
+                try:
+                    if not self._ql.mem.is_mapped(stub_base, 0x1000):
+                        self._ql.mem.map(stub_base, 0x1000, info="[ordinal_stubs]")
+                        self._ql.mem.write(stub_base, b"\x31\xc0\xc3" * 256)  # xor eax, eax; ret
+                except Exception:
+                    pass
+                addr = stub_base + (key % 256) * 3
+                print(f"[!] Stubbed missing ordinal #{key} in {self._dll} -> 0x{addr:x}", flush=True)
+                self[key] = addr
+                return addr
+            raise KeyError(key)
+
+    orig_load_dll = QlLoaderPE.load_dll
+
+    def _wrapped_load_dll(self: Any, dll_name: str, is_driver: bool = False) -> Any:
+        res = orig_load_dll(self, dll_name, is_driver)
+        key = dll_name.casefold()
+        if hasattr(self, "import_address_table") and key in self.import_address_table:
+            cur = self.import_address_table[key]
+            if not isinstance(cur, _OrdinalFallbackDict):
+                self.import_address_table[key] = _OrdinalFallbackDict(cur, self.ql, key)
+        return res
+
+    QlLoaderPE.load_dll = _wrapped_load_dll
+    QlLoaderPE._sandanalyze_ord_patched = True
+
+
+def _extract_file_iocs(file_path: str, report: dict[str, Any]) -> None:
+    """Extract embedded URLs, IPv4 addresses, and domains from the target binary (ASCII + UTF-16LE + APK DEX)."""
+    if not file_path or not os.path.isfile(file_path):
+        return
+    import re
+    from urllib.parse import urlparse
+
+    url_re = re.compile(r"(?:https?|ftp|wss?|tcp|smb)://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]{4,200}", re.I)
+    ip_re = re.compile(r"(?<![0-9.])((?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3})(?![0-9.])")
+
+    urls: set[str] = set(report.get("iocs", {}).get("urls", []))
+    ips: set[str] = set(report.get("iocs", {}).get("ips", []))
+    domains: set[str] = set(report.get("iocs", {}).get("domains", []))
+
+    def _scan_text(txt: str) -> None:
+        for u in url_re.findall(txt):
+            clean = u.rstrip(".,;:)]}'\"\\")
+            if len(clean) >= 8:
+                urls.add(clean)
+                try:
+                    host = (urlparse(clean).hostname or "").strip().lower()
+                    if host and "." in host and not ip_re.fullmatch(host):
+                        domains.add(host)
+                except Exception:
+                    pass
+        for ip in ip_re.findall(txt):
+            parts = ip.split(".")
+            # Skip invalid/loopback/mask and common ASN.1 X.509 OID prefixes (2.5.*, 1.2.*, 1.3.*)
+            if (
+                parts[0] in ("0", "255")
+                or ip.startswith(("127.", "2.5.", "1.2.", "1.3.", "2.16."))
+                or (parts[1] == "0" and parts[2] == "0" and parts[3] == "0")
+            ):
+                continue
+            ips.add(ip)
+
+    try:
+        with open(file_path, "rb") as f:
+            raw = f.read(24 * 1024 * 1024)
+        # 1. Raw ASCII strings
+        for m in re.finditer(rb"[\x20-\x7e]{6,256}", raw):
+            _scan_text(m.group(0).decode("ascii", errors="ignore"))
+        # 2. Raw UTF-16LE wide strings (Windows PE L"...")
+        for m in re.finditer(rb"(?:[\x20-\x7e]\x00){6,200}", raw):
+            _scan_text(m.group(0).decode("utf-16le", errors="ignore"))
+        # 3. APK/ZIP embedded DEX strings
+        if raw[:4] == b"PK\x03\x04":
+            try:
+                from sandanalyze.dex_analyzer import DexFile, load_all_dex_bytes
+
+                for _dn, db in load_all_dex_bytes(file_path):
+                    d = DexFile(db)
+                    for s in d.strings:
+                        if "://" in s or "." in s:
+                            _scan_text(s)
+            except Exception:
+                pass
+    except Exception:
+        return
+
+    sorted_urls = sorted(urls)[:100]
+    sorted_ips = sorted(ips)[:100]
+    sorted_domains = sorted(domains)[:100]
+
+    report.setdefault("iocs", {})
+    report["iocs"]["urls"] = sorted_urls
+    report["iocs"]["ips"] = sorted_ips
+    report["iocs"]["domains"] = sorted_domains
+
+    existing_net = {json.dumps(e, sort_keys=True) for e in report["network_events"]}
+    for u in sorted_urls[:30]:
+        ev = {"type": "static_url", "params": {"url": u}}
+        key = json.dumps(ev, sort_keys=True)
+        if key not in existing_net:
+            existing_net.add(key)
+            report["network_events"].append(ev)
+    for ip in sorted_ips[:30]:
+        ev = {"type": "static_ip", "params": {"ip": ip}}
+        key = json.dumps(ev, sort_keys=True)
+        if key not in existing_net:
+            existing_net.add(key)
+            report["network_events"].append(ev)
+
+    report["summary"]["network_events"] = len(report["network_events"])
+    if sorted_urls or sorted_ips:
+        print(
+            f"[+] Static IOC scan | URLs={len(sorted_urls)} | IPs={len(sorted_ips)} | Domains={len(sorted_domains)}",
+            flush=True,
+        )
+        for u in sorted_urls[:10]:
+            print(f"    [URL] {u}", flush=True)
+        for ip in sorted_ips[:10]:
+            print(f"    [IP]  {ip}", flush=True)
 
 
 def _find_elf_so_entry(elf_path: str) -> tuple[int, str, list[tuple[str, int]]]:
@@ -296,6 +441,8 @@ def _run_qiling(config: dict[str, Any]) -> int:
     mode = config["mode"]
     target = os.path.basename(config.get("file_path", "shellcode"))
     report = _new_report("qiling", mode, target)
+    _extract_file_iocs(config.get("file_path", ""), report)
+    _patch_qiling_pe_ordinal_fallback()
 
     try:
         from qiling import Qiling
