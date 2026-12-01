@@ -1621,30 +1621,119 @@ function renderMemForensics(mf) {
   }
 
   const s = mf.summary || {};
+  const si = mf.system_info || {};
   const hdr = mf.header || {};
   const net = mf.network || {};
   const blocks = [];
 
   blocks.push(`
     <div class="activity-block">
-      <div class="pane-head">Memory Image Overview — ${escapeHtml(mf.format || "RAM")}</div>
+      <div class="pane-head">System &amp; Hardware Snapshot — ${escapeHtml(mf.format || "RAM")}</div>
       <div class="entropy-stats-row">
-        <div class="entropy-stat"><span class="k">OS / Arch</span><span class="v">${escapeHtml(mf.os_hint || "Unknown")} (${mf.bits || 64}-bit)</span></div>
-        <div class="entropy-stat"><span class="k">Processes</span><span class="v">${s.process_count || 0}</span></div>
-        <div class="entropy-stat"><span class="k">In-Mem PE/ELF</span><span class="v">${s.module_count || 0}</span></div>
-        <div class="entropy-stat"><span class="k">Hives (regf)</span><span class="v">${s.hive_count || 0}</span></div>
-        <div class="entropy-stat"><span class="k">Cmdlines</span><span class="v">${s.cmdline_count || 0}</span></div>
-        <div class="entropy-stat"><span class="k">URLs / IPs</span><span class="v">${s.url_count || 0} / ${s.ip_count || 0}</span></div>
+        <div class="entropy-stat"><span class="k">OS / Edition</span><span class="v">${escapeHtml(si.os || mf.os_hint || "Unknown")} (${mf.bits || 64}-bit)</span></div>
+        <div class="entropy-stat"><span class="k">RAM Size</span><span class="v">${si.ram_mb ? `${si.ram_mb} MB` : formatBytes(mf.file_size || 0)}</span></div>
+        <div class="entropy-stat"><span class="k">CPU Model</span><span class="v">${escapeHtml(si.cpu_model || "Unknown")}</span></div>
+        <div class="entropy-stat"><span class="k">Hypervisor</span><span class="v">${escapeHtml(si.hypervisor || "—")}</span></div>
+        <div class="entropy-stat"><span class="k">Hostname</span><span class="v">${escapeHtml(si.hostname || mf.hostname || "—")}</span></div>
+        <div class="entropy-stat"><span class="k">Users</span><span class="v">${escapeHtml((mf.users || []).slice(0, 4).join(", ") || "—")}</span></div>
+        <div class="entropy-stat"><span class="k">Procs / Files / Hives</span><span class="v">${s.process_count || 0} / ${s.file_count || 0} / ${s.hive_count || 0}</span></div>
+        <div class="entropy-stat"><span class="k">URLs / .onion / IPs</span><span class="v">${s.url_count || 0} / ${s.onion_count || 0} / ${s.ip_count || 0}</span></div>
       </div>
       ${Object.keys(hdr).length ? `<pre style="margin:0;padding:8px 12px;border-top:1px solid var(--border);">${escapeHtml(JSON.stringify(hdr, null, 2))}</pre>` : ""}
       ${mf.kernel_banners?.length ? `<pre style="margin:0;padding:8px 12px;border-top:1px solid var(--border);color:#93c5fd;">${escapeHtml(mf.kernel_banners.join("\n"))}</pre>` : ""}
     </div>`);
+
+  // Live container for double-clicked Process Deep Inspector
+  blocks.push(`<div id="mf-proc-detail" class="activity-block hidden"></div>`);
+
+  // Pattern-Free Structural, Statistical & Behavioral Heuristics (Zero Signatures)
+  const mh = mf.heuristics || {};
+  if (mh.findings?.length || mh.headerless_code_pages?.length || mh.xor_pages?.length || mh.graph_anomalies?.length) {
+    const score = mh.risk_score ?? 0;
+    const verdict = mh.verdict || "LOW_ANOMALY";
+    const hColor = score >= 55 ? "#f87171" : score >= 25 ? "#fbbf24" : "#34d399";
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">Pattern-Free Structural &amp; Behavioral Heuristics — <span style="color:${hColor};">${escapeHtml(verdict)} (${score}/100)</span></div>
+        ${mh.findings?.length ? `<pre style="margin:0;padding:8px 12px;">${escapeHtml(mh.findings.map((f) => `[${String(f.severity || "info").toUpperCase()}] (${f.category}) ${f.title}: ${f.detail}`).join("\n"))}</pre>` : ""}
+        ${mh.headerless_code_pages?.length ? `
+          <div style="padding:8px 12px;border-top:1px solid var(--border);">
+            <div class="muted" style="margin-bottom:4px;">Headerless Executable / Shellcode Pages (No MZ/ELF/Mach-O magic, Capstone verified):</div>
+            <table class="data-table">
+              <thead><tr><th>Offset</th><th>Entropy</th><th>Decode</th><th>CF Ratio</th><th>Semantic Traits</th></tr></thead>
+              <tbody>
+                ${mh.headerless_code_pages.map((p) => `<tr><td class="asm-addr mf-hex-jump" data-off="${escapeHtml(p.offset)}" style="cursor:pointer;text-decoration:underline dotted;">${escapeHtml(p.offset)}</td><td class="mono">${p.entropy}</td><td class="mono">${Math.round((p.decode_ratio || 0) * 100)}%</td><td class="mono">${Math.round((p.cf_ratio || 0) * 100)}%</td><td>${escapeHtml((p.traits || []).join("; "))}</td></tr>`).join("")}
+              </tbody>
+            </table>
+          </div>` : ""}
+        ${mh.xor_pages?.length ? `
+          <div style="padding:8px 12px;border-top:1px solid var(--border);">
+            <div class="muted" style="margin-bottom:4px;">Auto-Unmasked Modal-Byte XOR Regions (Zero-Key Recovery):</div>
+            <pre style="margin:0;">${escapeHtml(mh.xor_pages.map((x) => `${x.offset} [key=${x.key}, modal=${Math.round((x.modal_ratio || 0) * 100)}%, ${x.printable_jump}] ${x.kind}: ${x.preview}`).join("\n"))}</pre>
+          </div>` : ""}
+      </div>`);
+  }
 
   if (mf.alerts?.length) {
     blocks.push(`
       <div class="activity-block">
         <div class="pane-head">Forensic Alerts (${mf.alerts.length})</div>
         <pre>${escapeHtml(mf.alerts.map((a) => `[${String(a.severity || "info").toUpperCase()}] ${a.type}: ${a.detail}`).join("\n"))}</pre>
+      </div>`);
+  }
+
+  if (mf.process_tree?.length) {
+    const renderTreeRows = (nodes, depth = 0) =>
+      nodes
+        .map((n) => {
+          const pad = "&nbsp;".repeat(depth * 4) + (depth > 0 ? "└─ " : "");
+          const kids = n.children?.length ? renderTreeRows(n.children, depth + 1) : "";
+          return `
+            <tr class="mf-proc-row" data-off="${escapeHtml(n.offset)}" data-name="${escapeHtml(n.name)}" title="Double-click to inspect process memory &amp; artifacts" style="cursor:pointer;">
+              <td class="mono">${pad}${escapeHtml(n.name)}</td>
+              <td class="mono muted">${n.pid ?? "—"}</td>
+              <td class="mono muted">${n.ppid ?? "—"}</td>
+              <td class="muted">${escapeHtml(n.create_time || "—")}</td>
+              <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(n.offset)}" style="text-decoration:underline dotted;">${escapeHtml(n.offset)}</td>
+            </tr>${kids}`;
+        })
+        .join("");
+
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">pstree — Process Tree (${mf.processes?.length || 0} processes · double-click any process to inspect)</div>
+        <table class="data-table">
+          <thead><tr><th>Process</th><th>PID</th><th>PPID</th><th>Create Time (UTC)</th><th>Offset</th></tr></thead>
+          <tbody>${renderTreeRows(mf.process_tree)}</tbody>
+        </table>
+      </div>`);
+  }
+
+  if (mf.file_tree && Object.keys(mf.file_tree).length) {
+    const folderEntries = Object.entries(mf.file_tree);
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span>filescan — In-Memory File Browser (${s.file_count || 0} files in ${folderEntries.length} folders)</span>
+          <input type="text" id="mf-file-filter" placeholder="Filter files/folders..." style="width:190px;height:22px;font-size:11px;padding:1px 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;" />
+        </div>
+        <div id="mf-file-browser" style="max-height:240px;overflow-y:auto;padding:6px 10px;font-family:var(--mono);font-size:11px;">
+          ${folderEntries.map(([dir, files]) => `
+            <details class="mf-dir-node" open style="margin-bottom:4px;">
+              <summary style="cursor:pointer;color:#93c5fd;">${escapeHtml(dir)} (${files.length})</summary>
+              <div style="padding-left:16px;color:var(--text);">
+                ${files.map((fn) => `<div class="mf-file-item" data-full="${escapeHtml((dir + "\\" + fn).toLowerCase())}">${escapeHtml(fn)}</div>`).join("")}
+              </div>
+            </details>`).join("")}
+        </div>
+      </div>`);
+  }
+
+  if (mf.envars && Object.keys(mf.envars).length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">envars — System &amp; User Environment Snapshot (${Object.keys(mf.envars).length})</div>
+        <pre>${escapeHtml(Object.entries(mf.envars).map(([k, v]) => `${k}=${v}`).join("\n"))}</pre>
       </div>`);
   }
 
@@ -1657,7 +1746,7 @@ function renderMemForensics(mf) {
           <tbody>
             ${mf.modules.map((m) => `
               <tr>
-                <td class="asm-addr">${escapeHtml(m.offset)}</td>
+                <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(m.offset)}" style="cursor:pointer;text-decoration:underline dotted;" title="Jump to Hex">${escapeHtml(m.offset)}</td>
                 <td>${escapeHtml(m.kind)}${m.suspicious ? ' <span class="status-tag">SUSPICIOUS</span>' : ""}</td>
                 <td>${escapeHtml(m.arch)}</td>
                 <td class="muted">${m.size_of_image ? formatBytes(m.size_of_image) : "—"}</td>
@@ -1677,7 +1766,7 @@ function renderMemForensics(mf) {
           <tbody>
             ${mf.processes.map((p) => `
               <tr>
-                <td class="asm-addr">${escapeHtml(p.offset)}</td>
+                <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(p.offset)}" style="cursor:pointer;text-decoration:underline dotted;" title="Jump to Hex">${escapeHtml(p.offset)}</td>
                 <td class="mono">${escapeHtml(p.name)}</td>
                 <td class="muted">${escapeHtml(p.source)}</td>
               </tr>`).join("")}
@@ -1694,23 +1783,119 @@ function renderMemForensics(mf) {
       </div>`);
   }
 
-  if (mf.hives?.length) {
+  if (mf.drivers?.length) {
     blocks.push(`
       <div class="activity-block">
-        <div class="pane-head">hivescan — Registry Hives (${mf.hives.length})</div>
-        <pre>${escapeHtml(mf.hives.map((h) => `${h.offset}  ${h.name}`).join("\n"))}</pre>
+        <div class="pane-head">modules / drivers — Kernel Drivers (${mf.drivers.length})</div>
+        <pre>${escapeHtml(mf.drivers.join("\n"))}</pre>
       </div>`);
   }
 
-  if (net.urls?.length || net.ips?.length || net.sockets?.length) {
+  if (mf.executable_paths?.length) {
     blocks.push(`
       <div class="activity-block">
-        <div class="pane-head">netscan — Network Artifacts &amp; IOCs (TcpE=${net.pool_tags?.TcpE || 0}, TcpL=${net.pool_tags?.TcpL || 0}, UdpA=${net.pool_tags?.UdpA || 0})</div>
-        <pre>${escapeHtml(JSON.stringify({ sockets: net.sockets || [], urls: net.urls || [], ips: net.ips || [], domains: net.domains || [] }, null, 2))}</pre>
+        <div class="pane-head">filescan — Referenced Files &amp; Executables (${mf.executable_paths.length})</div>
+        <pre>${escapeHtml(mf.executable_paths.join("\n"))}</pre>
+      </div>`);
+  }
+
+  if (mf.hives?.length || mf.persistence?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">hivescan &amp; Registry Persistence (Hives=${(mf.hives || []).length}, Keys=${(mf.persistence || []).length})</div>
+        <pre>${escapeHtml([
+          ...(mf.hives || []).map((h) => `[HIVE] ${h.offset}  ${h.name}`),
+          ...(mf.persistence || []).map((k) => `[PERSIST] ${k}`),
+        ].join("\n"))}</pre>
+      </div>`);
+  }
+
+  if (net.urls?.length || net.onions?.length || net.ips?.length || net.sockets?.length) {
+    const pt = net.pool_tags || {};
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">netscan — Network Artifacts &amp; IOCs (TcpE=${pt.TcpE || 0}, TcpL=${pt.TcpL || 0}, TCPT=${pt.TCPT || 0}, TCPA=${pt.TCPA || 0}, UdpA=${pt.UdpA || 0})</div>
+        <pre>${escapeHtml(JSON.stringify({ onions: net.onions || [], sockets: net.sockets || [], urls: net.urls || [], ips: net.ips || [], domains: net.domains || [] }, null, 2))}</pre>
+      </div>`);
+  }
+
+  if (mf.emails?.length || mf.wallets?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">Artifacts — Emails &amp; Crypto Wallets (${(mf.emails || []).length} emails, ${(mf.wallets || []).length} wallets)</div>
+        <pre>${escapeHtml(JSON.stringify({ wallets: mf.wallets || [], emails: mf.emails || [] }, null, 2))}</pre>
       </div>`);
   }
 
   host.innerHTML = blocks.join("");
+
+  // Live filter for in-memory file browser
+  $("#mf-file-filter")?.addEventListener("input", (e) => {
+    const q = (e.target.value || "").trim().toLowerCase();
+    $$("#mf-file-browser .mf-dir-node").forEach((det) => {
+      let anyMatch = false;
+      det.querySelectorAll(".mf-file-item").forEach((item) => {
+        const hit = !q || (item.dataset.full || "").includes(q);
+        item.classList.toggle("hidden", !hit);
+        if (hit) anyMatch = true;
+      });
+      det.classList.toggle("hidden", !anyMatch);
+    });
+  });
+
+  // Double-click any process in pstree to open deep Process Inspector
+  $$(".mf-proc-row").forEach((row) =>
+    row.addEventListener("dblclick", async () => {
+      if (!state.selectedSample) return;
+      const box = $("#mf-proc-detail");
+      if (!box) return;
+      box.classList.remove("hidden");
+      box.innerHTML = `<div class="pane-head">Inspecting process ${escapeHtml(row.dataset.name)} @ ${escapeHtml(row.dataset.off)}...</div>`;
+      box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      try {
+        const d = await api(
+          `/api/memforensics/${encodeURIComponent(state.selectedSample)}/process?offset=${encodeURIComponent(row.dataset.off)}&name=${encodeURIComponent(row.dataset.name)}`
+        );
+        const pr = d.process || {};
+        box.innerHTML = `
+          <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>Process Inspector — ${escapeHtml(pr.name || row.dataset.name)} (PID=${pr.pid ?? "—"}, PPID=${pr.ppid ?? "—"} @ ${escapeHtml(d.offset)})</span>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn-xs" id="mf-proc-hex-btn">Jump to Hex</button>
+              <button type="button" class="btn-xs" id="mf-proc-close-btn">x</button>
+            </div>
+          </div>
+          <pre style="margin:0;padding:8px 12px;max-height:260px;overflow:auto;">${escapeHtml(JSON.stringify({
+            process: pr,
+            parent: d.parent,
+            children: d.children,
+            related_files: d.related_files,
+            related_cmdlines: d.related_cmdlines,
+            local_strings: (d.local_strings || []).slice(0, 40),
+          }, null, 2))}</pre>`;
+        $("#mf-proc-close-btn")?.addEventListener("click", () => box.classList.add("hidden"));
+        $("#mf-proc-hex-btn")?.addEventListener("click", () => {
+          const off = parseInt(d.offset || "0", 16);
+          $$("#inspector-tree [data-subtab='hex']")[0]?.click();
+          if (typeof loadHexSlice === "function") loadHexSlice(state.selectedSample, Math.max(0, off - (off % 16)));
+        });
+      } catch (err) {
+        box.innerHTML = `<div class="pane-head">Process inspect failed: ${escapeHtml(err.message)}</div>`;
+      }
+    })
+  );
+
+  $$(".mf-hex-jump").forEach((el) =>
+    el.addEventListener("click", () => {
+      const off = parseInt(el.dataset.off || "0", 16);
+      const hexTab = $$("#inspector-tree [data-subtab='hex']")[0];
+      hexTab?.click();
+      if (typeof loadHexSlice === "function") {
+        loadHexSlice(state.selectedSample, Math.max(0, off - (off % 16)));
+      }
+      showToast(`Jumped to ${el.dataset.off} in Hex view`);
+    })
+  );
   $$(".mf-extract-btn").forEach((btn) =>
     btn.addEventListener("click", async () => {
       if (!state.selectedSample) return;
@@ -1768,6 +1953,26 @@ function renderSummary(r) {
 
 function renderSignatures(r) {
   const blocks = [];
+  const h = r.heuristics || {};
+  if (h && (h.findings?.length || h.metrics || h.xor_discoveries?.length)) {
+    const score = h.risk_score ?? 0;
+    const verdict = h.verdict || "LOW_ANOMALY";
+    const hColor = score >= 55 ? "#f87171" : score >= 25 ? "#fbbf24" : "#34d399";
+    const m = h.metrics || {};
+    const cs = h.code_semantics || {};
+    const lines = [];
+    if (m.overall_entropy != null) {
+      lines.push(`Entropy=${m.overall_entropy} (peak=${m.max_block_entropy}) | zlib_ratio=${m.compression_ratio} | encrypted_blocks=${m.encrypted_blocks || 0} | decode=${Math.round((cs.valid_decode_ratio || 0) * 100)}% | cf=${Math.round((cs.cf_ratio || 0) * 100)}%`);
+    }
+    for (const f of h.findings || []) {
+      lines.push(`[${String(f.severity || "info").toUpperCase()}] (${f.category}) ${f.title}: ${f.detail}`);
+    }
+    if (!h.findings?.length) {
+      lines.push("No structural, statistical, or behavioral anomalies detected.");
+    }
+    blocks.push(`<div class="activity-block"><div class="pane-head">Pattern-Free Structural &amp; Behavioral Heuristics — <span style="color:${hColor};">${escapeHtml(verdict)} (${score}/100)</span></div><pre>${escapeHtml(lines.join("\n"))}</pre></div>`);
+  }
+
   const sigs = r.signatures || [];
   if (sigs.length) {
     const rows = sigs.map((s) => `${s.category.padEnd(22)} | ${s.name.padEnd(24)} | ${s.detail}`).join("\n");
@@ -2284,21 +2489,55 @@ $("#delete-sample-btn").addEventListener("click", async () => {
   }
 });
 
-/* Upload */
-async function uploadFile(file) {
-  const fd = new FormData();
-  fd.append("file", file);
-  setLoading("#upload-dropzone", true, `${t("loading.upload", "Uploading file...")} (${file.name})`);
-  try {
-    const res = await api("/api/samples/upload", { method: "POST", body: fd });
-    showToast(`Uploaded ${res.filename}`);
-    await loadSamples();
-    await selectSample(res.filename);
-  } catch (err) {
-    showToast(`Upload failed: ${err.message}`);
-  } finally {
-    setLoading("#upload-dropzone", false);
-  }
+/* Upload with live percentage progress bar (XMLHttpRequest) */
+function uploadFile(file) {
+  return new Promise((resolve) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    const labelBase = t("loading.upload", "Uploading file...");
+    setLoading("#upload-dropzone", true, `${labelBase} 0% (${file.name})`);
+
+    const updateOverlayPct = (pct, loaded, total) => {
+      const ov = $("#upload-dropzone")?.querySelector(".pane-loader-text");
+      if (ov) {
+        const sizeInfo = total ? ` — ${formatBytes(loaded)} / ${formatBytes(total)}` : "";
+        ov.innerHTML = `${escapeHtml(labelBase)} <strong>${pct}%</strong>${escapeHtml(sizeInfo)}<div style="margin-top:6px;width:180px;height:4px;background:#27272f;border-radius:2px;overflow:hidden;"><div style="width:${pct}%;height:100%;background:#e4e4e7;transition:width .1s linear;"></div></div>`;
+      }
+    };
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/samples/upload", true);
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+        updateOverlayPct(pct, ev.loaded, ev.total);
+      }
+    };
+    xhr.onload = async () => {
+      try {
+        let res = {};
+        try { res = JSON.parse(xhr.responseText || "{}"); } catch {}
+        if (xhr.status < 200 || xhr.status >= 300) {
+          throw new Error(res.error || `HTTP ${xhr.status}`);
+        }
+        updateOverlayPct(100, file.size, file.size);
+        showToast(`Uploaded ${res.filename}`);
+        await loadSamples();
+        await selectSample(res.filename);
+      } catch (err) {
+        showToast(`Upload failed: ${err.message}`);
+      } finally {
+        setLoading("#upload-dropzone", false);
+        resolve();
+      }
+    };
+    xhr.onerror = () => {
+      showToast("Upload failed: Network error");
+      setLoading("#upload-dropzone", false);
+      resolve();
+    };
+    xhr.send(fd);
+  });
 }
 
 $("#file-upload-input").addEventListener("change", (e) => {

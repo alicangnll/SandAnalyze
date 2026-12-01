@@ -1889,4 +1889,15 @@ def inspect_binary(path: str) -> dict[str, Any]:
         except Exception:
             pass
 
+    # Pattern-free structural, information-theoretic & Capstone semantic heuristics
+    if "memory_forensics" not in result:
+        try:
+            from sandanalyze.heuristic_engine import analyze_binary_heuristics
+
+            result["heuristics"] = analyze_binary_heuristics(path, inspection=result)
+        except Exception:
+            pass
+    else:
+        result["heuristics"] = result["memory_forensics"].get("heuristics", {})
+
     return result

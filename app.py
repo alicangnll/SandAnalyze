@@ -351,6 +351,29 @@ def api_unpack_sample(filename: str):
         return jsonify({"error": f"Unpack/carve failed: {exc}"}), 500
 
 
+@app.route("/api/memforensics/<path:filename>/process", methods=["GET"])
+def api_memforensics_process(filename: str):
+    try:
+        from sandanalyze.memory_forensics import inspect_memory_process
+
+        path = manager.resolve_sample_path(filename)
+        off_str = (request.args.get("offset") or "").strip()
+        name = (request.args.get("name") or "").strip() or None
+        off = int(off_str, 0) if off_str else None
+        fp = file_fingerprint(path)
+        res = API_ANALYSIS_CACHE.get_or_compute(
+            ("mem_proc", fp, off, name or ""),
+            lambda: inspect_memory_process(path, offset=off, name=name),
+        )
+        return jsonify(res)
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Process inspection failed: {exc}"}), 500
+
+
 @app.route("/api/memforensics/<path:filename>", methods=["GET"])
 def api_memforensics(filename: str):
     try:
@@ -364,6 +387,31 @@ def api_memforensics(filename: str):
         return jsonify({"error": "Sample not found"}), 404
     except Exception as exc:
         return jsonify({"error": f"Memory forensics failed: {exc}"}), 500
+
+
+@app.route("/api/heuristics/<path:filename>", methods=["GET"])
+def api_heuristics(filename: str):
+    """Pattern-free structural, information-theoretic, Capstone semantic & behavioral heuristics."""
+    try:
+        from sandanalyze.heuristic_engine import analyze_binary_heuristics
+        from sandanalyze.memory_forensics import analyze_memory_image, detect_memory_image
+
+        path = manager.resolve_sample_path(filename)
+        fp = file_fingerprint(path)
+
+        def _compute():
+            det = detect_memory_image(path)
+            if det.get("is_memory_image"):
+                mf = analyze_memory_image(path)
+                return {"mode": "memory_image", "filename": filename, **(mf.get("heuristics") or {})}
+            insp = inspect_binary(path)
+            return {"mode": "binary", "filename": filename, **(insp.get("heuristics") or analyze_binary_heuristics(path, insp))}
+
+        return jsonify(API_ANALYSIS_CACHE.get_or_compute(("heuristics", fp), _compute))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Heuristic analysis failed: {exc}"}), 500
 
 
 @app.route("/api/apk/java/<path:filename>", methods=["GET"])

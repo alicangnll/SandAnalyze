@@ -17,11 +17,14 @@ Plugins (Zero external dependencies, chunk-bounded for fast analysis):
 
 from __future__ import annotations
 
+import datetime
 import os
 import re
 import struct
 from typing import Any
 from urllib.parse import urlparse
+
+from sandanalyze.cache import API_ANALYSIS_CACHE
 
 MEM_IMAGE_EXTS = {".raw", ".mem", ".vmem", ".dmp", ".lime", ".dd", ".ram"}
 
@@ -42,9 +45,50 @@ _CMDLINE_RE = re.compile(
     re.I,
 )
 _WIN_EXE_PATH_RE = re.compile(
-    r"(?:[A-Za-z]:\\|\\Device\\HarddiskVolume\d+\\|\\SystemRoot\\)[^\x00\r\n\"'<>|]{3,160}\.(?:exe|dll|sys|ps1|bat|vbs)",
+    r"(?:[A-Za-z]:\\|\\Device\\HarddiskVolume\d+\\|\\SystemRoot\\)[^\x00\r\n\"'<>|]{3,160}\.(?:exe|dll|sys|ps1|bat|vbs|wnry|doc|docx|pdf|zip|tmp|dat)",
     re.I,
 )
+_POSIX_FILE_PATH_RE = re.compile(
+    r"/(?:Applications|Users|System/Library|Library|usr/sbin|usr/libexec|usr/bin|usr/local/bin|etc|var/log|tmp|opt|home)/[A-Za-z0-9_.\- /]{3,140}(?:\.(?:app|dylib|kext|plist|sh|py|conf|log|dmg|pkg|zip|pdf|doc|docx|so)|/Contents/MacOS/[A-Za-z0-9_.\- ]{2,60})"
+)
+_MACOS_PROC_PATH_RE = re.compile(
+    rb"(/(?:Applications|System/Library/CoreServices|usr/sbin|usr/libexec)/[A-Za-z0-9_.\- /]{3,120})"
+)
+_MACOS_HOST_RE = re.compile(rb"<key>(?:ComputerName|LocalHostName|HostName)</key>\s*<string>([A-Za-z0-9_.\- ]{2,40})</string>")
+_USER_PROFILE_RE = re.compile(
+    r"(?:C:\\Users\\|Documents and Settings\\|/Users/|/home/)([A-Za-z0-9._\- ]{2,28})(?:\\|/)",
+    re.I,
+)
+_ENVAR_RE = re.compile(
+    r"\b(COMPUTERNAME|USERNAME|USERDOMAIN|LOGONSERVER|OS|PROCESSOR_ARCHITECTURE|SystemRoot|USERPROFILE|HOMEDRIVE|HOMEPATH|TEMP|HOME|SHELL|USER)=([^\x00\r\n]{1,120})"
+)
+_DRIVER_RE = re.compile(
+    r"(?:\\SystemRoot\\system32\\drivers\\|[A-Za-z]:\\Windows\\System32\\drivers\\|/System/Library/Extensions/|/lib/modules/)([^\x00\r\n\"'<>|]{3,90}\.(?:sys|kext|ko))",
+    re.I,
+)
+_PERSIST_RE = re.compile(
+    r"[^\x00\r\n]{0,40}(?:CurrentVersion\\Run(?:Once)?|CurrentControlSet\\Services\\[A-Za-z0-9_\-.]{2,40}|Winlogon\\(?:Shell|Userinit))[^\x00\r\n]{0,60}",
+    re.I,
+)
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]{2,40}@[A-Za-z0-9.-]{2,40}\.[A-Za-z]{2,10}\b")
+_BTC_RE = re.compile(r"\b(?:1[1-9A-HJ-NP-Za-km-z]{25,34}|bc1q[a-z0-9]{38,58})\b")
+_CPU_MODEL_RE = re.compile(
+    rb"(?:Intel\(R\)\s+(?:Core|Xeon|Pentium|Celeron)[^\x00\r\n]{2,60}|AMD\s+(?:Ryzen|EPYC|Athlon|FX|Opteron)[^\x00\r\n]{2,60}|QEMU\s+Virtual\s+CPU[^\x00\r\n]{0,40}|Apple\s+M\d[^\x00\r\n]{0,30})"
+)
+_WIN_OS_VER_RE = re.compile(
+    rb"Microsoft Windows (?:XP|Vista|7|8(?:\.1)?|10|11|Server \d{4})[^\x00|\r\n]{0,40}"
+)
+_WIN_OS_UTF16_RE = re.compile(
+    rb"W\x00i\x00n\x00d\x00o\x00w\x00s\x00 \x00(?:1\x00[01]\x00|S\x00e\x00r\x00v\x00e\x00r\x00 \x002\x000\x00\d\x00\d\x00)(?:[\x20-\x7e]\x00){0,32}"
+)
+_WMI_HOST_RE = re.compile(rb"Win32_ComputerSystem\x00{1,4}([A-Z0-9][A-Z0-9_\-]{3,23})\x00")
+_EPROCESS_NAME_RE = re.compile(rb"^([@A-Za-z0-9_\-. ]{2,15})\x00")
+_HYPERVISOR_MARKERS = [
+    ("VirtualBox", (b"VBOX", b"VirtualBox", b"VBoxGuest", b"VBoxMouse")),
+    ("VMware", (b"VMware", b"VMXh", b"vmmouse")),
+    ("QEMU/KVM", (b"QEMU", b"KVMKVMKVM", b"BOCHS")),
+    ("Hyper-V", (b"Microsoft Hv", b"VMBus")),
+]
 _LINUX_BANNER_RE = re.compile(rb"Linux version \d+\.\d+[^\x00\r\n]{4,160}")
 _DARWIN_BANNER_RE = re.compile(rb"Darwin Kernel Version \d+\.\d+[^\x00\r\n]{4,160}")
 _SECRET_PATTERNS = [
@@ -84,10 +128,34 @@ def detect_memory_image(path: str, head: bytes | None = None) -> dict[str, Any]:
     return {"is_memory_image": False, "format": "", "os_hint": "", "bits": 0}
 
 
+def _filetime_to_iso(ft: int) -> str:
+    if ft < 116444736000000000 or ft > 200000000000000000:
+        return ""
+    try:
+        unix_ts = (ft - 116444736000000000) / 10_000_000.0
+        return datetime.datetime.fromtimestamp(unix_ts, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    except Exception:
+        return ""
+
+
 def _parse_windows_crash_header(head: bytes, is_64: bool) -> dict[str, Any]:
     info: dict[str, Any] = {}
     try:
-        if is_64 and len(head) >= 0x80:
+        if is_64 and len(head) >= 0xFA0:
+            major, minor, dtb, pfn_db = struct.unpack_from("<IIQQ", head, 8)
+            num_procs = struct.unpack_from("<I", head, 0x34)[0]
+            bugcheck = struct.unpack_from("<I", head, 0x38)[0]
+            sys_time = struct.unpack_from("<Q", head, 0xFA0 - 8)[0] if len(head) >= 0xFA0 else 0
+            info["major_version"] = major
+            info["minor_version"] = minor
+            info["dtb_cr3"] = f"0x{dtb:016x}"
+            info["pfn_database"] = f"0x{pfn_db:016x}"
+            info["bugcheck_code"] = f"0x{bugcheck:08x}"
+            info["processors"] = num_procs if num_procs <= 512 else 0
+            ts_str = _filetime_to_iso(sys_time)
+            if ts_str:
+                info["system_time_utc"] = ts_str
+        elif is_64 and len(head) >= 0x80:
             major, minor, dtb, pfn_db = struct.unpack_from("<IIQQ", head, 8)
             bugcheck = struct.unpack_from("<I", head, 0x38)[0]
             num_procs = struct.unpack_from("<I", head, 0x34)[0]
@@ -185,11 +253,29 @@ def _carve_in_memory_modules(data: bytes, max_modules: int = 40) -> list[dict[st
                         "suspicious": e_type == 2,
                     }
                 )
+        elif b2 == b"\xcf\xfa\xed\xfe" and off + 32 < n:
+            cputype, _cpusub, filetype, ncmds = struct.unpack_from("<IIII", data, off + 4)
+            if cputype in (0x01000007, 0x0100000C) and filetype in (2, 6, 8) and 1 <= ncmds <= 256:
+                arch = "x86_64" if cputype == 0x01000007 else "ARM64"
+                kind = {2: "Mach-O Executable", 6: "Mach-O Dylib", 8: "Mach-O Bundle"}.get(filetype, "Mach-O 64")
+                modules.append(
+                    {
+                        "index": len(modules),
+                        "kind": kind,
+                        "arch": arch,
+                        "offset": f"0x{off:x}",
+                        "offset_int": off,
+                        "sections": ncmds,
+                        "size_of_image": 0,
+                        "timestamp": 0,
+                        "suspicious": filetype == 2,
+                    }
+                )
     return modules
 
 
 def extract_memory_module(path: str, index: int = 0) -> tuple[str, bytes]:
-    """Extract a carved in-memory PE or ELF module by index from a RAM dump (supports >512 MB dumps)."""
+    """Extract a carved in-memory PE, ELF, or Mach-O module by index from a RAM dump (supports >512 MB dumps)."""
     mf = analyze_memory_image(path, max_scan_mb=64)
     mods = mf.get("modules", [])
     if index < 0 or index >= len(mods):
@@ -200,6 +286,10 @@ def extract_memory_module(path: str, index: int = 0) -> tuple[str, bytes]:
     if m["kind"].startswith("PE"):
         size = m["size_of_image"] if 0x1000 <= m["size_of_image"] <= 16 * 1024 * 1024 else min(2 * 1024 * 1024, file_size - off)
         ext = "dll" if "DLL" in m["kind"] else "exe"
+        out_name = f"mem_carved_{off:x}.{ext}"
+    elif m["kind"].startswith("Mach-O"):
+        size = min(2 * 1024 * 1024, file_size - off)
+        ext = "dylib" if "Dylib" in m["kind"] else "macho"
         out_name = f"mem_carved_{off:x}.{ext}"
     else:
         size = min(2 * 1024 * 1024, file_size - off)
@@ -215,6 +305,12 @@ def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
     if not os.path.isfile(path):
         raise FileNotFoundError(f"Memory image not found: {path}")
 
+    st = os.stat(path)
+    cache_key = f"memforensics:{os.path.abspath(path)}:{st.st_size}:{st.st_mtime_ns}:{max_scan_mb}"
+    return API_ANALYSIS_CACHE.get_or_compute(cache_key, lambda: _analyze_memory_image_uncached(path, max_scan_mb))
+
+
+def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
     file_size = os.path.getsize(path)
     with open(path, "rb") as f:
         head = f.read(65536)
@@ -240,7 +336,12 @@ def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
 
     banners: list[str] = []
     processes: list[dict[str, Any]] = []
+    seen_proc_keys: set[tuple[str, int | None]] = set()
     seen_proc_names: dict[str, int] = {}
+    cpu_model = ""
+    os_edition = ""
+    hypervisor = ""
+    wmi_hostname = ""
     modules: list[dict[str, Any]] = []
     hives: list[dict[str, Any]] = []
     urls: set[str] = set()
@@ -250,11 +351,19 @@ def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
     sockets: list[dict[str, Any]] = []
     cmdlines: list[dict[str, Any]] = []
     exe_paths: set[str] = set()
+    users: set[str] = set()
+    envars: dict[str, str] = {}
+    drivers: set[str] = set()
+    persistence: set[str] = set()
+    emails: set[str] = set()
+    wallets: set[str] = set()
     seen_cmd: set[str] = set()
     seen_sock: set[str] = set()
     net_pool_counts = {"TcpE": 0, "TcpL": 0, "UdpA": 0, "TCPT": 0, "TCPA": 0}
     alerts: list[dict[str, str]] = []
     seen_alert_types: set[str] = set()
+
+    _SKIP_USERS = {"all users", "default", "default user", "public", "networkservice", "localservice", "systemprofile", "shared"}
 
     def _scan_str(txt: str, off: int) -> None:
         for u in _URL_RE.findall(txt):
@@ -286,9 +395,37 @@ def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
                 if len(c) >= 8 and c.lower() not in seen_cmd:
                     seen_cmd.add(c.lower())
                     cmdlines.append({"command": c[:180], "offset": f"0x{off:x}"})
-        if len(exe_paths) < 60:
+        if len(exe_paths) < 120:
             for mp in _WIN_EXE_PATH_RE.findall(txt):
                 exe_paths.add(mp.strip())
+            if "/" in txt and len(exe_paths) < 120:
+                for mp in _POSIX_FILE_PATH_RE.findall(txt):
+                    exe_paths.add(mp.strip())
+        if len(users) < 24:
+            for mu in _USER_PROFILE_RE.findall(txt):
+                u_clean = mu.strip()
+                if u_clean and u_clean.lower() not in _SKIP_USERS:
+                    users.add(u_clean)
+        if "=" in txt and len(envars) < 24:
+            for mk, mv in _ENVAR_RE.findall(txt):
+                if mk not in envars and mv.strip():
+                    envars[mk] = mv.strip()[:120]
+                    if mk in ("USERNAME", "USER") and mv.strip().lower() not in _SKIP_USERS:
+                        users.add(mv.strip())
+        if len(drivers) < 60:
+            for md in _DRIVER_RE.findall(txt):
+                drivers.add(md.strip())
+        if len(persistence) < 40:
+            for mp in _PERSIST_RE.findall(txt):
+                persistence.add(mp.strip()[:140])
+        if "@" in txt and len(emails) < 40:
+            for me in _EMAIL_RE.findall(txt):
+                if not me.lower().endswith((".png", ".jpg", ".gif", ".exe", ".dll")):
+                    emails.add(me)
+        if len(wallets) < 20 and ("1" in txt or "bc1q" in txt):
+            for mw in _BTC_RE.findall(txt):
+                if any(c.isdigit() for c in mw) and any(c.isalpha() for c in mw):
+                    wallets.add(mw)
 
     with open(path, "rb") as f:
         base_off = 0
@@ -317,34 +454,175 @@ def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
             if os_hint == "Unknown" and (b"ntoskrnl.exe" in chunk or b"KDBG" in chunk or b"\\SystemRoot\\" in chunk or b"regf" in chunk):
                 os_hint = "Windows"
 
+            # System hardware / OS edition / hypervisor / WMI hostname across full RAM (stops as soon as found)
+            if not cpu_model:
+                m_cpu = _CPU_MODEL_RE.search(chunk)
+                if m_cpu:
+                    cpu_model = m_cpu.group(0).decode("ascii", errors="replace").strip()
+            if not os_edition:
+                m_os = _WIN_OS_VER_RE.search(chunk)
+                if m_os:
+                    os_edition = m_os.group(0).decode("ascii", errors="replace").strip()
+                else:
+                    m_os16 = _WIN_OS_UTF16_RE.search(chunk)
+                    if m_os16:
+                        os_edition = m_os16.group(0).decode("utf-16le", errors="ignore").strip()
+            if not hypervisor:
+                for hv_name, hv_sigs in _HYPERVISOR_MARKERS:
+                    if any(sig in chunk for sig in hv_sigs):
+                        hypervisor = hv_name
+                        break
+            if not wmi_hostname and b"Win32_ComputerSystem" in chunk:
+                m_wh = _WMI_HOST_RE.search(chunk)
+                if m_wh:
+                    wmi_hostname = m_wh.group(1).decode("ascii", errors="replace").strip()
+            if not wmi_hostname and b"<key>ComputerName</key>" in chunk or (not wmi_hostname and b"<key>LocalHostName</key>" in chunk):
+                m_mh = _MACOS_HOST_RE.search(chunk)
+                if m_mh:
+                    wmi_hostname = m_mh.group(1).decode("ascii", errors="replace").strip()
+
+            # macOS process recovery from in-memory Mach-O app/daemon execution paths
+            if os_hint == "macOS" and len(processes) < 120:
+                for m_mp in _MACOS_PROC_PATH_RE.finditer(chunk):
+                    raw_p = m_mp.group(1).decode("ascii", errors="ignore").strip().rstrip("_")
+                    if "/Contents/MacOS/" in raw_p or raw_p.startswith(("/usr/sbin/", "/usr/libexec/")):
+                        bname = raw_p.rsplit("/", 1)[-1].strip()
+                        if len(bname) >= 2 and bname.lower() not in seen_proc_names:
+                            seen_proc_names[bname.lower()] = 1
+                            processes.append(
+                                {
+                                    "name": bname,
+                                    "pid": None,
+                                    "ppid": None,
+                                    "create_time": "",
+                                    "offset": f"0x{base_off + m_mp.start():x}",
+                                    "offset_int": base_off + m_mp.start(),
+                                    "source": "macOS Mach-O path",
+                                    "path": raw_p,
+                                }
+                            )
+                            if len(processes) >= 120:
+                                break
+
             # Pool tag counts across full RAM
             for tag_k, tag_b in (("TcpE", b"TcpE"), ("TcpL", b"TcpL"), ("UdpA", b"UdpA"), ("TCPT", b"TCPT"), ("TCPA", b"TCPA")):
                 net_pool_counts[tag_k] += chunk.count(tag_b)
 
-            # psscan: EPROCESS pool tags across full RAM (`Proc` / `Pro\xe3`)
-            if len(processes) < 120:
+            # psscan: EPROCESS pool tags across full RAM (`Pro\xe3` protected kernel pool + `Proc` non-ASCII-followed)
+            if len(processes) < 150:
                 for tag in (b"Pro\xe3", b"Proc"):
                     pos = 0
-                    while len(processes) < 120:
+                    while len(processes) < 150:
                         idx = chunk.find(tag, pos)
                         if idx == -1:
                             break
                         pos = idx + 4
-                        window = chunk[idx : min(len(chunk), idx + 0x260)]
-                        m_exe = re.search(rb"([@A-Za-z0-9_\-]{2,24}\.exe)\x00", window, re.I)
-                        if m_exe:
-                            pname = m_exe.group(1).decode("ascii", errors="replace")
+                        # Skip ASCII strings like "Process", "Win32_Process", "GetProcAddress" for plain `Proc`
+                        if tag == b"Proc" and idx + 4 < len(chunk) and (65 <= chunk[idx + 4] <= 122 or (idx > 0 and 65 <= chunk[idx - 1] <= 122)):
+                            continue
+                        window = chunk[idx : min(len(chunk), idx + 0x680)]
+                        pname = ""
+                        pid_val: int | None = None
+                        ppid_val: int | None = None
+                        create_ts = ""
+
+                        # 1) Try known Win10/11 x64 (ImageFileName +0x5a8) and WinXP x86 (+0x174) EPROCESS layouts
+                        if tag == b"Pro\xe3":
+                            # Win10 2004+ / Win11 x64: pool tag -> ObjectHeader (0x38..0x90) -> EPROCESS (+0x5a8 ImageFileName)
+                            if len(window) >= 0x640:
+                                for eproc_off in (0x30, 0x38, 0x40, 0x48, 0x50, 0x58, 0x60, 0x68, 0x70, 0x78, 0x7C, 0x80, 0x88, 0x90):
+                                    name_off = eproc_off + 0x5A8
+                                    if name_off + 16 > len(window):
+                                        continue
+                                    m_ep = _EPROCESS_NAME_RE.match(window[name_off : name_off + 16])
+                                    if not m_ep:
+                                        continue
+                                    cand = m_ep.group(1).decode("ascii", errors="ignore").strip()
+                                    if len(cand) < 3 or not (cand.lower().endswith(".exe") or cand in ("System", "Registry", "MemCompression", "Idle") or cand.startswith("@")):
+                                        continue
+                                    w11_pid = struct.unpack_from("<Q", window, name_off - 0x168)[0]
+                                    w11_ppid = struct.unpack_from("<Q", window, name_off - 0x68)[0]
+                                    if 4 <= w11_pid <= 65532 and (w11_pid % 4 == 0) and 0 <= w11_ppid <= 65532 and (w11_ppid % 4 == 0):
+                                        w11_ct = struct.unpack_from("<Q", window, name_off - 0x140)[0]
+                                        ct_str = _filetime_to_iso(w11_ct)
+                                        if ct_str or w11_pid == 4:
+                                            pname = cand
+                                            pid_val = int(w11_pid)
+                                            ppid_val = int(w11_ppid)
+                                            create_ts = ct_str
+                                            break
+
+                            # WinXP x86: ObjectHeader (0x1C..0x50) -> EPROCESS (+0x174 ImageFileName)
+                            if not pname and len(window) >= 0x1E0:
+                                for eproc_off in (0x1C, 0x20, 0x24, 0x28, 0x2C, 0x30, 0x34, 0x38, 0x3C, 0x40, 0x48, 0x50):
+                                    name_off = eproc_off + 0x174
+                                    if name_off + 16 > len(window):
+                                        continue
+                                    m_ep = _EPROCESS_NAME_RE.match(window[name_off : name_off + 16])
+                                    if not m_ep:
+                                        continue
+                                    cand = m_ep.group(1).decode("ascii", errors="ignore").strip()
+                                    if len(cand) < 3 or not (cand.lower().endswith(".exe") or cand in ("System", "Registry", "Idle") or cand.startswith("@")):
+                                        continue
+                                    xp_pid = struct.unpack_from("<I", window, eproc_off + 0x84)[0]
+                                    xp_ppid = struct.unpack_from("<I", window, eproc_off + 0x14C)[0]
+                                    if 4 <= xp_pid <= 65532 and (xp_pid % 4 == 0) and 0 <= xp_ppid <= 65532 and (xp_ppid % 4 == 0):
+                                        pname = cand
+                                        pid_val = xp_pid
+                                        ppid_val = xp_ppid
+                                        xp_ct = struct.unpack_from("<Q", window, eproc_off + 0x70)[0]
+                                        create_ts = _filetime_to_iso(xp_ct)
+                                        break
+
+                        # 2) Fallback: scan window for `.exe\x00` and try Win11/10 x64, Win7 x64, WinXP x86 relative deltas
+                        if not pname:
+                            m_exe = re.search(rb"([@A-Za-z0-9_\-]{2,24}\.exe)\x00", window, re.I)
+                            if m_exe:
+                                pname = m_exe.group(1).decode("ascii", errors="replace")
+                                name_rel = m_exe.start()
+                                if name_rel >= 0x168:
+                                    w11_pid = struct.unpack_from("<Q", window, name_rel - 0x168)[0]
+                                    w11_ppid = struct.unpack_from("<Q", window, name_rel - 0x68)[0]
+                                    if 4 <= w11_pid <= 65532 and (w11_pid % 4 == 0) and 0 <= w11_ppid <= 65532 and (w11_ppid % 4 == 0):
+                                        pid_val = int(w11_pid)
+                                        ppid_val = int(w11_ppid)
+                                        create_ts = _filetime_to_iso(struct.unpack_from("<Q", window, name_rel - 0x140)[0])
+                                if pid_val is None and name_rel >= 0x178:
+                                    w7_pid = struct.unpack_from("<Q", window, name_rel - 0x160)[0]
+                                    w7_ppid = struct.unpack_from("<Q", window, name_rel - 0x50)[0]
+                                    if 4 <= w7_pid <= 65532 and (w7_pid % 4 == 0) and 0 <= w7_ppid <= 65532 and (w7_ppid % 4 == 0):
+                                        pid_val = int(w7_pid)
+                                        ppid_val = int(w7_ppid)
+                                        create_ts = _filetime_to_iso(struct.unpack_from("<Q", window, name_rel - 0x178)[0])
+                                if pid_val is None and name_rel >= 0x104:
+                                    xp_pid = struct.unpack_from("<I", window, name_rel - 0xF0)[0]
+                                    xp_ppid = struct.unpack_from("<I", window, name_rel - 0x28)[0]
+                                    if 4 <= xp_pid <= 65532 and (xp_pid % 4 == 0) and 0 <= xp_ppid <= 65532 and (xp_ppid % 4 == 0):
+                                        pid_val = xp_pid
+                                        ppid_val = xp_ppid
+                                        create_ts = _filetime_to_iso(struct.unpack_from("<Q", window, name_rel - 0x104)[0])
+
+                        if pname:
                             low_n = pname.lower()
-                            if seen_proc_names.get(low_n, 0) < 3:
-                                seen_proc_names[low_n] = seen_proc_names.get(low_n, 0) + 1
-                                processes.append(
-                                    {
-                                        "name": pname,
-                                        "offset": f"0x{base_off + idx:x}",
-                                        "source": "EPROCESS pool tag",
-                                        "path": "",
-                                    }
-                                )
+                            dedup_k = (low_n, pid_val)
+                            if dedup_k in seen_proc_keys:
+                                continue
+                            if pid_val is None and seen_proc_names.get(low_n, 0) >= 1:
+                                continue
+                            seen_proc_keys.add(dedup_k)
+                            seen_proc_names[low_n] = seen_proc_names.get(low_n, 0) + 1
+                            processes.append(
+                                {
+                                    "name": pname,
+                                    "pid": pid_val,
+                                    "ppid": ppid_val,
+                                    "create_time": create_ts,
+                                    "offset": f"0x{base_off + idx:x}",
+                                    "offset_int": base_off + idx,
+                                    "source": "EPROCESS (Pro\\xe3)" if tag == b"Pro\xe3" else "EPROCESS (Proc)",
+                                    "path": "",
+                                }
+                            )
 
             # malfind / dlldump: Page-aligned PE/ELF modules across full RAM
             if len(modules) < 40:
@@ -423,6 +701,88 @@ def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
             }
         )
 
+    # Also extract user names from recovered registry hive paths (e.g. `Documents and Settings\donny\ntuser.dat`)
+    for hv in hives:
+        for mu in _USER_PROFILE_RE.findall(hv.get("name", "")):
+            u_clean = mu.strip()
+            if u_clean and u_clean.lower() not in _SKIP_USERS:
+                users.add(u_clean)
+
+    hostname = envars.get("COMPUTERNAME") or wmi_hostname or envars.get("LOGONSERVER", "").lstrip("\\") or ""
+
+    # Sort processes: real PIDs first (ascending), then unlinked processes
+    processes.sort(key=lambda p: (0 if p.get("pid") is not None else 1, p.get("pid") or 0, p["name"].lower()))
+
+    # Build hierarchical Process Tree (pstree) using real PID/PPID links
+    proc_by_pid: dict[int, dict[str, Any]] = {}
+    tree_nodes: list[dict[str, Any]] = []
+    for p in processes:
+        node = {
+            "name": p["name"],
+            "pid": p.get("pid"),
+            "ppid": p.get("ppid"),
+            "create_time": p.get("create_time", ""),
+            "offset": p["offset"],
+            "children": [],
+        }
+        tree_nodes.append(node)
+        if p.get("pid") is not None and p["pid"] not in proc_by_pid:
+            proc_by_pid[p["pid"]] = node
+
+    process_tree: list[dict[str, Any]] = []
+    for node in tree_nodes:
+        ppid = node.get("ppid")
+        if ppid is not None and ppid in proc_by_pid and proc_by_pid[ppid] is not node:
+            proc_by_pid[ppid]["children"].append(node)
+        else:
+            process_tree.append(node)
+
+    # Build browsable in-memory File Directory Tree (`filescan` grouped by folder)
+    file_tree: dict[str, list[str]] = {}
+    for fp in sorted(exe_paths):
+        if fp.startswith("/"):
+            folder, fname = fp.rsplit("/", 1) if "/" in fp[1:] else ("/", fp.lstrip("/"))
+        else:
+            norm = fp.replace("/", "\\")
+            if "\\" in norm:
+                folder, fname = norm.rsplit("\\", 1)
+            else:
+                folder, fname = "(root)", norm
+        file_tree.setdefault(folder, [])
+        if fname and fname not in file_tree[folder]:
+            file_tree[folder].append(fname)
+
+    # Only use Windows OS edition string when OS family is actually Windows (avoids BootCamp/EFI strings on macOS)
+    display_os = (os_edition if os_hint == "Windows" else "") or (banners[0] if banners else os_hint)
+    if os_hint == "macOS" and banners:
+        m_dv = re.search(r"Darwin Kernel Version (\d+)\.(\d+)\.(\d+)", banners[0])
+        if m_dv:
+            maj = int(m_dv.group(1))
+            osx_map = {13: "OS X 10.9 Mavericks", 14: "OS X 10.10 Yosemite", 15: "OS X 10.11 El Capitan", 16: "macOS 10.12 Sierra", 17: "macOS 10.13 High Sierra", 18: "macOS 10.14 Mojave", 19: "macOS 10.15 Catalina", 20: "macOS 11 Big Sur", 21: "macOS 12 Monterey", 22: "macOS 13 Ventura", 23: "macOS 14 Sonoma", 24: "macOS 15 Sequoia"}
+            osx_name = osx_map.get(maj, f"macOS (Darwin {m_dv.group(1)}.{m_dv.group(2)})")
+            display_os = f"{osx_name} — Darwin {m_dv.group(1)}.{m_dv.group(2)}.{m_dv.group(3)}"
+
+    system_info = {
+        "os": display_os,
+        "os_family": os_hint,
+        "bits": bits,
+        "ram_mb": round(file_size / (1024 * 1024), 1),
+        "cpu_model": cpu_model or "Unknown",
+        "processors": header_info.get("processors") or 0,
+        "hypervisor": hypervisor or "Bare Metal / Unknown",
+        "hostname": hostname or "Unknown",
+        "users": sorted(users)[:24],
+        "system_time_utc": header_info.get("system_time_utc") or "",
+        "dtb_cr3": header_info.get("dtb_cr3") or "",
+    }
+
+    # Pattern-free RAM heuristics (headerless shellcode, modal-XOR auto-unmask, ciphertext hotspots, process-graph behavior)
+    from sandanalyze.heuristic_engine import analyze_memory_heuristics
+
+    mem_heuristics = analyze_memory_heuristics(path, processes=processes, bits=bits, max_scan_mb=min(max_scan_mb + 32, 128))
+    for hf in mem_heuristics.get("findings", []):
+        alerts.append({"severity": hf["severity"], "type": f"heuristic:{hf['category']}", "detail": f"{hf['title']} — {hf['detail']}"})
+
     return {
         "filename": os.path.basename(path),
         "file_size": file_size,
@@ -431,11 +791,22 @@ def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
         "format": fmt,
         "os_hint": os_hint,
         "bits": bits,
+        "hostname": hostname,
+        "system_info": system_info,
+        "heuristics": mem_heuristics,
+        "users": sorted(users)[:24],
+        "envars": envars,
+        "drivers": sorted(drivers)[:60],
+        "persistence": sorted(persistence)[:40],
+        "emails": sorted(emails)[:40],
+        "wallets": sorted(wallets)[:20],
         "header": header_info,
         "lime_ranges": lime_ranges,
         "kernel_banners": banners,
         "processes": processes[:120],
-        "executable_paths": sorted(exe_paths)[:60],
+        "process_tree": process_tree[:80],
+        "executable_paths": sorted(exe_paths)[:80],
+        "file_tree": dict(list(file_tree.items())[:60]),
         "modules": modules,
         "hives": hives,
         "cmdlines": cmdlines,
@@ -451,11 +822,99 @@ def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
         "summary": {
             "process_count": len(processes),
             "module_count": len(modules),
+            "driver_count": len(drivers),
             "hive_count": len(hives),
+            "user_count": len(users),
+            "file_count": len(exe_paths),
             "cmdline_count": len(cmdlines),
             "url_count": len(urls),
             "onion_count": len(onions),
             "ip_count": len(ips),
             "alert_count": len(alerts),
         },
+    }
+
+
+def inspect_memory_process(path: str, offset: int | None = None, name: str | None = None) -> dict[str, Any]:
+    """Deep Volatility-style inspection of a single process in a RAM dump (double-click view & MCP tool)."""
+    mf = analyze_memory_image(path, max_scan_mb=64)
+    target = None
+    for p in mf.get("processes", []):
+        if offset is not None and p.get("offset_int") == offset:
+            target = p
+            break
+    if target is None and name:
+        low = name.strip().lower()
+        target = next((p for p in mf.get("processes", []) if p["name"].lower() == low or low in p["name"].lower()), None)
+    if target is None and offset is None:
+        raise ValueError(f"Process not found in memory image: {name}")
+
+    off = offset if offset is not None else int(target["offset"], 16)
+    pname = target["name"] if target else (name or f"proc_0x{off:x}")
+    base_name = os.path.splitext(pname)[0].lower()
+
+    file_size = os.path.getsize(path)
+    win_start = max(0, off - 0x1000)
+    win_len = min(0x6000, file_size - win_start)
+    with open(path, "rb") as f:
+        f.seek(win_start)
+        region = f.read(win_len)
+        f.seek(off)
+        eproc_head = f.read(256)
+
+    # Extract ASCII + UTF-16LE strings from the process's local memory neighborhood
+    local_strings: list[str] = []
+    seen_s: set[str] = set()
+    for m in re.finditer(rb"[\x20-\x7e]{5,140}", region):
+        s = m.group(0).decode("ascii", errors="ignore").strip()
+        if s and s not in seen_s:
+            seen_s.add(s)
+            local_strings.append(s)
+        if len(local_strings) >= 60:
+            break
+    for m in re.finditer(rb"(?:[\x20-\x7e]\x00){5,120}", region):
+        s = m.group(0).decode("utf-16le", errors="ignore").strip()
+        if s and s not in seen_s:
+            seen_s.add(s)
+            local_strings.append(s)
+        if len(local_strings) >= 90:
+            break
+
+    related_files = [fp for fp in mf.get("executable_paths", []) if base_name in fp.lower()][:20]
+    related_cmds = [c for c in mf.get("cmdlines", []) if base_name in c["command"].lower()][:15]
+    # Find children & parent from process list
+    pid = target.get("pid") if target else None
+    ppid = target.get("ppid") if target else None
+    parent = next((p for p in mf.get("processes", []) if ppid is not None and p.get("pid") == ppid), None)
+    children = [p for p in mf.get("processes", []) if pid is not None and p.get("ppid") == pid]
+
+    return {
+        "process": target or {"name": pname, "offset": f"0x{off:x}", "pid": pid, "ppid": ppid},
+        "parent": {"name": parent["name"], "pid": parent.get("pid"), "offset": parent["offset"]} if parent else None,
+        "children": [{"name": c["name"], "pid": c.get("pid"), "offset": c["offset"]} for c in children[:20]],
+        "related_files": related_files,
+        "related_cmdlines": related_cmds,
+        "local_strings": local_strings,
+        "eprocess_hex": eproc_head.hex(),
+        "offset": f"0x{off:x}",
+    }
+
+
+def browse_memory_files(path: str, query: str = "") -> dict[str, Any]:
+    """Browse and filter in-memory recovered files & directories from a RAM dump."""
+    mf = analyze_memory_image(path, max_scan_mb=64)
+    q = (query or "").strip().lower()
+    all_files = mf.get("executable_paths", [])
+    matched = [f for f in all_files if not q or q in f.lower()]
+    tree: dict[str, list[str]] = {}
+    for fp in matched:
+        norm = fp.replace("/", "\\")
+        folder, fname = norm.rsplit("\\", 1) if "\\" in norm else ("(root)", norm)
+        tree.setdefault(folder, []).append(fname)
+    return {
+        "query": query,
+        "total_files": len(matched),
+        "folders": len(tree),
+        "file_tree": tree,
+        "files": matched[:120],
     }

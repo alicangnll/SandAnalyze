@@ -313,6 +313,42 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "inspect_memory_process",
+        "description": "Deep Volatility-style inspection of a single process inside a RAM image by offset or name: returns PID, PPID, CreateTime, parent/children, related files, command lines, local EPROCESS memory strings, and hex dump.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded RAM dump filename"},
+                "offset": {"type": "string", "description": "Optional hex offset of the process EPROCESS (e.g. '0x112db608')"},
+                "name": {"type": "string", "description": "Optional process name (e.g. '@WanaDecryptor@.exe', 'tasksche.exe', 'lsass.exe')"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "browse_memory_files",
+        "description": "Browse and filter in-memory recovered files and directory trees (filescan) from a RAM image.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded RAM dump filename"},
+                "query": {"type": "string", "description": "Optional substring/folder/extension filter (e.g. 'Desktop', '.exe', 'donny')"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "analyze_patternless_heuristics",
+        "description": "Pattern-free, signature-less structural, information-theoretic (entropy/chi-square/zlib), modal-byte XOR auto-deobfuscation, Capstone PIC/PEB-walk/direct-syscall/API-hashing, headerless shellcode page detection, and process-graph behavioral anomaly analysis for ANY binary or RAM image.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded binary or RAM dump filename"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
         "name": "extract_memory_module",
         "description": "Carve and extract an in-memory PE or ELF module discovered by analyze_memory_image(malfind) into uploads/ so it can be inspected, disassembled, or decompiled.",
         "inputSchema": {
@@ -904,6 +940,32 @@ class SandAnalyzeMCP:
             path = self.sandbox.resolve_sample_path(args["filename"])
             max_mb = int(args.get("max_scan_mb") or 64)
             return analyze_memory_image(path, max_scan_mb=max(1, min(max_mb, 256)))
+
+        if name == "inspect_memory_process":
+            from sandanalyze.memory_forensics import inspect_memory_process
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            off_s = (args.get("offset") or "").strip()
+            off = int(off_s, 0) if off_s else None
+            return inspect_memory_process(path, offset=off, name=args.get("name"))
+
+        if name == "browse_memory_files":
+            from sandanalyze.memory_forensics import browse_memory_files
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return browse_memory_files(path, query=args.get("query") or "")
+
+        if name == "analyze_patternless_heuristics":
+            from sandanalyze.heuristic_engine import analyze_binary_heuristics
+            from sandanalyze.memory_forensics import analyze_memory_image, detect_memory_image
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            det = detect_memory_image(path)
+            if det.get("is_memory_image"):
+                mf = analyze_memory_image(path)
+                return {"mode": "memory_image", "filename": args["filename"], **(mf.get("heuristics") or {})}
+            insp = inspect_binary(path)
+            return {"mode": "binary", "filename": args["filename"], **(insp.get("heuristics") or analyze_binary_heuristics(path, insp))}
 
         if name == "extract_memory_module":
             from sandanalyze.memory_forensics import extract_memory_module
