@@ -1624,9 +1624,21 @@ function renderMemForensics(mf) {
   const si = mf.system_info || {};
   const hdr = mf.header || {};
   const net = mf.network || {};
-  const blocks = [];
+  const mh = mf.heuristics || {};
+  const activeTab = state.mfSubTab || "overview";
 
-  blocks.push(`
+  const panes = {
+    overview: [],
+    processes: [],
+    files: [],
+    heuristics: [],
+    modules: [],
+    network: [],
+    registry: [],
+  };
+
+  // --- TAB 1: Overview & System ---
+  panes.overview.push(`
     <div class="activity-block">
       <div class="pane-head">System &amp; Hardware Snapshot — ${escapeHtml(mf.format || "RAM")}</div>
       <div class="entropy-stats-row">
@@ -1643,45 +1655,24 @@ function renderMemForensics(mf) {
       ${mf.kernel_banners?.length ? `<pre style="margin:0;padding:8px 12px;border-top:1px solid var(--border);color:#93c5fd;">${escapeHtml(mf.kernel_banners.join("\n"))}</pre>` : ""}
     </div>`);
 
-  // Live container for double-clicked Process Deep Inspector
-  blocks.push(`<div id="mf-proc-detail" class="activity-block hidden"></div>`);
-
-  // Pattern-Free Structural, Statistical & Behavioral Heuristics (Zero Signatures)
-  const mh = mf.heuristics || {};
-  if (mh.findings?.length || mh.headerless_code_pages?.length || mh.xor_pages?.length || mh.graph_anomalies?.length) {
-    const score = mh.risk_score ?? 0;
-    const verdict = mh.verdict || "LOW_ANOMALY";
-    const hColor = score >= 55 ? "#f87171" : score >= 25 ? "#fbbf24" : "#34d399";
-    blocks.push(`
-      <div class="activity-block">
-        <div class="pane-head">Pattern-Free Structural &amp; Behavioral Heuristics — <span style="color:${hColor};">${escapeHtml(verdict)} (${score}/100)</span></div>
-        ${mh.findings?.length ? `<pre style="margin:0;padding:8px 12px;">${escapeHtml(mh.findings.map((f) => `[${String(f.severity || "info").toUpperCase()}] (${f.category}) ${f.title}: ${f.detail}`).join("\n"))}</pre>` : ""}
-        ${mh.headerless_code_pages?.length ? `
-          <div style="padding:8px 12px;border-top:1px solid var(--border);">
-            <div class="muted" style="margin-bottom:4px;">Headerless Executable / Shellcode Pages (No MZ/ELF/Mach-O magic, Capstone verified):</div>
-            <table class="data-table">
-              <thead><tr><th>Offset</th><th>Entropy</th><th>Decode</th><th>CF Ratio</th><th>Semantic Traits</th></tr></thead>
-              <tbody>
-                ${mh.headerless_code_pages.map((p) => `<tr><td class="asm-addr mf-hex-jump" data-off="${escapeHtml(p.offset)}" style="cursor:pointer;text-decoration:underline dotted;">${escapeHtml(p.offset)}</td><td class="mono">${p.entropy}</td><td class="mono">${Math.round((p.decode_ratio || 0) * 100)}%</td><td class="mono">${Math.round((p.cf_ratio || 0) * 100)}%</td><td>${escapeHtml((p.traits || []).join("; "))}</td></tr>`).join("")}
-              </tbody>
-            </table>
-          </div>` : ""}
-        ${mh.xor_pages?.length ? `
-          <div style="padding:8px 12px;border-top:1px solid var(--border);">
-            <div class="muted" style="margin-bottom:4px;">Auto-Unmasked Modal-Byte XOR Regions (Zero-Key Recovery):</div>
-            <pre style="margin:0;">${escapeHtml(mh.xor_pages.map((x) => `${x.offset} [key=${x.key}, modal=${Math.round((x.modal_ratio || 0) * 100)}%, ${x.printable_jump}] ${x.kind}: ${x.preview}`).join("\n"))}</pre>
-          </div>` : ""}
-      </div>`);
-  }
-
   if (mf.alerts?.length) {
-    blocks.push(`
+    panes.overview.push(`
       <div class="activity-block">
         <div class="pane-head">Forensic Alerts (${mf.alerts.length})</div>
         <pre>${escapeHtml(mf.alerts.map((a) => `[${String(a.severity || "info").toUpperCase()}] ${a.type}: ${a.detail}`).join("\n"))}</pre>
       </div>`);
   }
 
+  if (mf.envars && Object.keys(mf.envars).length) {
+    panes.overview.push(`
+      <div class="activity-block">
+        <div class="pane-head">envars — System &amp; User Environment Snapshot (${Object.keys(mf.envars).length})</div>
+        <pre>${escapeHtml(Object.entries(mf.envars).map(([k, v]) => `${k}=${v}`).join("\n"))}</pre>
+      </div>`);
+  }
+
+  // --- TAB 2: Processes (pstree + double-click inspector + psscan) ---
+  panes.processes.push(`<div id="mf-proc-detail" class="activity-block hidden"></div>`);
   if (mf.process_tree?.length) {
     const renderTreeRows = (nodes, depth = 0) =>
       nodes
@@ -1699,7 +1690,7 @@ function renderMemForensics(mf) {
         })
         .join("");
 
-    blocks.push(`
+    panes.processes.push(`
       <div class="activity-block">
         <div class="pane-head">pstree — Process Tree (${mf.processes?.length || 0} processes · double-click any process to inspect)</div>
         <table class="data-table">
@@ -1708,16 +1699,38 @@ function renderMemForensics(mf) {
         </table>
       </div>`);
   }
+  if (mf.processes?.length) {
+    panes.processes.push(`
+      <div class="activity-block">
+        <div class="pane-head">psscan — Discovered Processes (${mf.processes.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Offset</th><th>Process</th><th>PID</th><th>Source</th></tr></thead>
+          <tbody>
+            ${mf.processes.map((p) => `
+              <tr class="mf-proc-row" data-off="${escapeHtml(p.offset)}" data-name="${escapeHtml(p.name)}" title="Double-click to inspect process" style="cursor:pointer;">
+                <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(p.offset)}" style="cursor:pointer;text-decoration:underline dotted;" title="Jump to Hex">${escapeHtml(p.offset)}</td>
+                <td class="mono">${escapeHtml(p.name)}</td>
+                <td class="mono muted">${p.pid ?? "—"}</td>
+                <td class="muted">${escapeHtml(p.source)}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+  if (panes.processes.length === 1) {
+    panes.processes.push(`<div class="activity-block"><div class="pane-head">Processes</div><pre>No processes recovered from this memory image.</pre></div>`);
+  }
 
+  // --- TAB 3: Files (filescan browser + raw paths) ---
   if (mf.file_tree && Object.keys(mf.file_tree).length) {
     const folderEntries = Object.entries(mf.file_tree);
-    blocks.push(`
+    panes.files.push(`
       <div class="activity-block">
         <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
           <span>filescan — In-Memory File Browser (${s.file_count || 0} files in ${folderEntries.length} folders)</span>
-          <input type="text" id="mf-file-filter" placeholder="Filter files/folders..." style="width:190px;height:22px;font-size:11px;padding:1px 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;" />
+          <input type="text" id="mf-file-filter" placeholder="Filter files/folders..." style="width:200px;height:22px;font-size:11px;padding:1px 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;" />
         </div>
-        <div id="mf-file-browser" style="max-height:240px;overflow-y:auto;padding:6px 10px;font-family:var(--mono);font-size:11px;">
+        <div id="mf-file-browser" style="max-height:420px;overflow-y:auto;padding:8px 12px;font-family:var(--mono);font-size:11px;">
           ${folderEntries.map(([dir, files]) => `
             <details class="mf-dir-node" open style="margin-bottom:4px;">
               <summary style="cursor:pointer;color:#93c5fd;">${escapeHtml(dir)} (${files.length})</summary>
@@ -1728,19 +1741,58 @@ function renderMemForensics(mf) {
         </div>
       </div>`);
   }
-
-  if (mf.envars && Object.keys(mf.envars).length) {
-    blocks.push(`
+  if (mf.executable_paths?.length) {
+    panes.files.push(`
       <div class="activity-block">
-        <div class="pane-head">envars — System &amp; User Environment Snapshot (${Object.keys(mf.envars).length})</div>
-        <pre>${escapeHtml(Object.entries(mf.envars).map(([k, v]) => `${k}=${v}`).join("\n"))}</pre>
+        <div class="pane-head">filescan — All Referenced File Paths (${mf.executable_paths.length})</div>
+        <pre>${escapeHtml(mf.executable_paths.join("\n"))}</pre>
+      </div>`);
+  }
+  if (!panes.files.length) {
+    panes.files.push(`<div class="activity-block"><div class="pane-head">In-Memory Files</div><pre>No file paths recovered from this memory image.</pre></div>`);
+  }
+
+  // --- TAB 4: Pattern-Free Heuristics ---
+  const hScore = mh.risk_score ?? 0;
+  const hVerdict = mh.verdict || "LOW_ANOMALY";
+  const hColor = hScore >= 55 ? "#f87171" : hScore >= 25 ? "#fbbf24" : "#34d399";
+  panes.heuristics.push(`
+    <div class="activity-block">
+      <div class="pane-head">Pattern-Free Structural &amp; Behavioral Heuristics — <span style="color:${hColor};">${escapeHtml(hVerdict)} (${hScore}/100)</span></div>
+      <pre style="margin:0;padding:8px 12px;">${escapeHtml(mh.findings?.length ? mh.findings.map((f) => `[${String(f.severity || "info").toUpperCase()}] (${f.category}) ${f.title}: ${f.detail}`).join("\n") : "No pattern-free anomalies detected.")}</pre>
+    </div>`);
+  if (mh.headerless_code_pages?.length) {
+    panes.heuristics.push(`
+      <div class="activity-block">
+        <div class="pane-head">Headerless Executable / Shellcode Pages (${mh.headerless_code_pages.length} · Capstone verified, no MZ/ELF/Mach-O magic)</div>
+        <table class="data-table">
+          <thead><tr><th>Offset</th><th>Entropy</th><th>Decode</th><th>CF Ratio</th><th>Semantic Traits</th></tr></thead>
+          <tbody>
+            ${mh.headerless_code_pages.map((p) => `<tr><td class="asm-addr mf-hex-jump" data-off="${escapeHtml(p.offset)}" style="cursor:pointer;text-decoration:underline dotted;">${escapeHtml(p.offset)}</td><td class="mono">${p.entropy}</td><td class="mono">${Math.round((p.decode_ratio || 0) * 100)}%</td><td class="mono">${Math.round((p.cf_ratio || 0) * 100)}%</td><td>${escapeHtml((p.traits || []).join("; "))}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+  if (mh.xor_pages?.length) {
+    panes.heuristics.push(`
+      <div class="activity-block">
+        <div class="pane-head">Auto-Unmasked Modal-Byte XOR Regions (${mh.xor_pages.length} · Zero-Key Recovery)</div>
+        <pre>${escapeHtml(mh.xor_pages.map((x) => `${x.offset} [key=${x.key}, modal=${Math.round((x.modal_ratio || 0) * 100)}%, ${x.printable_jump}] ${x.kind}: ${x.preview}`).join("\n"))}</pre>
+      </div>`);
+  }
+  if (mh.encrypted_hotspots?.length) {
+    panes.heuristics.push(`
+      <div class="activity-block">
+        <div class="pane-head">Uniform High-Entropy Ciphertext Hotspots (${mh.encrypted_hotspots.length})</div>
+        <pre>${escapeHtml(mh.encrypted_hotspots.map((e) => `${e.offset}  H=${e.entropy}  chi2=${e.chi_square}`).join("\n"))}</pre>
       </div>`);
   }
 
+  // --- TAB 5: Modules & Drivers ---
   if (mf.modules?.length) {
-    blocks.push(`
+    panes.modules.push(`
       <div class="activity-block">
-        <div class="pane-head">malfind / dlldump — In-Memory PE &amp; ELF Modules (${mf.modules.length})</div>
+        <div class="pane-head">malfind / dlldump — In-Memory PE / ELF / Mach-O Modules (${mf.modules.length})</div>
         <table class="data-table">
           <thead><tr><th>Offset</th><th>Type</th><th>Arch</th><th>Size</th><th>Action</th></tr></thead>
           <tbody>
@@ -1756,51 +1808,47 @@ function renderMemForensics(mf) {
         </table>
       </div>`);
   }
-
-  if (mf.processes?.length) {
-    blocks.push(`
-      <div class="activity-block">
-        <div class="pane-head">psscan — Discovered Processes (${mf.processes.length})</div>
-        <table class="data-table">
-          <thead><tr><th>Offset</th><th>Process</th><th>Source</th></tr></thead>
-          <tbody>
-            ${mf.processes.map((p) => `
-              <tr>
-                <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(p.offset)}" style="cursor:pointer;text-decoration:underline dotted;" title="Jump to Hex">${escapeHtml(p.offset)}</td>
-                <td class="mono">${escapeHtml(p.name)}</td>
-                <td class="muted">${escapeHtml(p.source)}</td>
-              </tr>`).join("")}
-          </tbody>
-        </table>
-      </div>`);
-  }
-
-  if (mf.cmdlines?.length) {
-    blocks.push(`
-      <div class="activity-block">
-        <div class="pane-head">cmdline — Recovered Command Lines (${mf.cmdlines.length})</div>
-        <pre>${escapeHtml(mf.cmdlines.map((c) => `${c.offset}  ${c.command}`).join("\n"))}</pre>
-      </div>`);
-  }
-
   if (mf.drivers?.length) {
-    blocks.push(`
+    panes.modules.push(`
       <div class="activity-block">
         <div class="pane-head">modules / drivers — Kernel Drivers (${mf.drivers.length})</div>
         <pre>${escapeHtml(mf.drivers.join("\n"))}</pre>
       </div>`);
   }
-
-  if (mf.executable_paths?.length) {
-    blocks.push(`
-      <div class="activity-block">
-        <div class="pane-head">filescan — Referenced Files &amp; Executables (${mf.executable_paths.length})</div>
-        <pre>${escapeHtml(mf.executable_paths.join("\n"))}</pre>
-      </div>`);
+  if (!panes.modules.length) {
+    panes.modules.push(`<div class="activity-block"><div class="pane-head">Modules &amp; Drivers</div><pre>No carved modules or kernel drivers found.</pre></div>`);
   }
 
+  // --- TAB 6: Network & IOCs ---
+  if (net.urls?.length || net.onions?.length || net.ips?.length || net.sockets?.length) {
+    const pt = net.pool_tags || {};
+    panes.network.push(`
+      <div class="activity-block">
+        <div class="pane-head">netscan — Network Artifacts &amp; IOCs (TcpE=${pt.TcpE || 0}, TcpL=${pt.TcpL || 0}, TCPT=${pt.TCPT || 0}, TCPA=${pt.TCPA || 0}, UdpA=${pt.UdpA || 0})</div>
+        <pre>${escapeHtml(JSON.stringify({ onions: net.onions || [], sockets: net.sockets || [], urls: net.urls || [], ips: net.ips || [], domains: net.domains || [] }, null, 2))}</pre>
+      </div>`);
+  }
+  if (mf.emails?.length || mf.wallets?.length) {
+    panes.network.push(`
+      <div class="activity-block">
+        <div class="pane-head">Artifacts — Emails &amp; Crypto Wallets (${(mf.emails || []).length} emails, ${(mf.wallets || []).length} wallets)</div>
+        <pre>${escapeHtml(JSON.stringify({ wallets: mf.wallets || [], emails: mf.emails || [] }, null, 2))}</pre>
+      </div>`);
+  }
+  if (!panes.network.length) {
+    panes.network.push(`<div class="activity-block"><div class="pane-head">Network &amp; IOCs</div><pre>No network artifacts recovered.</pre></div>`);
+  }
+
+  // --- TAB 7: Cmdlines & Registry ---
+  if (mf.cmdlines?.length) {
+    panes.registry.push(`
+      <div class="activity-block">
+        <div class="pane-head">cmdline — Recovered Command Lines (${mf.cmdlines.length})</div>
+        <pre>${escapeHtml(mf.cmdlines.map((c) => `${c.offset}  ${c.command}`).join("\n"))}</pre>
+      </div>`);
+  }
   if (mf.hives?.length || mf.persistence?.length) {
-    blocks.push(`
+    panes.registry.push(`
       <div class="activity-block">
         <div class="pane-head">hivescan &amp; Registry Persistence (Hives=${(mf.hives || []).length}, Keys=${(mf.persistence || []).length})</div>
         <pre>${escapeHtml([
@@ -1809,25 +1857,43 @@ function renderMemForensics(mf) {
         ].join("\n"))}</pre>
       </div>`);
   }
-
-  if (net.urls?.length || net.onions?.length || net.ips?.length || net.sockets?.length) {
-    const pt = net.pool_tags || {};
-    blocks.push(`
-      <div class="activity-block">
-        <div class="pane-head">netscan — Network Artifacts &amp; IOCs (TcpE=${pt.TcpE || 0}, TcpL=${pt.TcpL || 0}, TCPT=${pt.TCPT || 0}, TCPA=${pt.TCPA || 0}, UdpA=${pt.UdpA || 0})</div>
-        <pre>${escapeHtml(JSON.stringify({ onions: net.onions || [], sockets: net.sockets || [], urls: net.urls || [], ips: net.ips || [], domains: net.domains || [] }, null, 2))}</pre>
-      </div>`);
+  if (!panes.registry.length) {
+    panes.registry.push(`<div class="activity-block"><div class="pane-head">Cmdlines &amp; Registry</div><pre>No command lines or registry hives recovered.</pre></div>`);
   }
 
-  if (mf.emails?.length || mf.wallets?.length) {
-    blocks.push(`
-      <div class="activity-block">
-        <div class="pane-head">Artifacts — Emails &amp; Crypto Wallets (${(mf.emails || []).length} emails, ${(mf.wallets || []).length} wallets)</div>
-        <pre>${escapeHtml(JSON.stringify({ wallets: mf.wallets || [], emails: mf.emails || [] }, null, 2))}</pre>
-      </div>`);
-  }
+  const netCount = (net.onions?.length || 0) + (net.urls?.length || 0) + (net.ips?.length || 0);
+  const regCount = (mf.cmdlines?.length || 0) + (mf.hives?.length || 0);
+  const modCount = (mf.modules?.length || 0) + (mf.drivers?.length || 0);
+  const tabDefs = [
+    { id: "overview", label: "Overview", cnt: mf.alerts?.length || 0 },
+    { id: "processes", label: "Processes", cnt: mf.processes?.length || 0 },
+    { id: "files", label: "Files", cnt: s.file_count || 0 },
+    { id: "heuristics", label: "Heuristics", cnt: `${hScore}` },
+    { id: "modules", label: "Modules & Drivers", cnt: modCount },
+    { id: "network", label: "Network & IOCs", cnt: netCount },
+    { id: "registry", label: "Cmdlines & Registry", cnt: regCount },
+  ];
 
-  host.innerHTML = blocks.join("");
+  host.innerHTML = `
+    <div class="mf-subtabs" role="tablist">
+      ${tabDefs.map((tb) => `
+        <button type="button" class="mf-subtab-btn${tb.id === activeTab ? " active" : ""}" data-mftab="${tb.id}" role="tab">
+          ${escapeHtml(tb.label)}<span class="mf-subtab-cnt">${escapeHtml(String(tb.cnt))}</span>
+        </button>`).join("")}
+    </div>
+    <div style="padding:8px;">
+      ${tabDefs.map((tb) => `<div class="mf-subtab-pane${tb.id === activeTab ? "" : " hidden"}" data-mftab-pane="${tb.id}">${panes[tb.id].join("")}</div>`).join("")}
+    </div>`;
+
+  // Sub-tab switching
+  $$("#insp-memforensics-body .mf-subtab-btn").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.mftab;
+      state.mfSubTab = target;
+      $$("#insp-memforensics-body .mf-subtab-btn").forEach((b) => b.classList.toggle("active", b.dataset.mftab === target));
+      $$("#insp-memforensics-body .mf-subtab-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.mftabPane !== target));
+    })
+  );
 
   // Live filter for in-memory file browser
   $("#mf-file-filter")?.addEventListener("input", (e) => {

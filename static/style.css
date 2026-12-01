@@ -2791,3 +2791,54 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   color: #93c5fd;
   text-decoration: underline;
 }
+
+/* RAM Forensics Sub-Tabs */
+.mf-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 6px 8px;
+  background: var(--panel-2, #15171c);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+
+.mf-subtab-btn {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 4px 9px;
+  font-size: 11px;
+  font-family: var(--mono);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.mf-subtab-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.mf-subtab-btn.active {
+  color: var(--text);
+  background: var(--bg);
+  border-color: var(--border);
+}
+
+.mf-subtab-cnt {
+  font-size: 10px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.06);
+  padding: 0 4px;
+  border-radius: 2px;
+}
+
+.mf-subtab-pane.hidden {
+  display: none;
+}
