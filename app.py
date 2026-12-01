@@ -49,7 +49,13 @@ app = Flask(
     template_folder=os.path.join(BASE_DIR, "templates"),
     static_folder=os.path.join(BASE_DIR, "static"),
 )
-app.config["MAX_CONTENT_LENGTH"] = 150 * 1024 * 1024  # 150 MB upload limit
+_MAX_UPLOAD_MB = max(64, int(os.environ.get("SANDANALYZE_MAX_UPLOAD_MB", "4096")))
+app.config["MAX_CONTENT_LENGTH"] = _MAX_UPLOAD_MB * 1024 * 1024  # Default 4 GB (for RAM/disk images)
+
+
+@app.errorhandler(413)
+def _handle_413(_err):
+    return jsonify({"error": f"File too large. Maximum upload size is {_MAX_UPLOAD_MB} MB (set SANDANALYZE_MAX_UPLOAD_MB to raise)."}), 413
 
 manager = SandboxManager(BASE_DIR)
 qdb_manager = QdbManager(BASE_DIR, manager.uploads_dir, manager.rootfs_dir)

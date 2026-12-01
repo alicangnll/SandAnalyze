@@ -35,9 +35,10 @@ _WELL_KNOWN_WIN_PROCS = (
 )
 
 _URL_RE = re.compile(r"(?:https?|ftp|wss?|tcp|smb)://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]{4,200}", re.I)
+_ONION_RE = re.compile(r"\b[a-z2-7]{16,56}\.onion\b", re.I)
 _IP_PORT_RE = re.compile(r"(?<![0-9.])((?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3})(?::(\d{1,5}))?(?![0-9.])")
 _CMDLINE_RE = re.compile(
-    r"(?:(?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh|wscript|cscript|mshta|rundll32|regsvr32|certutil|bitsadmin|schtasks|netsh|whoami|net\s+user|reg\s+add|curl|wget|bash|sh|nc|ncat|python3?)\s+[^\x00\r\n]{3,180})",
+    r"(?<![A-Za-z0-9_/.\\-])(?:(?:cmd\.exe|powershell(?:\.exe)?|pwsh(?:\.exe)?|wscript(?:\.exe)?|cscript(?:\.exe)?|mshta(?:\.exe)?|rundll32(?:\.exe)?|regsvr32(?:\.exe)?|certutil(?:\.exe)?|bitsadmin(?:\.exe)?|schtasks(?:\.exe)?|netsh(?:\.exe)?|icacls(?:\.exe)?|vssadmin(?:\.exe)?|wbadmin(?:\.exe)?|bcdedit(?:\.exe)?|attrib(?:\.exe)?|taskkill(?:\.exe)?|reg(?:\.exe)?\s+add|net(?:\.exe)?\s+user|curl(?:\.exe)?|wget(?:\.exe)?|bash|python3?)\s+[-/\\\"'A-Za-z0-9_.][^\x00\r\n]{2,180})",
     re.I,
 )
 _WIN_EXE_PATH_RE = re.compile(
@@ -188,123 +189,62 @@ def _carve_in_memory_modules(data: bytes, max_modules: int = 40) -> list[dict[st
 
 
 def extract_memory_module(path: str, index: int = 0) -> tuple[str, bytes]:
-    """Extract a carved in-memory PE or ELF module by index from a RAM dump."""
-    with open(path, "rb") as f:
-        data = f.read(64 * 1024 * 1024)
-    mods = _carve_in_memory_modules(data, max_modules=64)
+    """Extract a carved in-memory PE or ELF module by index from a RAM dump (supports >512 MB dumps)."""
+    mf = analyze_memory_image(path, max_scan_mb=64)
+    mods = mf.get("modules", [])
     if index < 0 or index >= len(mods):
         raise ValueError(f"Memory module index {index} out of range (found {len(mods)})")
     m = mods[index]
     off = m["offset_int"]
+    file_size = os.path.getsize(path)
     if m["kind"].startswith("PE"):
-        size = m["size_of_image"] if 0x1000 <= m["size_of_image"] <= 16 * 1024 * 1024 else min(2 * 1024 * 1024, len(data) - off)
+        size = m["size_of_image"] if 0x1000 <= m["size_of_image"] <= 16 * 1024 * 1024 else min(2 * 1024 * 1024, file_size - off)
         ext = "dll" if "DLL" in m["kind"] else "exe"
-        return f"mem_carved_{off:x}.{ext}", data[off : off + size]
-    size = min(2 * 1024 * 1024, len(data) - off)
-    return f"mem_carved_{off:x}.elf", data[off : off + size]
+        out_name = f"mem_carved_{off:x}.{ext}"
+    else:
+        size = min(2 * 1024 * 1024, file_size - off)
+        out_name = f"mem_carved_{off:x}.elf"
+    with open(path, "rb") as f:
+        f.seek(off)
+        raw = f.read(size)
+    return out_name, raw
 
 
 def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
-    """Run Volatility-style memory forensics plugins (psscan, malfind, netscan, cmdline, hivescan, secrets)."""
+    """Run Volatility-style memory forensics plugins across the full RAM dump via fast chunked scanning."""
     if not os.path.isfile(path):
         raise FileNotFoundError(f"Memory image not found: {path}")
 
     file_size = os.path.getsize(path)
-    scan_limit = min(file_size, max_scan_mb * 1024 * 1024)
     with open(path, "rb") as f:
-        data = f.read(scan_limit)
+        head = f.read(65536)
 
-    det = detect_memory_image(path, head=data[:4096])
+    det = detect_memory_image(path, head=head[:4096])
     fmt = det["format"] or "Raw Memory Dump"
     os_hint = det["os_hint"] or "Unknown"
     bits = det["bits"] or 64
 
     header_info: dict[str, Any] = {}
     lime_ranges: list[dict[str, Any]] = []
-    if data.startswith(b"PAGEDU64"):
-        header_info = _parse_windows_crash_header(data, is_64=True)
-    elif data.startswith(b"PAGEDUMP"):
-        header_info = _parse_windows_crash_header(data, is_64=False)
-    elif data[:4] == b"EMiL":
-        lime_ranges = _parse_lime_ranges(data)
+    if head.startswith(b"PAGEDU64"):
+        header_info = _parse_windows_crash_header(head, is_64=True)
+    elif head.startswith(b"PAGEDUMP"):
+        header_info = _parse_windows_crash_header(head, is_64=False)
+    elif head[:4] == b"EMiL":
+        lime_ranges = _parse_lime_ranges(head)
 
-    # 1. Kernel banner & OS detection
+    # Full-file fast chunked pass (16 MB chunks, up to 1 GB) for EPROCESS pool tags, hives, PE/ELF modules, TCP/UDP tags, .onion
+    chunk_size = 16 * 1024 * 1024
+    full_limit = min(file_size, 1024 * 1024 * 1024)
+    string_limit = min(file_size, max_scan_mb * 1024 * 1024)
+
     banners: list[str] = []
-    for m in _LINUX_BANNER_RE.finditer(data):
-        b = m.group(0).decode("ascii", errors="replace").strip()
-        if b not in banners:
-            banners.append(b)
-            os_hint = "Linux"
-        if len(banners) >= 4:
-            break
-    for m in _DARWIN_BANNER_RE.finditer(data):
-        b = m.group(0).decode("ascii", errors="replace").strip()
-        if b not in banners:
-            banners.append(b)
-            os_hint = "macOS"
-        if len(banners) >= 6:
-            break
-    if os_hint == "Unknown" and (b"ntoskrnl.exe" in data or b"KDBG" in data or b"\\SystemRoot\\" in data or b"regf" in data):
-        os_hint = "Windows"
-
-    # 2. psscan: Process discovery (pool tags + known process names + executable paths)
     processes: list[dict[str, Any]] = []
-    seen_proc_keys: set[tuple[str, int]] = set()
-    # Scan Windows EPROCESS pool tag (`Proc` / `Pro\xe3`)
-    for tag in (b"Proc", b"Pro\xe3"):
-        pos = 0
-        while len(processes) < 80:
-            idx = data.find(tag, pos)
-            if idx == -1:
-                break
-            pos = idx + 4
-            window = data[idx : min(len(data), idx + 0x600)]
-            m_exe = re.search(rb"([A-Za-z0-9_\-]{2,20}\.exe)\x00", window, re.I)
-            if m_exe:
-                pname = m_exe.group(1).decode("ascii", errors="replace")
-                key = (pname.lower(), idx // 0x1000)
-                if key not in seen_proc_keys:
-                    seen_proc_keys.add(key)
-                    processes.append(
-                        {
-                            "name": pname,
-                            "offset": f"0x{idx:x}",
-                            "source": "EPROCESS pool tag",
-                            "path": "",
-                        }
-                    )
-
-    # Also scan well-known Windows process names & full executable paths
-    for wp in _WELL_KNOWN_WIN_PROCS:
-        if len(processes) >= 100:
-            break
-        needle = wp.encode("ascii") + b"\x00"
-        idx = data.find(needle)
-        if idx != -1:
-            key = (wp.lower(), idx // 0x1000)
-            if key not in seen_proc_keys:
-                seen_proc_keys.add(key)
-                processes.append({"name": wp, "offset": f"0x{idx:x}", "source": "image_name", "path": ""})
-
-    # 3. malfind / dlldump: In-memory PE & ELF carving
-    modules = _carve_in_memory_modules(data, max_modules=40)
-
-    # 4. hivescan: Windows Registry hives (`regf` signature on page boundary)
+    seen_proc_names: dict[str, int] = {}
+    modules: list[dict[str, Any]] = []
     hives: list[dict[str, Any]] = []
-    for off in range(0, max(0, len(data) - 0x100), 0x1000):
-        if data[off : off + 4] == b"regf":
-            # Try to read UTF-16LE hive name at +0x30 (standard regf header field)
-            raw_name = data[off + 0x30 : off + 0x70]
-            try:
-                hname = raw_name.decode("utf-16le", errors="ignore").split("\x00", 1)[0].strip()
-            except Exception:
-                hname = ""
-            hives.append({"offset": f"0x{off:x}", "name": hname or "registry_hive"})
-            if len(hives) >= 32:
-                break
-
-    # 5. netscan / cmdline / paths / IOCs (scan ASCII + UTF-16LE strings)
     urls: set[str] = set()
+    onions: set[str] = set()
     ips: set[str] = set()
     domains: set[str] = set()
     sockets: list[dict[str, Any]] = []
@@ -312,6 +252,9 @@ def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
     exe_paths: set[str] = set()
     seen_cmd: set[str] = set()
     seen_sock: set[str] = set()
+    net_pool_counts = {"TcpE": 0, "TcpL": 0, "UdpA": 0, "TCPT": 0, "TCPA": 0}
+    alerts: list[dict[str, str]] = []
+    seen_alert_types: set[str] = set()
 
     def _scan_str(txt: str, off: int) -> None:
         for u in _URL_RE.findall(txt):
@@ -324,6 +267,8 @@ def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
                         domains.add(h)
                 except Exception:
                     pass
+        for on in _ONION_RE.findall(txt):
+            onions.add(on.lower())
         for m_ip in _IP_PORT_RE.finditer(txt):
             ip, port = m_ip.group(1), m_ip.group(2)
             parts = ip.split(".")
@@ -338,34 +283,129 @@ def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
         if len(cmdlines) < 60:
             for mc in _CMDLINE_RE.findall(txt):
                 c = mc.strip()
-                if len(c) >= 6 and c.lower() not in seen_cmd:
+                if len(c) >= 8 and c.lower() not in seen_cmd:
                     seen_cmd.add(c.lower())
                     cmdlines.append({"command": c[:180], "offset": f"0x{off:x}"})
         if len(exe_paths) < 60:
             for mp in _WIN_EXE_PATH_RE.findall(txt):
                 exe_paths.add(mp.strip())
 
-    # ASCII string pass
-    for m in re.finditer(rb"[\x20-\x7e]{6,256}", data):
-        _scan_str(m.group(0).decode("ascii", errors="ignore"), m.start())
-    # UTF-16LE wide string pass (Windows PE/command-lines/paths in RAM)
-    for m in re.finditer(rb"(?:[\x20-\x7e]\x00){6,200}", data):
-        _scan_str(m.group(0).decode("utf-16le", errors="ignore"), m.start())
+    with open(path, "rb") as f:
+        base_off = 0
+        while base_off < full_limit:
+            chunk = f.read(min(chunk_size, full_limit - base_off))
+            if not chunk:
+                break
 
-    # Count Windows network pool tags (TcpE, TcpL, UdpA)
-    net_pool_counts = {
-        "TcpE": data.count(b"TcpE"),
-        "TcpL": data.count(b"TcpL"),
-        "UdpA": data.count(b"UdpA"),
-    }
+            # Kernel banner & OS detection
+            if len(banners) < 4:
+                for m in _LINUX_BANNER_RE.finditer(chunk):
+                    b = m.group(0).decode("ascii", errors="replace").strip()
+                    if b not in banners:
+                        banners.append(b)
+                        os_hint = "Linux"
+                    if len(banners) >= 4:
+                        break
+            if len(banners) < 6:
+                for m in _DARWIN_BANNER_RE.finditer(chunk):
+                    b = m.group(0).decode("ascii", errors="replace").strip()
+                    if b not in banners:
+                        banners.append(b)
+                        os_hint = "macOS"
+                    if len(banners) >= 6:
+                        break
+            if os_hint == "Unknown" and (b"ntoskrnl.exe" in chunk or b"KDBG" in chunk or b"\\SystemRoot\\" in chunk or b"regf" in chunk):
+                os_hint = "Windows"
 
-    # 6. Secrets & behavioral alerts
-    alerts: list[dict[str, str]] = []
-    for label, pat in _SECRET_PATTERNS:
-        m = pat.search(data)
-        if m:
-            snippet = m.group(0).decode("ascii", errors="replace")[:90]
-            alerts.append({"severity": "high", "type": label, "detail": f"@ 0x{m.start():x}: {snippet}"})
+            # Pool tag counts across full RAM
+            for tag_k, tag_b in (("TcpE", b"TcpE"), ("TcpL", b"TcpL"), ("UdpA", b"UdpA"), ("TCPT", b"TCPT"), ("TCPA", b"TCPA")):
+                net_pool_counts[tag_k] += chunk.count(tag_b)
+
+            # psscan: EPROCESS pool tags across full RAM (`Proc` / `Pro\xe3`)
+            if len(processes) < 120:
+                for tag in (b"Pro\xe3", b"Proc"):
+                    pos = 0
+                    while len(processes) < 120:
+                        idx = chunk.find(tag, pos)
+                        if idx == -1:
+                            break
+                        pos = idx + 4
+                        window = chunk[idx : min(len(chunk), idx + 0x260)]
+                        m_exe = re.search(rb"([@A-Za-z0-9_\-]{2,24}\.exe)\x00", window, re.I)
+                        if m_exe:
+                            pname = m_exe.group(1).decode("ascii", errors="replace")
+                            low_n = pname.lower()
+                            if seen_proc_names.get(low_n, 0) < 3:
+                                seen_proc_names[low_n] = seen_proc_names.get(low_n, 0) + 1
+                                processes.append(
+                                    {
+                                        "name": pname,
+                                        "offset": f"0x{base_off + idx:x}",
+                                        "source": "EPROCESS pool tag",
+                                        "path": "",
+                                    }
+                                )
+
+            # malfind / dlldump: Page-aligned PE/ELF modules across full RAM
+            if len(modules) < 40:
+                c_mods = _carve_in_memory_modules(chunk, max_modules=40 - len(modules))
+                for cm in c_mods:
+                    cm["offset_int"] += base_off
+                    cm["offset"] = f"0x{cm['offset_int']:x}"
+                    cm["index"] = len(modules)
+                    modules.append(cm)
+
+            # hivescan: `regf` headers on page boundaries across full RAM
+            if len(hives) < 32:
+                for off in range(0, max(0, len(chunk) - 0x100), 0x1000):
+                    if chunk[off : off + 4] == b"regf":
+                        raw_name = chunk[off + 0x30 : off + 0x70]
+                        try:
+                            hname = raw_name.decode("utf-16le", errors="ignore").split("\x00", 1)[0].strip()
+                        except Exception:
+                            hname = ""
+                        hives.append({"offset": f"0x{base_off + off:x}", "name": hname or "registry_hive"})
+                        if len(hives) >= 32:
+                            break
+
+            # Secret / ransomware markers across full RAM
+            for label, pat in _SECRET_PATTERNS:
+                if label not in seen_alert_types:
+                    m = pat.search(chunk)
+                    if m:
+                        seen_alert_types.add(label)
+                        snippet = m.group(0).decode("ascii", errors="replace")[:90]
+                        alerts.append({"severity": "high", "type": label, "detail": f"@ 0x{base_off + m.start():x}: {snippet}"})
+
+            # Quick .onion scan across full RAM
+            if b".onion" in chunk:
+                for m_on in _ONION_RE.finditer(chunk.decode("latin-1", errors="ignore")):
+                    onions.add(m_on.group(0).lower())
+
+            # Full ASCII + UTF-16LE string / URL / IP / cmdline scan up to string_limit
+            if base_off < string_limit:
+                for m in re.finditer(rb"[\x20-\x7e]{6,256}", chunk):
+                    _scan_str(m.group(0).decode("ascii", errors="ignore"), base_off + m.start())
+                for m in re.finditer(rb"(?:[\x20-\x7e]\x00){6,200}", chunk):
+                    _scan_str(m.group(0).decode("utf-16le", errors="ignore"), base_off + m.start())
+
+            base_off += len(chunk)
+
+    # Infer 32-bit vs 64-bit from carved PE/ELF modules when raw dump didn't specify header bits
+    if det["format"].startswith("Raw RAM") and modules:
+        x86_cnt = sum(1 for m in modules if m["arch"] in ("x86", "ARM"))
+        x64_cnt = sum(1 for m in modules if m["arch"] in ("x86_64", "ARM64"))
+        if x86_cnt > x64_cnt:
+            bits = 32
+
+    if onions:
+        alerts.append(
+            {
+                "severity": "high",
+                "type": "tor_onion_in_ram",
+                "detail": f"Found {len(onions)} Tor .onion hidden service address(es) in RAM: {', '.join(sorted(onions)[:4])}",
+            }
+        )
     if any(m["suspicious"] for m in modules):
         alerts.append(
             {
@@ -386,15 +426,15 @@ def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
     return {
         "filename": os.path.basename(path),
         "file_size": file_size,
-        "scanned_bytes": len(data),
-        "truncated": file_size > scan_limit,
+        "scanned_bytes": full_limit,
+        "truncated": file_size > full_limit,
         "format": fmt,
         "os_hint": os_hint,
         "bits": bits,
         "header": header_info,
         "lime_ranges": lime_ranges,
         "kernel_banners": banners,
-        "processes": processes[:80],
+        "processes": processes[:120],
         "executable_paths": sorted(exe_paths)[:60],
         "modules": modules,
         "hives": hives,
@@ -403,6 +443,7 @@ def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
             "pool_tags": net_pool_counts,
             "sockets": sockets,
             "urls": sorted(urls)[:80],
+            "onions": sorted(onions)[:40],
             "ips": sorted(ips)[:80],
             "domains": sorted(domains)[:80],
         },
@@ -413,6 +454,7 @@ def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
             "hive_count": len(hives),
             "cmdline_count": len(cmdlines),
             "url_count": len(urls),
+            "onion_count": len(onions),
             "ip_count": len(ips),
             "alert_count": len(alerts),
         },

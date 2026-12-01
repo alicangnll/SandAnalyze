@@ -1700,21 +1700,48 @@ def extract_artifact(path: str, kind: str, index: int = 0) -> tuple[str, bytes]:
     raise ValueError(f"Unsupported artifact kind: {kind}")
 
 
+def _compute_hashes_streaming(path: str) -> dict[str, str]:
+    md5, sha1, sha256 = hashlib.md5(), hashlib.sha1(), hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(4 * 1024 * 1024)
+            if not chunk:
+                break
+            md5.update(chunk)
+            sha1.update(chunk)
+            sha256.update(chunk)
+    return {"md5": md5.hexdigest(), "sha1": sha1.hexdigest(), "sha256": sha256.hexdigest()}
+
+
 def inspect_binary(path: str) -> dict[str, Any]:
-    """Perform comprehensive static analysis on a file."""
+    """Perform comprehensive static analysis on a file (with fast streaming path for large RAM dumps)."""
     if not os.path.isfile(path):
         raise FileNotFoundError(f"File not found: {path}")
 
+    file_size = os.path.getsize(path)
+    from sandanalyze.memory_forensics import detect_memory_image
+
     with open(path, "rb") as f:
-        data = f.read()
+        head4k = f.read(4096)
+    mem_det_pre = detect_memory_image(path, head=head4k)
+
+    # For large RAM images (>32 MB), avoid loading 512 MB+ into memory for entropy/strings
+    if mem_det_pre["is_memory_image"] and file_size > 32 * 1024 * 1024:
+        with open(path, "rb") as f:
+            data = f.read(16 * 1024 * 1024)
+        hashes = _compute_hashes_streaming(path)
+    else:
+        with open(path, "rb") as f:
+            data = f.read()
+        hashes = compute_hashes(data)
 
     result: dict[str, Any] = {
         "filename": os.path.basename(path),
         "path": path,
-        "size": len(data),
+        "size": file_size,
         "entropy": calculate_entropy(data),
         "entropy_profile": compute_entropy_profile(data),
-        "hashes": compute_hashes(data),
+        "hashes": hashes,
         "strings": extract_strings(data),
         "hexdump": format_hexdump(data, max_bytes=1024),
         "format": "Raw / Binary",
