@@ -5332,13 +5332,15 @@ function renderCarver(cv) {
   if (!host) return;
   if (!cv) {
     host.innerHTML = `
-      <div class="activity-block">
-        <div class="pane-head">Raw Disk / RAM File Carver (PhotoRec-Style Structural Carving)</div>
-        <div style="padding:12px;">
-          <p class="muted" style="margin:0 0 10px;">Carves structurally validated <strong>PE, ELF, PDF, ZIP/OOXML, SQLite, Windows Registry (regf), EVTX, PNG, and JPEG</strong> files directly from raw disk sectors, formatted media, or RAM dumps without needing a filesystem table.</p>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <button type="button" class="btn btn-primary btn-sm" id="carve-run-btn">Run Raw File Carver (128 MB)</button>
-            <button type="button" class="btn btn-sm" id="carve-run-512-btn">Deep Carve (512 MB)</button>
+      <div class="kbn-wrap">
+        <div class="activity-block">
+          <div class="pane-head">Raw Disk / RAM File Carver (PhotoRec-Style Structural Carving)</div>
+          <div style="padding:14px;">
+            <p class="muted" style="margin:0 0 12px;line-height:1.5;">Carves structurally validated <strong>PE, ELF, PDF, ZIP/OOXML, SQLite, Windows Registry (regf), EVTX, PNG, and JPEG</strong> files directly from raw disk sectors, formatted media, or RAM dumps without needing a filesystem table.</p>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary btn-sm" id="carve-run-btn">Run Raw File Carver (128 MB)</button>
+              <button type="button" class="btn btn-sm" id="carve-run-512-btn">Deep Carve (512 MB)</button>
+            </div>
           </div>
         </div>
       </div>`;
@@ -5349,41 +5351,110 @@ function renderCarver(cv) {
 
   const s = cv.summary || {};
   const hits = cv.hits || [];
-  const kindsHtml = Object.entries(cv.by_kind || {})
-    .map(([k, v]) => `<span class="fa-badge sev-info" style="margin-right:4px;">${escapeHtml(k)}: ${v}</span>`)
-    .join("");
+  const kinds = Object.entries(cv.by_kind || {});
+  const encSample = encodeURIComponent(state.selectedSample || cv.filename || "");
 
   host.innerHTML = `
-    <div style="padding:8px;">
-      <div class="activity-block">
-        <div class="pane-head">Raw File Carver Snapshot — ${escapeHtml(cv.filename || "")}</div>
-        <div class="entropy-stats-row">
-          <div class="entropy-stat"><span class="k">Total Carved</span><span class="v">${s.total_carved || 0}</span></div>
-          <div class="entropy-stat"><span class="k">File Types</span><span class="v">${s.distinct_types || 0}</span></div>
-          <div class="entropy-stat"><span class="k">Scanned</span><span class="v mono">${s.scanned_mb || 0} MB / ${formatBytes(cv.file_size || 0)}</span></div>
+    <div class="kbn-wrap">
+      <div class="kbn-toolbar">
+        <div class="kbn-query-row">
+          <div class="kbn-search-box">
+            <span class="kbn-search-tag">CARVER</span>
+            <input type="text" id="carve-text-filter" class="kbn-search-input" placeholder="Filter by offset, file type, detail, or SHA-256..." />
+            <span class="kbn-hits-badge mono" id="carve-hits-badge">${hits.length} carved</span>
+          </div>
+          <div class="kbn-seg-group" role="group">
+            <button type="button" class="kbn-seg-btn" id="carve-rescan-128">Scan 128 MB</button>
+            <button type="button" class="kbn-seg-btn" id="carve-rescan-512">Deep 512 MB</button>
+          </div>
         </div>
-        ${kindsHtml ? `<div style="padding:8px 10px;display:flex;flex-wrap:wrap;gap:4px;">${kindsHtml}</div>` : ""}
+        <div class="kbn-filter-row">
+          <div class="kbn-seg-group" role="group">
+            <button type="button" class="kbn-sev-btn carve-kind-btn active" data-kind="all">All (${hits.length})</button>
+            ${kinds.map(([k, v]) => `<button type="button" class="kbn-sev-btn carve-kind-btn" data-kind="${escapeHtml(k)}">${escapeHtml(k)} (${v})</button>`).join("")}
+          </div>
+          <span class="kbn-scope-label mono muted">${s.scanned_mb || 0} MB / ${formatBytes(cv.file_size || 0)}</span>
+        </div>
       </div>
-      <div class="activity-block">
-        <div class="pane-head">Structurally Validated Carved Files (${hits.length})</div>
+
+      <div class="activity-block kbn-table-card">
+        <div class="pane-head kbn-table-head">
+          <span>Raw File Carver — ${escapeHtml(cv.filename || "")}</span>
+          <span class="mono muted" id="carve-showing-label">Showing ${hits.length} of ${hits.length} structurally validated files</span>
+        </div>
         ${hits.length ? `
-          <table class="data-table">
-            <thead><tr><th>Offset</th><th>Type</th><th>Size</th><th>Details</th><th>SHA-256</th><th>Action</th></tr></thead>
-            <tbody>
-              ${hits.map((h) => `
+          <div class="kbn-table-scroll">
+            <table class="kbn-table">
+              <thead>
                 <tr>
-                  <td class="asm-addr">${escapeHtml(h.offset)}</td>
-                  <td><strong>${escapeHtml(h.kind)}</strong></td>
-                  <td class="mono muted">${formatBytes(h.size || 0)}</td>
-                  <td class="mono muted">${escapeHtml(h.detail || "—")}</td>
-                  <td class="mono muted" style="font-size:10px;">${escapeHtml((h.sha256 || "").slice(0, 16))}…</td>
-                  <td><button type="button" class="btn-xs carve-ext-btn" data-off="${h.offset_int}" data-sz="${h.size}" data-name="${escapeHtml(h.suggested_name)}">Carve &amp; Load</button></td>
-                </tr>`).join("")}
-            </tbody>
-          </table>` : `<pre style="margin:0;padding:10px 12px;">No embedded files carved in scanned range.</pre>`}
+                  <th style="width:105px;">Offset</th>
+                  <th style="width:155px;">File Type</th>
+                  <th style="width:92px;">Size</th>
+                  <th>Structural Details</th>
+                  <th style="width:140px;">SHA-256</th>
+                  <th style="width:165px;">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${hits.map((h) => {
+                  const dlUrl = `/api/carve/${encSample}/download?offset=${h.offset_int}&size=${h.size}&name=${encodeURIComponent(h.suggested_name || "")}`;
+                  const searchTxt = `${h.offset} ${h.kind} ${h.detail} ${h.sha256} ${h.suggested_name}`.toLowerCase();
+                  return `
+                    <tr class="kbn-row sev-info carve-row" data-kind="${escapeHtml(h.kind)}" data-search="${escapeHtml(searchTxt)}">
+                      <td class="mono asm-addr" style="white-space:nowrap;">${escapeHtml(h.offset)}</td>
+                      <td><span class="kbn-src-badge">${escapeHtml(h.kind)}</span></td>
+                      <td class="mono muted" style="white-space:nowrap;">${formatBytes(h.size || 0)}</td>
+                      <td class="mono kbn-msg">${escapeHtml(h.detail || "—")}</td>
+                      <td class="mono muted carve-copy-hash" data-hash="${escapeHtml(h.sha256 || "")}" title="Click to copy SHA-256" style="cursor:pointer;white-space:nowrap;font-size:11px;">${escapeHtml((h.sha256 || "").slice(0, 14))}…</td>
+                      <td style="white-space:nowrap;">
+                        <div style="display:inline-flex;gap:5px;align-items:center;">
+                          <a class="btn-xs" href="${dlUrl}" download="${escapeHtml(h.suggested_name || "carved.bin")}" style="text-decoration:none;">Download</a>
+                          <button type="button" class="btn-xs carve-ext-btn" data-off="${h.offset_int}" data-sz="${h.size}" data-name="${escapeHtml(h.suggested_name)}">Inspect</button>
+                        </div>
+                      </td>
+                    </tr>`;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>` : `<pre style="margin:0;padding:12px;">No structurally valid embedded files carved in scanned range.</pre>`}
       </div>
     </div>`;
 
+  let activeKind = "all";
+  const applyCarveFilter = () => {
+    const q = ($("#carve-text-filter")?.value || "").trim().toLowerCase();
+    let vis = 0;
+    $$(".carve-row").forEach((r) => {
+      const okK = activeKind === "all" || r.dataset.kind === activeKind;
+      const okQ = !q || (r.dataset.search || "").includes(q);
+      const show = okK && okQ;
+      r.classList.toggle("hidden", !show);
+      if (show) vis++;
+    });
+    const hb = $("#carve-hits-badge");
+    if (hb) hb.textContent = `${vis} carved`;
+    const sl = $("#carve-showing-label");
+    if (sl) sl.textContent = `Showing ${vis} of ${hits.length} structurally validated files`;
+  };
+
+  $("#carve-rescan-128")?.addEventListener("click", () => state.selectedSample && loadCarver(state.selectedSample, 128));
+  $("#carve-rescan-512")?.addEventListener("click", () => state.selectedSample && loadCarver(state.selectedSample, 512));
+  $("#carve-text-filter")?.addEventListener("input", applyCarveFilter);
+  $$(".carve-kind-btn").forEach((b) =>
+    b.addEventListener("click", () => {
+      activeKind = b.dataset.kind || "all";
+      $$(".carve-kind-btn").forEach((x) => x.classList.toggle("active", x === b));
+      applyCarveFilter();
+    })
+  );
+  host.querySelectorAll(".carve-copy-hash").forEach((el) =>
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const h = el.dataset.hash || "";
+      if (h && navigator.clipboard) navigator.clipboard.writeText(h).catch(() => {});
+      showToast(`Copied SHA-256: ${h.slice(0, 24)}...`);
+    })
+  );
   host.querySelectorAll(".carve-ext-btn").forEach((btn) =>
     btn.addEventListener("click", async () => {
       if (!state.selectedSample) return;

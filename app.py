@@ -949,6 +949,28 @@ def api_carve_extract(filename: str):
         return jsonify({"error": f"Carve extract failed: {exc}"}), 500
 
 
+@app.route("/api/carve/<path:filename>/download", methods=["GET"])
+def api_carve_download(filename: str):
+    """Download a carved file directly to the user's browser."""
+    try:
+        from sandanalyze.file_carver import extract_carved_file
+
+        path = manager.resolve_sample_path(filename)
+        off = int((request.args.get("offset") or "0").strip(), 0)
+        sz = int((request.args.get("size") or "0").strip())
+        sname = (request.args.get("name") or "").strip()
+        if sz <= 0:
+            return jsonify({"error": "Invalid size"}), 400
+        out_name, raw = extract_carved_file(path, offset=off, size=sz, suggested_name=sname)
+        return send_file(io.BytesIO(raw), as_attachment=True, download_name=os.path.basename(out_name), mimetype="application/octet-stream")
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Carve download failed: {exc}"}), 500
+
+
 @app.route("/api/heuristics/<path:filename>", methods=["GET"])
 def api_heuristics(filename: str):
     """Pattern-free structural, information-theoretic, Capstone semantic & behavioral heuristics."""
