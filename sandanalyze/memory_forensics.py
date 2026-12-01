@@ -602,6 +602,225 @@ def extract_memory_module(path: str, index: int = 0) -> tuple[str, bytes]:
     return out_name, raw
 
 
+def _vtop_x86(f, fsize: int, cr3: int, vaddr: int) -> int | None:
+    pd_off = (cr3 & 0xFFFFF000) + ((vaddr >> 22) & 0x3FF) * 4
+    if pd_off + 4 > fsize:
+        return None
+    f.seek(pd_off)
+    pde = struct.unpack("<I", f.read(4))[0]
+    if not (pde & 1):
+        return None
+    if pde & 0x80:
+        return (pde & 0xFFC00000) + (vaddr & 0x3FFFFF)
+    pt_off = (pde & 0xFFFFF000) + ((vaddr >> 12) & 0x3FF) * 4
+    if pt_off + 4 > fsize:
+        return None
+    f.seek(pt_off)
+    pte = struct.unpack("<I", f.read(4))[0]
+    if not (pte & 1):
+        return None
+    return (pte & 0xFFFFF000) + (vaddr & 0xFFF)
+
+
+def _vtop_x86_pae(f, fsize: int, cr3: int, vaddr: int) -> int | None:
+    pdpt_off = (cr3 & 0xFFFFFFE0) + ((vaddr >> 30) & 0x3) * 8
+    if pdpt_off + 8 > fsize:
+        return None
+    f.seek(pdpt_off)
+    pdpte = struct.unpack("<Q", f.read(8))[0]
+    if not (pdpte & 1):
+        return None
+    pd_off = (pdpte & 0xFFFFFF000) + ((vaddr >> 21) & 0x1FF) * 8
+    if pd_off + 8 > fsize:
+        return None
+    f.seek(pd_off)
+    pde = struct.unpack("<Q", f.read(8))[0]
+    if not (pde & 1):
+        return None
+    if pde & 0x80:
+        return (pde & 0xFFFE00000) + (vaddr & 0x1FFFFF)
+    pt_off = (pde & 0xFFFFFF000) + ((vaddr >> 12) & 0x1FF) * 8
+    if pt_off + 8 > fsize:
+        return None
+    f.seek(pt_off)
+    pte = struct.unpack("<Q", f.read(8))[0]
+    if not (pte & 1):
+        return None
+    return (pte & 0xFFFFFF000) + (vaddr & 0xFFF)
+
+
+def _vtop_x64(f, fsize: int, cr3: int, vaddr: int) -> int | None:
+    pml4_off = (cr3 & 0xFFFFFFFFF000) + ((vaddr >> 39) & 0x1FF) * 8
+    if pml4_off + 8 > fsize:
+        return None
+    f.seek(pml4_off)
+    pml4e = struct.unpack("<Q", f.read(8))[0]
+    if not (pml4e & 1):
+        return None
+    pdpt_off = (pml4e & 0xFFFFFFFFF000) + ((vaddr >> 30) & 0x1FF) * 8
+    if pdpt_off + 8 > fsize:
+        return None
+    f.seek(pdpt_off)
+    pdpte = struct.unpack("<Q", f.read(8))[0]
+    if not (pdpte & 1):
+        return None
+    if pdpte & 0x80:
+        return (pdpte & 0xFFFFFC0000000) + (vaddr & 0x3FFFFFFF)
+    pd_off = (pdpte & 0xFFFFFFFFF000) + ((vaddr >> 21) & 0x1FF) * 8
+    if pd_off + 8 > fsize:
+        return None
+    f.seek(pd_off)
+    pde = struct.unpack("<Q", f.read(8))[0]
+    if not (pde & 1):
+        return None
+    if pde & 0x80:
+        return (pde & 0xFFFFFFFE00000) + (vaddr & 0x1FFFFF)
+    pt_off = (pde & 0xFFFFFFFFF000) + ((vaddr >> 12) & 0x1FF) * 8
+    if pt_off + 8 > fsize:
+        return None
+    f.seek(pt_off)
+    pte = struct.unpack("<Q", f.read(8))[0]
+    if not (pte & 1):
+        return None
+    return (pte & 0xFFFFFFFFF000) + (vaddr & 0xFFF)
+
+
+def _read_vmem(f, fsize: int, cr3: int, vaddr: int, size: int, mode: str) -> bytes | None:
+    out = bytearray()
+    cur = vaddr
+    rem = size
+    while rem > 0:
+        if mode == "x64":
+            paddr = _vtop_x64(f, fsize, cr3, cur)
+        elif mode == "pae":
+            paddr = _vtop_x86_pae(f, fsize, cr3, cur)
+        else:
+            paddr = _vtop_x86(f, fsize, cr3, cur)
+        if paddr is None or paddr >= fsize:
+            return None
+        take = min(rem, 0x1000 - (cur & 0xFFF))
+        f.seek(paddr)
+        chunk = f.read(take)
+        if len(chunk) < take:
+            return None
+        out.extend(chunk)
+        cur += take
+        rem -= take
+    return bytes(out)
+
+
+def _walk_windows_pebs(path: str, processes: list[dict[str, Any]], bits: int) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Walk real x86/PAE/x64 hardware page tables (CR3 -> PEB -> RTL_USER_PROCESS_PARAMETERS)
+    to extract exact CommandLine, ImagePathName, CurrentDirectory, and Environment — ZERO regexes!
+    """
+    peb_cmdlines: list[dict[str, Any]] = []
+    peb_envars: dict[str, str] = {}
+    file_size = os.path.getsize(path)
+    if file_size < 0x100000 or not processes:
+        return peb_cmdlines, peb_envars
+
+    def _read_ustr(f, cr3: int, ustr_va: int, mode: str) -> str:
+        is64 = mode == "x64"
+        hdr = _read_vmem(f, file_size, cr3, ustr_va, 16 if is64 else 8, mode)
+        if not hdr:
+            return ""
+        if is64:
+            ln, _mx, _pad, buf_va = struct.unpack("<HHIQ", hdr)
+        else:
+            ln, _mx, buf_va = struct.unpack("<HHI", hdr)
+        if ln == 0 or ln > 2048 or buf_va < 0x10000:
+            return ""
+        raw = _read_vmem(f, file_size, cr3, buf_va, ln, mode)
+        return raw.decode("utf-16le", errors="ignore").rstrip("\x00") if raw else ""
+
+    with open(path, "rb") as f:
+        for p in processes:
+            if p.get("pid") in (None, 0, 4) or p.get("offset_int") is None:
+                continue
+            f.seek(p["offset_int"])
+            w = f.read(0x680)
+            name_idx = w.find(p["name"].encode("ascii", errors="ignore"))
+            if name_idx < 0:
+                continue
+
+            cr3 = 0
+            peb = 0
+            modes: tuple[str, ...] = ()
+            if bits == 64 and name_idx >= 0x5A8:
+                eproc = name_idx - 0x5A8
+                cr3 = struct.unpack_from("<Q", w, eproc + 0x28)[0]
+                peb = struct.unpack_from("<Q", w, eproc + 0x550)[0]
+                modes = ("x64",)
+            elif bits == 32 and name_idx >= 0x174:
+                eproc = name_idx - 0x174
+                cr3 = struct.unpack_from("<I", w, eproc + 0x18)[0]
+                peb = struct.unpack_from("<I", w, eproc + 0x1B0)[0]
+                modes = ("x86", "pae")
+
+            if not cr3 or not peb:
+                continue
+
+            for mode in modes:
+                is64 = mode == "x64"
+                peb_b = _read_vmem(f, file_size, cr3, peb, 0x30, mode)
+                if not peb_b:
+                    continue
+                pp_va = struct.unpack_from("<Q" if is64 else "<I", peb_b, 0x20 if is64 else 0x10)[0]
+                if pp_va < 0x10000:
+                    continue
+                img = _read_ustr(f, cr3, pp_va + (0x60 if is64 else 0x38), mode)
+                cmd = _read_ustr(f, cr3, pp_va + (0x70 if is64 else 0x40), mode)
+                cwd = _read_ustr(f, cr3, pp_va + (0x38 if is64 else 0x24), mode)
+                if not (img or cmd):
+                    continue
+
+                p["cr3"] = f"0x{cr3:08x}"
+                p["peb"] = f"0x{peb:08x}"
+                p["paging_mode"] = mode.upper()
+                if img:
+                    p["path"] = img
+                if cmd:
+                    p["cmdline"] = cmd
+                if cwd:
+                    p["cwd"] = cwd
+
+                if cmd:
+                    c_bin, c_cat, c_mitre, c_purp, c_risk = _classify_cmdline(cmd)
+                    peb_cmdlines.append(
+                        {
+                            "command": cmd[:240],
+                            "binary": p["name"],
+                            "pid": p.get("pid"),
+                            "category": f"PEB CommandLine ({mode.upper()})",
+                            "mitre": c_mitre,
+                            "purpose": f"PID {p.get('pid')} ({p['name']}) — {c_purp}",
+                            "risk": c_risk,
+                            "offset": p["offset"],
+                            "offset_int": p["offset_int"],
+                            "source": "Kernel PEB (CR3 Page-Table Walk)",
+                        }
+                    )
+
+                # Read real Environment block from RTL_USER_PROCESS_PARAMETERS.Environment (+0x48 x86 / +0x80 x64)
+                if len(peb_envars) < 28:
+                    pp_hdr = _read_vmem(f, file_size, cr3, pp_va, 0x90, mode)
+                    if pp_hdr:
+                        env_va = struct.unpack_from("<Q" if is64 else "<I", pp_hdr, 0x80 if is64 else 0x48)[0]
+                        if env_va >= 0x10000:
+                            env_raw = _read_vmem(f, file_size, cr3, env_va, 2048, mode)
+                            if env_raw:
+                                for item in env_raw.decode("utf-16le", errors="ignore").split("\x00"):
+                                    if not item:
+                                        break
+                                    if "=" in item and not item.startswith("="):
+                                        ek, ev = item.split("=", 1)
+                                        if ek and ev and ek not in peb_envars and len(peb_envars) < 28:
+                                            peb_envars[ek[:40]] = ev[:160]
+                break
+
+    return peb_cmdlines, peb_envars
+
+
 def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
     """Run Volatility-style memory forensics plugins across the full RAM dump via fast chunked scanning."""
     if not os.path.isfile(path):
@@ -1278,6 +1497,24 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
 
     # Sort processes: real PIDs first (ascending), then unlinked processes
     processes.sort(key=lambda p: (0 if p.get("pid") is not None else 1, p.get("pid") or 0, p["name"].lower()))
+
+    # Walk real hardware page tables (CR3 -> PEB -> RTL_USER_PROCESS_PARAMETERS) for Windows dumps — ZERO regexes!
+    if os_hint == "Windows":
+        peb_cmds, peb_envs = _walk_windows_pebs(path, processes, bits=bits)
+        if peb_cmds:
+            # Prefer real kernel PEB CommandLines over raw regex string matches
+            cmdlines = peb_cmds
+        if peb_envs:
+            # Merge real PEB Environment block (taking priority over raw string scan)
+            merged_env = dict(peb_envs)
+            for ek, ev in envars.items():
+                if ek not in merged_env:
+                    merged_env[ek] = ev
+            envars = merged_env
+            if peb_envs.get("COMPUTERNAME"):
+                hostname = peb_envs["COMPUTERNAME"]
+            if peb_envs.get("USERNAME") and peb_envs["USERNAME"].lower() not in _SKIP_USERS:
+                users.add(peb_envs["USERNAME"])
 
     # Build hierarchical Process Tree (pstree) using real PID/PPID links
     proc_by_pid: dict[int, dict[str, Any]] = {}
