@@ -395,6 +395,41 @@ def api_memforensics_module(filename: str):
         return jsonify({"error": f"Module inspection failed: {exc}"}), 500
 
 
+@app.route("/api/memforensics/<path:filename>/netitem", methods=["GET"])
+def api_memforensics_netitem(filename: str):
+    """ANY.RUN-style deep inspection of a single network connection, HTTP request, IP, domain, URL, or .onion."""
+    try:
+        from sandanalyze.memory_forensics import inspect_memory_network_item
+
+        path = manager.resolve_sample_path(filename)
+        off_s = (request.args.get("offset") or "").strip()
+        indicator = (request.args.get("indicator") or "").strip()
+        off = int(off_s, 0) if off_s else None
+        return jsonify(inspect_memory_network_item(path, offset=off, indicator=indicator))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Network item inspection failed: {exc}"}), 500
+
+
+@app.route("/api/memforensics/<path:filename>/artifact", methods=["GET"])
+def api_memforensics_artifact(filename: str):
+    """Deep inspection of a single recovered command line, registry hive, or persistence key in RAM."""
+    try:
+        from sandanalyze.memory_forensics import inspect_memory_artifact
+
+        path = manager.resolve_sample_path(filename)
+        off_s = (request.args.get("offset") or "").strip()
+        kind = (request.args.get("kind") or "artifact").strip()
+        value = (request.args.get("value") or "").strip()
+        off = int(off_s, 0) if off_s else None
+        return jsonify(inspect_memory_artifact(path, offset=off, kind=kind, value=value))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Artifact inspection failed: {exc}"}), 500
+
+
 @app.route("/api/memforensics/<path:filename>", methods=["GET"])
 def api_memforensics(filename: str):
     try:

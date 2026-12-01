@@ -18,8 +18,10 @@ Plugins (Zero external dependencies, chunk-bounded for fast analysis):
 from __future__ import annotations
 
 import datetime
+import ipaddress
 import os
 import re
+import socket
 import struct
 from typing import Any
 from urllib.parse import urlparse
@@ -70,7 +72,145 @@ _PERSIST_RE = re.compile(
     r"[^\x00\r\n]{0,40}(?:CurrentVersion\\Run(?:Once)?|CurrentControlSet\\Services\\[A-Za-z0-9_\-.]{2,40}|Winlogon\\(?:Shell|Userinit))[^\x00\r\n]{0,60}",
     re.I,
 )
-_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]{2,40}@[A-Za-z0-9.-]{2,40}\.[A-Za-z]{2,10}\b")
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]{2,40}@[A-Za-z0-9][A-Za-z0-9.-]{1,38}\.[A-Za-z]{2,10}\b")
+_HTTP_REQ_RE = re.compile(
+    rb"(GET|POST|HEAD|PUT|DELETE|CONNECT|OPTIONS) ([^\r\n\x00 ]{1,180}) HTTP/1\.[01]\r\n((?:[\x20-\x7e\t]{2,200}\r\n){1,12})"
+)
+
+_PORT_SERVICES: dict[int, tuple[str, str, str]] = {
+    21: ("FTP", "File Transfer Protocol (cleartext credentials/exfil)", "medium"),
+    22: ("SSH", "Secure Shell remote administration / tunneling", "medium"),
+    23: ("Telnet", "Unencrypted remote shell", "high"),
+    25: ("SMTP", "Outbound mail / spam / exfiltration", "medium"),
+    53: ("DNS", "Domain Name System query / DNS tunneling", "low"),
+    80: ("HTTP", "Cleartext web traffic / C2 beacon / payload download", "medium"),
+    135: ("MS-RPC", "Windows RPC Endpoint Mapper (local/remote COM & DCOM)", "low"),
+    137: ("NetBIOS-NS", "Windows NetBIOS Name Service (LAN discovery)", "low"),
+    138: ("NetBIOS-DGM", "Windows NetBIOS Datagram Service", "low"),
+    139: ("NetBIOS-SSN", "Windows NetBIOS Session / SMB over NetBIOS", "medium"),
+    443: ("HTTPS/TLS", "Encrypted web / TLS C2 communication", "low"),
+    445: ("SMB", "Windows SMB File Sharing (high-risk lateral movement / EternalBlue target)", "high"),
+    1433: ("MSSQL", "Microsoft SQL Server database traffic", "medium"),
+    3389: ("RDP", "Remote Desktop Protocol interactive session", "high"),
+    4444: ("Metasploit/C2", "Common reverse shell / C2 handler port", "high"),
+    5985: ("WinRM", "Windows Remote Management HTTP", "medium"),
+    8080: ("HTTP-Alt", "Alternate HTTP proxy / C2 / web panel", "medium"),
+    8443: ("HTTPS-Alt", "Alternate HTTPS / C2 web panel", "medium"),
+    9001: ("Tor-OR", "Tor Onion Router relay / C2 traffic", "high"),
+    9050: ("Tor-SOCKS", "Tor SOCKS5 proxy (darknet C2 / ransom payment channel)", "high"),
+    9051: ("Tor-Control", "Tor Control Port", "high"),
+}
+
+
+def _classify_port(port: int) -> tuple[str, str, str]:
+    if port in _PORT_SERVICES:
+        return _PORT_SERVICES[port]
+    if 1024 <= port <= 5000:
+        return ("Dynamic/RPC", "Windows ephemeral / RPC service listener or client socket", "info")
+    if port > 5000:
+        return ("Ephemeral", "High ephemeral client/server port", "info")
+    return ("System", f"Well-known port {port}", "info")
+
+
+def _classify_ip_scope(ip_str: str) -> tuple[str, str]:
+    try:
+        addr = ipaddress.IPv4Address(ip_str)
+        if ip_str == "0.0.0.0":
+            return ("Wildcard", "All local interfaces (0.0.0.0)")
+        if addr.is_loopback:
+            return ("Loopback", "Localhost internal IPC (127.0.0.0/8)")
+        if addr.is_private:
+            return ("Private LAN", "Internal corporate/VM network host")
+        if addr.is_link_local:
+            return ("Link-Local", "APIPA / link-local interface")
+        if addr.is_multicast:
+            return ("Multicast", "Local network multicast discovery")
+        return ("Public Internet", "External routable internet host")
+    except Exception:
+        return ("Unknown", "Unclassified IP")
+
+
+def _classify_cmdline(cmd: str) -> tuple[str, str, str, str, str]:
+    """Return (binary, category, mitre, purpose, risk) for a recovered command line."""
+    low = cmd.lower().strip()
+    binary = low.split()[0].strip("\"'") if low.split() else "cmd"
+    if any(k in low for k in ("vssadmin", "wbadmin", "bcdedit")):
+        return (binary, "Recovery Inhibition", "T1490", "Deletes shadow copies or disables Windows recovery (ransomware impact)", "high")
+    if any(k in low for k in ("icacls", "cacls", "takeown", "attrib")):
+        return (binary, "ACL / Attribute Tampering", "T1222", "Modifies file permissions or hides dropped payload files", "high")
+    if any(k in low for k in ("taskkill", "net stop", "sc stop", "sc delete")):
+        return (binary, "Service / Process Termination", "T1489", "Stops security, database, or backup services/processes", "high")
+    if any(k in low for k in ("powershell", "pwsh")) and any(k in low for k in ("-e", "bypass", "hidden", "download", "iex", "frombase64")):
+        return (binary, "Obfuscated PowerShell", "T1059.001", "Encoded or defense-evading PowerShell script execution", "high")
+    if any(k in low for k in ("mshta", "regsvr32", "rundll32", "certutil", "bitsadmin")):
+        return (binary, "LOLBin Execution", "T1218", "Signed Windows binary abused for proxy execution or payload staging", "high")
+    if "reg " in low or "reg.exe" in low or "schtasks" in low:
+        return (binary, "Persistence / Config Change", "T1547 / T1053", "Creates registry persistence or scheduled task", "high")
+    if any(k in low for k in ("net user", "net localgroup", "netsh")):
+        return (binary, "Account / Firewall Change", "T1136 / T1562", "Modifies local accounts, groups, or firewall rules", "medium")
+    if any(k in low for k in ("curl", "wget")):
+        return (binary, "Network Transfer", "T1105", "Command-line payload download or data exfiltration", "medium")
+    return (binary, "Shell / Script Execution", "T1059", "Command-line interpreter or script invocation in memory", "medium")
+
+
+def _classify_persistence_key(key: str) -> tuple[str, str, str, str]:
+    """Return (category, mitre, purpose, risk) for a recovered registry persistence path."""
+    low = key.lower()
+    if "winlogon" in low:
+        return ("Winlogon Hijack", "T1547.004", "Modifies Winlogon Shell/Userinit to execute payload at user logon", "high")
+    if "runonce" in low or "\\run" in low:
+        return ("Run / AutoStart Key", "T1547.001", "Auto-executes program on every user login or system startup", "high")
+    if "services\\" in low:
+        return ("Windows Service", "T1543.003", "Registered Windows service under CurrentControlSet\\Services", "medium")
+    return ("Registry Persistence", "T1112", "Registry configuration key associated with persistence", "medium")
+
+
+def _classify_hive_name(hname: str) -> tuple[str, str]:
+    """Return (hive_type, owner_user) from a regf hive name/path."""
+    low = (hname or "").lower()
+    owner = ""
+    m_u = _USER_PROFILE_RE.search(hname or "")
+    if m_u:
+        owner = m_u.group(1).strip()
+    if "ntuser.dat" in low:
+        return ("NTUSER.DAT (User Hive)", owner or "User")
+    if "usrclass.dat" in low:
+        return ("UsrClass.dat (User Classes)", owner or "User")
+    if low.endswith("\\system") or low == "system":
+        return ("SYSTEM (HKLM\\SYSTEM)", "SYSTEM")
+    if low.endswith("\\software") or low == "software":
+        return ("SOFTWARE (HKLM\\SOFTWARE)", "SYSTEM")
+    if low.endswith("\\sam") or low == "sam":
+        return ("SAM (Local Accounts)", "SYSTEM")
+    if low.endswith("\\security") or low == "security":
+        return ("SECURITY (LSA Policy)", "SYSTEM")
+    if low.endswith("\\default") or low == "default":
+        return ("DEFAULT (HKU\\.DEFAULT)", "SYSTEM")
+    if "bcd" in low:
+        return ("BCD (Boot Config)", "SYSTEM")
+    return ("Registry Hive (regf)", owner or "—")
+
+
+def _classify_endpoint_purpose(indicator: str, kind: str) -> tuple[str, str, str]:
+    """Return (scope, purpose, risk) for a URL, domain, .onion, or IP."""
+    low = indicator.lower()
+    if kind == "TOR_ONION":
+        return ("Tor Darknet", "Tor hidden service (.onion) — typical ransomware payment portal or anonymous C2", "high")
+    if kind in ("PUBLIC_IP", "PRIVATE_IP"):
+        scope, desc = _classify_ip_scope(indicator)
+        risk = "medium" if scope == "Public Internet" else "info"
+        return (scope, desc, risk)
+    if kind == "URL":
+        if any(k in low for k in (".exe", ".dll", ".ps1", ".bat", ".bin", ".zip", "/payload", "/gate", "/panel", "/upload")):
+            return ("Public Web", "Suspicious executable/payload download or C2 gate URL", "high")
+        if any(k in low for k in ("microsoft.com", "windowsupdate.com", "verisign.com", "digicert.com", "w3.org", "schemas.", "mozilla.org", "apple.com")):
+            return ("Trusted / OS", "OS certificate/schema/update or vendor reference URL", "low")
+        return ("External Web", "HTTP/HTTPS endpoint referenced in memory", "medium")
+    if kind == "DOMAIN":
+        if any(k in low for k in ("microsoft.com", "windowsupdate.com", "verisign.com", "digicert.com", "w3.org", "apple.com", "google.com")):
+            return ("Trusted / OS", "OS/vendor/certificate authority domain", "low")
+        return ("External Domain", "DNS domain referenced in process/network memory", "medium")
+    return ("Network", "Recovered network artifact", "info")
 _BTC_RE = re.compile(r"\b(?:1[1-9A-HJ-NP-Za-km-z]{25,34}|bc1q[a-z0-9]{38,58})\b")
 _CPU_MODEL_RE = re.compile(
     rb"(?:Intel\(R\)\s+(?:Core|Xeon|Pentium|Celeron)[^\x00\r\n]{2,60}|AMD\s+(?:Ryzen|EPYC|Athlon|FX|Opteron)[^\x00\r\n]{2,60}|QEMU\s+Virtual\s+CPU[^\x00\r\n]{0,40}|Apple\s+M\d[^\x00\r\n]{0,30})"
@@ -467,6 +607,12 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
     ips: set[str] = set()
     domains: set[str] = set()
     sockets: list[dict[str, Any]] = []
+    connections: list[dict[str, Any]] = []
+    seen_conn: set[tuple[Any, ...]] = set()
+    http_requests: list[dict[str, Any]] = []
+    seen_http: set[str] = set()
+    endpoints: list[dict[str, Any]] = []
+    seen_ep: set[str] = set()
     cmdlines: list[dict[str, Any]] = []
     exe_paths: set[str] = set()
     users: set[str] = set()
@@ -475,8 +621,12 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
     driver_entries: list[dict[str, Any]] = []
     seen_driver_names: set[str] = set()
     persistence: set[str] = set()
+    persistence_entries: list[dict[str, Any]] = []
+    seen_pers: set[str] = set()
     emails: set[str] = set()
     wallets: set[str] = set()
+    artifact_entries: list[dict[str, Any]] = []
+    seen_art: set[str] = set()
     seen_cmd: set[str] = set()
     seen_sock: set[str] = set()
     net_pool_counts = {"TcpE": 0, "TcpL": 0, "UdpA": 0, "TCPT": 0, "TCPA": 0}
@@ -485,36 +635,86 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
 
     _SKIP_USERS = {"all users", "default", "default user", "public", "networkservice", "localservice", "systemprofile", "shared"}
 
-    def _scan_str(txt: str, off: int) -> None:
+    def _add_endpoint(indicator: str, kind: str, off: int, ctx: str = "") -> None:
+        key = f"{kind}:{indicator.lower()}"
+        if key in seen_ep or len(endpoints) >= 160:
+            return
+        seen_ep.add(key)
+        scope, purpose, risk = _classify_endpoint_purpose(indicator, kind)
+        endpoints.append(
+            {
+                "indicator": indicator,
+                "type": kind,
+                "scope": scope,
+                "risk": risk,
+                "purpose": purpose,
+                "offset": f"0x{off:x}",
+                "offset_int": off,
+                "context": ctx[:140].strip(),
+            }
+        )
+
+    def _scan_str(txt: str, off: int, encoding: str = "ASCII") -> None:
         for u in _URL_RE.findall(txt):
             clean = u.rstrip(".,;:)]}'\"\\")
             if len(clean) >= 8:
                 urls.add(clean)
+                _add_endpoint(clean, "URL", off, txt)
                 try:
                     h = (urlparse(clean).hostname or "").strip().lower()
                     if h and "." in h and not _IP_PORT_RE.fullmatch(h):
                         domains.add(h)
+                        _add_endpoint(h, "DOMAIN", off, txt)
                 except Exception:
                     pass
         for on in _ONION_RE.findall(txt):
-            onions.add(on.lower())
+            on_l = on.lower()
+            onions.add(on_l)
+            _add_endpoint(on_l, "TOR_ONION", off, txt)
         for m_ip in _IP_PORT_RE.finditer(txt):
             ip, port = m_ip.group(1), m_ip.group(2)
             parts = ip.split(".")
             if parts[0] in ("0", "255") or ip.startswith(("127.", "2.5.", "1.2.", "1.3.", "2.16.")) or (parts[1] == "0" and parts[2] == "0" and parts[3] == "0"):
                 continue
             ips.add(ip)
+            ip_scope, _ = _classify_ip_scope(ip)
+            _add_endpoint(ip, "PRIVATE_IP" if ip_scope == "Private LAN" else "PUBLIC_IP", off + m_ip.start(), txt)
             if port and int(port) <= 65535 and len(sockets) < 60:
                 sk = f"{ip}:{port}"
                 if sk not in seen_sock:
                     seen_sock.add(sk)
-                    sockets.append({"endpoint": sk, "offset": f"0x{off:x}", "proto": "TCP/UDP"})
+                    p_int = int(port)
+                    svc, purp, rsk = _classify_port(p_int)
+                    sockets.append(
+                        {
+                            "endpoint": sk,
+                            "ip": ip,
+                            "port": p_int,
+                            "service": svc,
+                            "purpose": purp,
+                            "risk": rsk,
+                            "offset": f"0x{off + m_ip.start():x}",
+                            "proto": "TCP/UDP",
+                        }
+                    )
         if len(cmdlines) < 60:
-            for mc in _CMDLINE_RE.findall(txt):
-                c = mc.strip()
+            for m_cmd in _CMDLINE_RE.finditer(txt):
+                c = m_cmd.group(0).strip()
                 if len(c) >= 8 and c.lower() not in seen_cmd:
                     seen_cmd.add(c.lower())
-                    cmdlines.append({"command": c[:180], "offset": f"0x{off:x}"})
+                    c_bin, c_cat, c_mitre, c_purp, c_risk = _classify_cmdline(c)
+                    cmdlines.append(
+                        {
+                            "command": c[:180],
+                            "binary": c_bin,
+                            "category": c_cat,
+                            "mitre": c_mitre,
+                            "purpose": c_purp,
+                            "risk": c_risk,
+                            "offset": f"0x{off + m_cmd.start():x}",
+                            "offset_int": off + m_cmd.start(),
+                        }
+                    )
         if len(exe_paths) < 120:
             for mp in _WIN_EXE_PATH_RE.findall(txt):
                 exe_paths.add(mp.strip())
@@ -552,16 +752,69 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
                         }
                     )
         if len(persistence) < 40:
-            for mp in _PERSIST_RE.findall(txt):
-                persistence.add(mp.strip()[:140])
+            for m_p in _PERSIST_RE.finditer(txt):
+                pk = m_p.group(0).strip()[:140]
+                persistence.add(pk)
+                if pk.lower() not in seen_pers:
+                    seen_pers.add(pk.lower())
+                    p_cat, p_mitre, p_purp, p_risk = _classify_persistence_key(pk)
+                    persistence_entries.append(
+                        {
+                            "key": pk,
+                            "category": p_cat,
+                            "mitre": p_mitre,
+                            "purpose": p_purp,
+                            "risk": p_risk,
+                            "offset": f"0x{off + m_p.start():x}",
+                            "offset_int": off + m_p.start(),
+                        }
+                    )
         if "@" in txt and len(emails) < 40:
-            for me in _EMAIL_RE.findall(txt):
-                if not me.lower().endswith((".png", ".jpg", ".gif", ".exe", ".dll")):
+            for m_em in _EMAIL_RE.finditer(txt):
+                me = m_em.group(0)
+                low_me = me.lower()
+                if not low_me.endswith((".png", ".jpg", ".gif", ".exe", ".dll", ".pf", ".lnk", ".sys", ".tmp", ".dat")):
                     emails.add(me)
+                    if low_me not in seen_art:
+                        seen_art.add(low_me)
+                        is_vendor = any(d in low_me for d in ("microsoft.com", "verisign.com", "w3.org", "mozilla.org", "apple.com", "freebsd.org", "gnu.org", "virtualbox.org", "oracle.com"))
+                        artifact_entries.append(
+                            {
+                                "value": me,
+                                "kind": "Email Address",
+                                "encoding": encoding,
+                                "how_found": f"{encoding} string scan in RAM",
+                                "source_file": "",
+                                "timestamp_utc": "",
+                                "risk": "low" if is_vendor else "medium",
+                                "purpose": "Vendor / software copyright or certificate email" if is_vendor else "User, contact, or threat-actor email recovered from RAM",
+                                "context": txt[:140].strip(),
+                                "offset": f"0x{off + m_em.start():x}",
+                                "offset_int": off + m_em.start(),
+                            }
+                        )
         if len(wallets) < 20 and ("1" in txt or "bc1q" in txt):
-            for mw in _BTC_RE.findall(txt):
+            for m_w in _BTC_RE.finditer(txt):
+                mw = m_w.group(0)
                 if any(c.isdigit() for c in mw) and any(c.isalpha() for c in mw):
                     wallets.add(mw)
+                    if mw not in seen_art:
+                        seen_art.add(mw)
+                        artifact_entries.append(
+                            {
+                                "value": mw,
+                                "kind": "Bitcoin Wallet",
+                                "encoding": encoding,
+                                "how_found": f"{encoding} Base58/Bech32 wallet scan in RAM",
+                                "source_file": "",
+                                "timestamp_utc": "",
+                                "risk": "high",
+                                "purpose": "Cryptocurrency wallet address (ransomware payment or crypto-stealer target)",
+                                "context": txt[:140].strip(),
+                                "offset": f"0x{off + m_w.start():x}",
+                                "offset_int": off + m_w.start(),
+                            }
+                        )
 
     with open(path, "rb") as f:
         base_off = 0
@@ -640,9 +893,123 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
                             if len(processes) >= 120:
                                 break
 
-            # Pool tag counts across full RAM
+            # Pool tag counts & real kernel TCP/UDP socket/connection carving across full RAM
             for tag_k, tag_b in (("TcpE", b"TcpE"), ("TcpL", b"TcpL"), ("UdpA", b"UdpA"), ("TCPT", b"TCPT"), ("TCPA", b"TCPA")):
                 net_pool_counts[tag_k] += chunk.count(tag_b)
+
+            # WinXP _ADDRESS_OBJECT (TCPA / TCP\xc1) listening TCP/UDP sockets with PID & CreateTime
+            if len(connections) < 80:
+                for tag in (b"TCPA", b"TCP\xc1"):
+                    pos = 0
+                    while len(connections) < 80:
+                        idx = chunk.find(tag, pos)
+                        if idx == -1:
+                            break
+                        pos = idx + 4
+                        o = idx + 4
+                        if o + 0x160 <= len(chunk):
+                            lport = struct.unpack_from(">H", chunk, o + 0x30)[0]
+                            proto_num = struct.unpack_from("<H", chunk, o + 0x32)[0]
+                            pid_c = struct.unpack_from("<I", chunk, o + 0x148)[0]
+                            if 4 <= pid_c <= 65532 and (pid_c % 4 == 0) and 1 <= lport <= 65535 and proto_num in (6, 17):
+                                lip = socket.inet_ntoa(chunk[o + 0x2C : o + 0x30])
+                                ct_str = _filetime_to_iso(struct.unpack_from("<Q", chunk, o + 0x158)[0])
+                                ck = ("LISTEN", proto_num, lip, lport, pid_c)
+                                if ck not in seen_conn:
+                                    seen_conn.add(ck)
+                                    svc, purp, rsk = _classify_port(lport)
+                                    connections.append(
+                                        {
+                                            "proto": "TCP" if proto_num == 6 else "UDP",
+                                            "state": "LISTENING" if proto_num == 6 else "BOUND",
+                                            "local_ip": lip,
+                                            "local_port": lport,
+                                            "remote_ip": "*",
+                                            "remote_port": 0,
+                                            "pid": pid_c,
+                                            "process": "",
+                                            "process_offset": "",
+                                            "create_time": ct_str,
+                                            "service": svc,
+                                            "purpose": purp,
+                                            "risk": rsk,
+                                            "offset": f"0x{base_off + idx:x}",
+                                            "offset_int": base_off + idx,
+                                            "source": "Kernel _ADDRESS_OBJECT (TCPA)",
+                                        }
+                                    )
+
+                # WinXP _TCPT_OBJECT (TCPT / TCP\xd4) active TCP connections
+                for tag in (b"TCPT", b"TCP\xd4"):
+                    pos = 0
+                    while len(connections) < 80:
+                        idx = chunk.find(tag, pos)
+                        if idx == -1:
+                            break
+                        pos = idx + 4
+                        o = idx + 4
+                        if o + 0x20 <= len(chunk):
+                            rport, lport = struct.unpack_from(">HH", chunk, o + 0x14)
+                            pid_c = struct.unpack_from("<I", chunk, o + 0x18)[0]
+                            if 4 <= pid_c <= 65532 and (pid_c % 4 == 0) and 1 <= rport <= 65535 and 1 <= lport <= 65535:
+                                rip = socket.inet_ntoa(chunk[o + 0x0C : o + 0x10])
+                                lip = socket.inet_ntoa(chunk[o + 0x10 : o + 0x14])
+                                if rip != "0.0.0.0" and not rip.startswith("255."):
+                                    ck = ("ESTAB", 6, lip, lport, rip, rport, pid_c)
+                                    if ck not in seen_conn:
+                                        seen_conn.add(ck)
+                                        svc, purp, rsk = _classify_port(rport)
+                                        connections.append(
+                                            {
+                                                "proto": "TCP",
+                                                "state": "ESTABLISHED",
+                                                "local_ip": lip,
+                                                "local_port": lport,
+                                                "remote_ip": rip,
+                                                "remote_port": rport,
+                                                "pid": pid_c,
+                                                "process": "",
+                                                "process_offset": "",
+                                                "create_time": "",
+                                                "service": svc,
+                                                "purpose": purp,
+                                                "risk": rsk,
+                                                "offset": f"0x{base_off + idx:x}",
+                                                "offset_int": base_off + idx,
+                                                "source": "Kernel _TCPT_OBJECT (TCPT)",
+                                            }
+                                        )
+
+            # In-memory HTTP request carving (ANY.RUN HTTP Requests view)
+            if len(http_requests) < 40 and b" HTTP/1." in chunk:
+                for m_hr in _HTTP_REQ_RE.finditer(chunk):
+                    method = m_hr.group(1).decode("ascii", errors="ignore")
+                    req_path = m_hr.group(2).decode("ascii", errors="ignore")
+                    hdr_raw = m_hr.group(3).decode("ascii", errors="ignore")
+                    host_v = ""
+                    ua_v = ""
+                    for line in hdr_raw.split("\r\n"):
+                        low_l = line.lower()
+                        if low_l.startswith("host:"):
+                            host_v = line.split(":", 1)[1].strip()
+                        elif low_l.startswith("user-agent:"):
+                            ua_v = line.split(":", 1)[1].strip()
+                    hk = f"{method}:{host_v}:{req_path}"
+                    if hk not in seen_http:
+                        seen_http.add(hk)
+                        http_requests.append(
+                            {
+                                "method": method,
+                                "host": host_v or "(unknown)",
+                                "path": req_path,
+                                "user_agent": ua_v,
+                                "headers": hdr_raw.strip()[:400],
+                                "offset": f"0x{base_off + m_hr.start():x}",
+                                "offset_int": base_off + m_hr.start(),
+                            }
+                        )
+                        if len(http_requests) >= 40:
+                            break
 
             # psscan: EPROCESS pool tags across full RAM (`Pro\xe3` protected kernel pool + `Proc` non-ASCII-followed)
             if len(processes) < 150:
@@ -769,7 +1136,7 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
                     cm["index"] = len(modules)
                     modules.append(cm)
 
-            # hivescan: `regf` headers on page boundaries across full RAM
+            # hivescan: `regf` headers on page boundaries across full RAM (parse real FILETIME, size, type, owner)
             if len(hives) < 32:
                 for off in range(0, max(0, len(chunk) - 0x100), 0x1000):
                     if chunk[off : off + 4] == b"regf":
@@ -778,7 +1145,22 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
                             hname = raw_name.decode("utf-16le", errors="ignore").split("\x00", 1)[0].strip()
                         except Exception:
                             hname = ""
-                        hives.append({"offset": f"0x{base_off + off:x}", "name": hname or "registry_hive"})
+                        lw_ft = struct.unpack_from("<Q", chunk, off + 0x0C)[0]
+                        maj_v, min_v = struct.unpack_from("<II", chunk, off + 0x14)
+                        bins_sz = struct.unpack_from("<I", chunk, off + 0x28)[0]
+                        htype, howner = _classify_hive_name(hname)
+                        hives.append(
+                            {
+                                "offset": f"0x{base_off + off:x}",
+                                "offset_int": base_off + off,
+                                "name": hname or "registry_hive",
+                                "hive_type": htype,
+                                "owner": howner,
+                                "last_write_utc": _filetime_to_iso(lw_ft),
+                                "version": f"{maj_v}.{min_v}" if maj_v <= 10 and min_v <= 20 else "",
+                                "size": bins_sz if bins_sz <= 512 * 1024 * 1024 else 0,
+                            }
+                        )
                         if len(hives) >= 32:
                             break
 
@@ -791,17 +1173,23 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
                         snippet = m.group(0).decode("ascii", errors="replace")[:90]
                         alerts.append({"severity": "high", "type": label, "detail": f"@ 0x{base_off + m.start():x}: {snippet}"})
 
-            # Quick .onion scan across full RAM
+            # Quick .onion scan across full RAM (with exact offset & context snippet)
             if b".onion" in chunk:
-                for m_on in _ONION_RE.finditer(chunk.decode("latin-1", errors="ignore")):
-                    onions.add(m_on.group(0).lower())
+                dec_chunk = chunk.decode("latin-1", errors="ignore")
+                for m_on in _ONION_RE.finditer(dec_chunk):
+                    on_l = m_on.group(0).lower()
+                    onions.add(on_l)
+                    s0 = max(0, m_on.start() - 32)
+                    s1 = min(len(dec_chunk), m_on.end() + 48)
+                    ctx_s = "".join(ch if 32 <= ord(ch) < 127 else " " for ch in dec_chunk[s0:s1]).strip()
+                    _add_endpoint(on_l, "TOR_ONION", base_off + m_on.start(), ctx_s)
 
             # Full ASCII + UTF-16LE string / URL / IP / cmdline scan up to string_limit
             if base_off < string_limit:
                 for m in re.finditer(rb"[\x20-\x7e]{6,256}", chunk):
-                    _scan_str(m.group(0).decode("ascii", errors="ignore"), base_off + m.start())
+                    _scan_str(m.group(0).decode("ascii", errors="ignore"), base_off + m.start(), "ASCII")
                 for m in re.finditer(rb"(?:[\x20-\x7e]\x00){6,200}", chunk):
-                    _scan_str(m.group(0).decode("utf-16le", errors="ignore"), base_off + m.start())
+                    _scan_str(m.group(0).decode("utf-16le", errors="ignore"), base_off + m.start(), "UTF-16LE")
 
             base_off += len(chunk)
 
@@ -912,6 +1300,54 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
         "dtb_cr3": header_info.get("dtb_cr3") or "",
     }
 
+    # Correlate kernel connections with discovered process names & extract victim local LAN IPs
+    pid_to_proc = {p["pid"]: p for p in processes if p.get("pid") is not None}
+    local_ips: set[str] = set()
+    for cn in connections:
+        pr_match = pid_to_proc.get(cn.get("pid"))
+        if pr_match:
+            cn["process"] = pr_match["name"]
+            cn["process_offset"] = pr_match["offset"]
+        else:
+            cn["process"] = f"PID {cn.get('pid')}"
+        lip = cn.get("local_ip") or ""
+        if lip and lip not in ("0.0.0.0", "127.0.0.1") and not lip.startswith("127."):
+            local_ips.add(lip)
+    connections.sort(key=lambda c: (0 if c["state"] == "ESTABLISHED" else 1, c.get("local_port") or 0))
+    _risk_rank = {"high": 0, "medium": 1, "low": 2, "info": 3}
+    endpoints.sort(key=lambda e: (_risk_rank.get(e.get("risk", "info"), 3), e["type"], e["indicator"]))
+
+    # Correlate every email/wallet artifact with its source PE/ELF/Mach-O module, Registry Hive, or Process + timestamp
+    for art in artifact_entries:
+        aoff = art["offset_int"]
+        # 1) Inside a carved PE/ELF/Mach-O module?
+        src_mod = next(
+            (m for m in modules if m["offset_int"] <= aoff < m["offset_int"] + max(m.get("size_of_image") or 0, 0x200000)),
+            None,
+        )
+        if src_mod:
+            art["source_file"] = f"{src_mod['name']} ({src_mod['kind']})"
+            art["timestamp_utc"] = src_mod.get("compile_time") or ""
+            continue
+        # 2) Inside a Registry Hive (`regf`)?
+        src_hive = next(
+            (h for h in hives if h["offset_int"] <= aoff < h["offset_int"] + max(h.get("size") or 0, 0x40000)),
+            None,
+        )
+        if src_hive:
+            art["source_file"] = f"Registry Hive: {src_hive['name']}"
+            art["timestamp_utc"] = src_hive.get("last_write_utc") or ""
+            continue
+        # 3) Near a known Process EPROCESS?
+        src_proc = next((p for p in processes if abs(p["offset_int"] - aoff) <= 0x40000), None)
+        if src_proc:
+            art["source_file"] = f"Process: {src_proc['name']} (PID {src_proc.get('pid')})"
+            art["timestamp_utc"] = src_proc.get("create_time") or ""
+            continue
+        art["source_file"] = f"Unmapped RAM Page @ 0x{aoff & ~0xFFF:x}"
+        art["timestamp_utc"] = header_info.get("system_time_utc") or ""
+    artifact_entries.sort(key=lambda a: (_risk_rank.get(a.get("risk", "info"), 3), a["kind"], a["value"].lower()))
+
     # Pattern-free RAM heuristics (headerless shellcode, modal-XOR auto-unmask, ciphertext hotspots, process-graph behavior)
     from sandanalyze.heuristic_engine import analyze_memory_heuristics
 
@@ -935,8 +1371,10 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
         "drivers": sorted(drivers)[:60],
         "driver_entries": sorted(driver_entries, key=lambda d: d["name"].lower())[:60],
         "persistence": sorted(persistence)[:40],
+        "persistence_entries": sorted(persistence_entries, key=lambda p: (_risk_rank.get(p.get("risk", "info"), 3), p["key"].lower()))[:40],
         "emails": sorted(emails)[:40],
         "wallets": sorted(wallets)[:20],
+        "artifact_entries": artifact_entries[:60],
         "header": header_info,
         "lime_ranges": lime_ranges,
         "kernel_banners": banners,
@@ -949,6 +1387,10 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
         "cmdlines": cmdlines,
         "network": {
             "pool_tags": net_pool_counts,
+            "local_ips": sorted(local_ips),
+            "connections": connections,
+            "http_requests": http_requests,
+            "endpoints": endpoints,
             "sockets": sockets,
             "urls": sorted(urls)[:80],
             "onions": sorted(onions)[:40],
@@ -1141,4 +1583,141 @@ def inspect_memory_module(
         "related_drivers": related_drivers,
         "local_strings": local_strings,
         "header_hex": head_256.hex(),
+    }
+
+
+def inspect_memory_network_item(
+    path: str,
+    offset: int | None = None,
+    indicator: str = "",
+) -> dict[str, Any]:
+    """ANY.RUN-style deep inspection of a single network connection, HTTP request, IP, domain, URL, or .onion in RAM."""
+    mf = analyze_memory_image(path, max_scan_mb=64)
+    net = mf.get("network", {})
+    low_ind = (indicator or "").strip().lower()
+
+    matched_conn = next(
+        (c for c in net.get("connections", []) if (offset is not None and c.get("offset_int") == offset) or (low_ind and (low_ind in c.get("local_ip", "").lower() or low_ind in c.get("remote_ip", "").lower()))),
+        None,
+    )
+    matched_http = next(
+        (h for h in net.get("http_requests", []) if (offset is not None and h.get("offset_int") == offset) or (low_ind and (low_ind in h.get("host", "").lower() or low_ind in h.get("path", "").lower()))),
+        None,
+    )
+    matched_ep = next(
+        (e for e in net.get("endpoints", []) if (offset is not None and e.get("offset_int") == offset) or (low_ind and low_ind == e.get("indicator", "").lower())),
+        None,
+    )
+
+    off = offset
+    if off is None:
+        if matched_conn:
+            off = matched_conn.get("offset_int")
+        elif matched_http:
+            off = matched_http.get("offset_int")
+        elif matched_ep:
+            off = matched_ep.get("offset_int")
+
+    local_strings: list[str] = []
+    head_256 = b""
+    if off is not None:
+        file_size = os.path.getsize(path)
+        win_start = max(0, off - 0x800)
+        win_len = min(0x2800, file_size - win_start)
+        with open(path, "rb") as f:
+            f.seek(win_start)
+            region = f.read(win_len)
+            f.seek(off)
+            head_256 = f.read(256)
+        seen_s: set[str] = set()
+        for m in re.finditer(rb"[\x20-\x7e]{5,160}", region):
+            s = m.group(0).decode("ascii", errors="ignore").strip()
+            if s and s not in seen_s:
+                seen_s.add(s)
+                local_strings.append(s)
+            if len(local_strings) >= 50:
+                break
+        for m in re.finditer(rb"(?:[\x20-\x7e]\x00){5,120}", region):
+            s = m.group(0).decode("utf-16le", errors="ignore").strip()
+            if s and s not in seen_s:
+                seen_s.add(s)
+                local_strings.append(s)
+            if len(local_strings) >= 75:
+                break
+
+    # Correlate related connections / URLs mentioning the same indicator
+    related_urls = [u for u in net.get("urls", []) if low_ind and low_ind in u.lower()][:20]
+    related_conns = [c for c in net.get("connections", []) if low_ind and (low_ind in c.get("local_ip", "").lower() or low_ind in c.get("remote_ip", "").lower())][:15]
+
+    return {
+        "indicator": indicator or (matched_ep["indicator"] if matched_ep else (f"{matched_conn['local_ip']}:{matched_conn['local_port']}" if matched_conn else "")),
+        "offset": f"0x{off:x}" if off is not None else "",
+        "connection": matched_conn,
+        "http_request": matched_http,
+        "endpoint": matched_ep,
+        "related_urls": related_urls,
+        "related_connections": related_conns,
+        "local_strings": local_strings,
+        "raw_hex": head_256.hex(),
+    }
+
+
+def inspect_memory_artifact(
+    path: str,
+    offset: int | None = None,
+    kind: str = "artifact",
+    value: str = "",
+) -> dict[str, Any]:
+    """Deep inspection of a recovered command line, registry hive (`regf`), or persistence key in RAM."""
+    mf = analyze_memory_image(path, max_scan_mb=64)
+    local_strings: list[str] = []
+    head_256 = b""
+
+    if offset is not None:
+        file_size = os.path.getsize(path)
+        # For `regf` hives, read forward into the first hbin (up to 16 KB) to recover real subkey/value names!
+        if kind == "hive":
+            win_start = max(0, offset)
+            win_len = min(0x5000, file_size - win_start)
+        else:
+            win_start = max(0, offset - 0x800)
+            win_len = min(0x2800, file_size - win_start)
+        with open(path, "rb") as f:
+            f.seek(win_start)
+            region = f.read(win_len)
+            f.seek(offset)
+            head_256 = f.read(256)
+        seen_s: set[str] = set()
+        for m in re.finditer(rb"[\x20-\x7e]{4,160}", region):
+            s = m.group(0).decode("ascii", errors="ignore").strip()
+            if s and s not in seen_s:
+                seen_s.add(s)
+                local_strings.append(s)
+            if len(local_strings) >= 60:
+                break
+        for m in re.finditer(rb"(?:[\x20-\x7e]\x00){4,120}", region):
+            s = m.group(0).decode("utf-16le", errors="ignore").strip()
+            if s and s not in seen_s:
+                seen_s.add(s)
+                local_strings.append(s)
+            if len(local_strings) >= 90:
+                break
+
+    item_meta: dict[str, Any] = {}
+    if kind == "cmdline":
+        item_meta = next((c for c in mf.get("cmdlines", []) if offset is not None and c.get("offset_int") == offset), {})
+    elif kind == "hive":
+        item_meta = next((h for h in mf.get("hives", []) if offset is not None and h.get("offset_int") == offset), {})
+    elif kind == "persistence":
+        item_meta = next((p for p in mf.get("persistence_entries", []) if offset is not None and p.get("offset_int") == offset), {})
+    elif kind == "email_wallet":
+        item_meta = next((a for a in mf.get("artifact_entries", []) if offset is not None and a.get("offset_int") == offset), {})
+
+    return {
+        "kind": kind,
+        "value": value or item_meta.get("command") or item_meta.get("name") or item_meta.get("key") or "",
+        "offset": f"0x{offset:x}" if offset is not None else "",
+        "meta": item_meta,
+        "local_strings": local_strings,
+        "raw_hex": head_256.hex(),
     }

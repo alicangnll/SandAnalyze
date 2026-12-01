@@ -2202,8 +2202,10 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   flex-direction: column;
   align-items: stretch;
   gap: 7px;
-  min-width: 220px;
-  max-width: min(380px, 90%);
+  min-width: 240px;
+  max-width: min(400px, calc(100% - 24px));
+  box-sizing: border-box;
+  overflow: hidden;
   padding: 10px 14px;
   background: var(--surface);
   border: 1px solid var(--border-strong);
@@ -2217,6 +2219,19 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   display: flex;
   align-items: center;
   gap: 9px;
+  min-width: 0;
+}
+
+.ui-loading-top .ui-spinner {
+  flex: 0 0 auto;
+}
+
+.ui-loading-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.35;
 }
 
 .ui-loading-bar-row {
@@ -3046,6 +3061,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
 /* Dotted underline affordance for clickable RAM Forensics rows & items */
 .mf-proc-row td.mono:not(.muted),
 .mf-mod-row td.mono:not(.muted),
+.mf-net-row .mf-net-link,
+.mf-art-row .mf-net-link,
 .lfm-dir-row .lfm-dir-name,
 .lfm-file-row td:nth-child(3) {
   text-decoration: underline dotted;
@@ -3055,6 +3072,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
 
 .mf-proc-row:hover td.mono:not(.muted),
 .mf-mod-row:hover td.mono:not(.muted),
+.mf-net-row:hover .mf-net-link,
+.mf-art-row:hover .mf-net-link,
 .lfm-dir-row:hover .lfm-dir-name,
 .lfm-file-row:hover td:nth-child(3) {
   color: #93c5fd;
@@ -3062,6 +3081,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
 }
 
 .mf-proc-row:hover,
-.mf-mod-row:hover {
+.mf-mod-row:hover,
+.mf-net-row:hover,
+.mf-art-row:hover {
   background: rgba(255, 255, 255, 0.04);
 }

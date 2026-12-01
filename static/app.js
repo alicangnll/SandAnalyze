@@ -1894,45 +1894,252 @@ function renderMemForensics(mf) {
     panes.modules.push(`<div class="activity-block"><div class="pane-head">Modules &amp; Drivers</div><pre>No carved modules or kernel drivers found.</pre></div>`);
   }
 
-  // --- TAB 6: Network & IOCs ---
-  if (net.urls?.length || net.onions?.length || net.ips?.length || net.sockets?.length) {
-    const pt = net.pool_tags || {};
+  // --- TAB 6: Network & IOCs (ANY.RUN-Style Network Forensics Dashboard) ---
+  const conns = net.connections || [];
+  const httpReqs = net.http_requests || [];
+  const netEndpoints = net.endpoints || [];
+  const localIps = net.local_ips || [];
+  const pt = net.pool_tags || {};
+  const riskBadge = (r) => {
+    const k = String(r || "info").toLowerCase();
+    const c = k === "high" ? "#f87171" : k === "medium" ? "#fbbf24" : k === "low" ? "#34d399" : "#9ca3af";
+    return `<span class="mono" style="color:${c};font-weight:600;">${escapeHtml(k.toUpperCase())}</span>`;
+  };
+
+  if (conns.length || httpReqs.length || netEndpoints.length || net.urls?.length || net.onions?.length || net.ips?.length) {
     panes.network.push(`
       <div class="activity-block">
-        <div class="pane-head">netscan — Network Artifacts &amp; IOCs (TcpE=${pt.TcpE || 0}, TcpL=${pt.TcpL || 0}, TCPT=${pt.TCPT || 0}, TCPA=${pt.TCPA || 0}, UdpA=${pt.UdpA || 0})</div>
-        <pre>${escapeHtml(JSON.stringify({ onions: net.onions || [], sockets: net.sockets || [], urls: net.urls || [], ips: net.ips || [], domains: net.domains || [] }, null, 2))}</pre>
+        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span>Network Intelligence &amp; Connections (click any row to inspect)</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <select id="mf-net-risk-filter" style="height:22px;font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;">
+              <option value="all">All Risk Levels</option>
+              <option value="high">High Risk Only</option>
+              <option value="medium">Medium &amp; High</option>
+            </select>
+            <input type="text" id="mf-net-filter" placeholder="Filter IP, host, process, port..." style="width:200px;height:22px;font-size:11px;padding:1px 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;font-family:var(--mono);" />
+          </div>
+        </div>
+        <div class="entropy-stats-row">
+          <div class="entropy-stat"><span class="k">Host / Victim IPs</span><span class="v mono">${escapeHtml(localIps.join(", ") || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">Kernel Sockets</span><span class="v">${conns.length}</span></div>
+          <div class="entropy-stat"><span class="k">HTTP Requests</span><span class="v">${httpReqs.length}</span></div>
+          <div class="entropy-stat"><span class="k">Tor .onion C2</span><span class="v" style="color:${(net.onions?.length || 0) ? "#f87171" : "inherit"};">${net.onions?.length || 0}</span></div>
+          <div class="entropy-stat"><span class="k">Endpoints / IOCs</span><span class="v">${netEndpoints.length}</span></div>
+          <div class="entropy-stat"><span class="k">Pool Tags</span><span class="v mono">TCPA=${pt.TCPA || 0} TCPT=${pt.TCPT || 0} TcpE=${pt.TcpE || 0}</span></div>
+        </div>
       </div>`);
+
+    if (conns.length) {
+      panes.network.push(`
+        <div class="activity-block">
+          <div class="pane-head">Connections &amp; Listening Sockets — Who, Whom, Port, Time &amp; Why (${conns.length})</div>
+          <table class="data-table">
+            <thead><tr><th>Risk</th><th>Process [PID]</th><th>Local Endpoint</th><th>Remote Endpoint</th><th>Proto / State</th><th>Service &amp; Purpose (Why)</th><th>Time (UTC)</th><th>Offset</th></tr></thead>
+            <tbody>
+              ${conns.map((c) => {
+                const loc = `${c.local_ip}:${c.local_port}`;
+                const rem = c.remote_port ? `${c.remote_ip}:${c.remote_port}` : c.remote_ip || "*";
+                const searchBlob = `${c.process} ${c.pid} ${loc} ${rem} ${c.proto} ${c.state} ${c.service} ${c.purpose}`.toLowerCase();
+                return `
+                  <tr class="mf-net-row" data-ind="${escapeHtml(loc)}" data-off="${escapeHtml(c.offset)}" data-risk="${escapeHtml(c.risk || "info")}" data-search="${escapeHtml(searchBlob)}" style="cursor:pointer;" title="Click to inspect connection &amp; memory context">
+                    <td>${riskBadge(c.risk)}</td>
+                    <td class="mono mf-net-link">${escapeHtml(c.process || "—")} <span class="muted">[${c.pid ?? "—"}]</span></td>
+                    <td class="mono">${escapeHtml(loc)}</td>
+                    <td class="mono muted">${escapeHtml(rem)}</td>
+                    <td class="mono">${escapeHtml(c.proto)} <span class="muted">${escapeHtml(c.state)}</span></td>
+                    <td><strong>${escapeHtml(c.service || "")}</strong> — <span class="muted">${escapeHtml(c.purpose || "")}</span></td>
+                    <td class="muted">${escapeHtml(c.create_time || "—")}</td>
+                    <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(c.offset)}" style="cursor:pointer;text-decoration:underline dotted;">${escapeHtml(c.offset)}</td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>`);
+    }
+
+    if (httpReqs.length) {
+      panes.network.push(`
+        <div class="activity-block">
+          <div class="pane-head">HTTP Requests — Recovered In-Memory Web Traffic (${httpReqs.length})</div>
+          <table class="data-table">
+            <thead><tr><th>Method</th><th>Host</th><th>Path</th><th>User-Agent</th><th>Offset</th></tr></thead>
+            <tbody>
+              ${httpReqs.map((h) => {
+                const searchBlob = `${h.method} ${h.host} ${h.path} ${h.user_agent}`.toLowerCase();
+                return `
+                  <tr class="mf-net-row" data-ind="${escapeHtml(h.host)}" data-off="${escapeHtml(h.offset)}" data-risk="medium" data-search="${escapeHtml(searchBlob)}" style="cursor:pointer;" title="Click to inspect full HTTP headers">
+                    <td class="mono"><strong>${escapeHtml(h.method)}</strong></td>
+                    <td class="mono mf-net-link">${escapeHtml(h.host)}</td>
+                    <td class="mono" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(h.path)}</td>
+                    <td class="muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(h.user_agent || "—")}</td>
+                    <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(h.offset)}" style="cursor:pointer;text-decoration:underline dotted;">${escapeHtml(h.offset)}</td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>`);
+    }
+
+    if (netEndpoints.length) {
+      panes.network.push(`
+        <div class="activity-block">
+          <div class="pane-head">Classified IOCs, Tor .onion, Domains, URLs &amp; IPs (${netEndpoints.length})</div>
+          <table class="data-table">
+            <thead><tr><th>Risk</th><th>Indicator</th><th>Type / Scope</th><th>Purpose (Why)</th><th>RAM Context</th><th>Offset</th></tr></thead>
+            <tbody>
+              ${netEndpoints.map((e) => {
+                const searchBlob = `${e.indicator} ${e.type} ${e.scope} ${e.purpose} ${e.context}`.toLowerCase();
+                return `
+                  <tr class="mf-net-row" data-ind="${escapeHtml(e.indicator)}" data-off="${escapeHtml(e.offset)}" data-risk="${escapeHtml(e.risk || "info")}" data-search="${escapeHtml(searchBlob)}" style="cursor:pointer;" title="Click to inspect RAM context &amp; related artifacts">
+                    <td>${riskBadge(e.risk)}</td>
+                    <td class="mono mf-net-link" style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(e.indicator)}">${escapeHtml(e.indicator)}</td>
+                    <td class="muted">${escapeHtml(e.type)} · ${escapeHtml(e.scope)}</td>
+                    <td>${escapeHtml(e.purpose)}</td>
+                    <td class="mono muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(e.context || "")}">${escapeHtml(e.context || "—")}</td>
+                    <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(e.offset)}" style="cursor:pointer;text-decoration:underline dotted;">${escapeHtml(e.offset)}</td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>`);
+    }
   }
-  if (mf.emails?.length || mf.wallets?.length) {
+  const artList = mf.artifact_entries?.length
+    ? mf.artifact_entries
+    : [
+        ...(mf.wallets || []).map((w) => ({ value: w, kind: "Bitcoin Wallet", risk: "high", source_file: "RAM", how_found: "Wallet scan", timestamp_utc: "", context: "", offset: "" })),
+        ...(mf.emails || []).map((em) => ({ value: em, kind: "Email Address", risk: "medium", source_file: "RAM", how_found: "String scan", timestamp_utc: "", context: "", offset: "" })),
+      ];
+  if (artList.length) {
     panes.network.push(`
       <div class="activity-block">
-        <div class="pane-head">Artifacts — Emails &amp; Crypto Wallets (${(mf.emails || []).length} emails, ${(mf.wallets || []).length} wallets)</div>
-        <pre>${escapeHtml(JSON.stringify({ wallets: mf.wallets || [], emails: mf.emails || [] }, null, 2))}</pre>
+        <div class="pane-head">Artifacts — Emails &amp; Crypto Wallets (${artList.length} · click any row to inspect source &amp; RAM context)</div>
+        <table class="data-table">
+          <thead><tr><th>Risk</th><th>Type</th><th>Email / Wallet</th><th>Source File / Module / Hive</th><th>How Found</th><th>Timestamp (UTC)</th><th>Offset</th></tr></thead>
+          <tbody>
+            ${artList.map((a) => {
+              const sb = `${a.value} ${a.kind} ${a.source_file} ${a.how_found} ${a.context}`.toLowerCase();
+              return `
+                <tr class="mf-art-row" data-kind="email_wallet" data-val="${escapeHtml(a.value)}" data-off="${escapeHtml(a.offset || "")}" data-risk="${escapeHtml(a.risk || "medium")}" data-search="${escapeHtml(sb)}" style="cursor:pointer;" title="Click to inspect full source, RAM strings &amp; hex">
+                  <td>${riskBadge(a.risk || "medium")}</td>
+                  <td class="muted">${escapeHtml(a.kind)}</td>
+                  <td class="mono mf-net-link">${escapeHtml(a.value)}</td>
+                  <td class="mono">${escapeHtml(a.source_file || "—")}</td>
+                  <td class="muted">${escapeHtml(a.how_found || "RAM scan")}</td>
+                  <td class="muted">${escapeHtml(a.timestamp_utc || "—")}</td>
+                  <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(a.offset || "")}" style="${a.offset ? "cursor:pointer;text-decoration:underline dotted;" : ""}">${escapeHtml(a.offset || "—")}</td>
+                </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
       </div>`);
   }
   if (!panes.network.length) {
     panes.network.push(`<div class="activity-block"><div class="pane-head">Network &amp; IOCs</div><pre>No network artifacts recovered.</pre></div>`);
   }
 
-  // --- TAB 7: Cmdlines & Registry ---
-  if (mf.cmdlines?.length) {
+  // --- TAB 7: Cmdlines & Registry (ANY.RUN-Style Execution & Persistence Dashboard) ---
+  const cmds = mf.cmdlines || [];
+  const hives = mf.hives || [];
+  const persList = mf.persistence_entries?.length
+    ? mf.persistence_entries
+    : (mf.persistence || []).map((k) => ({ key: k, category: "Registry Persistence", mitre: "T1547", purpose: "Registry persistence key", risk: "medium", offset: "" }));
+  const highCmds = cmds.filter((c) => c.risk === "high").length;
+  const highPers = persList.filter((p) => p.risk === "high").length;
+
+  if (cmds.length || hives.length || persList.length) {
     panes.registry.push(`
       <div class="activity-block">
-        <div class="pane-head">cmdline — Recovered Command Lines (${mf.cmdlines.length})</div>
-        <pre>${escapeHtml(mf.cmdlines.map((c) => `${c.offset}  ${c.command}`).join("\n"))}</pre>
+        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span>Execution, Persistence &amp; Registry Forensics (click any row to inspect)</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <select id="mf-reg-risk-filter" style="height:22px;font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;">
+              <option value="all">All Risk Levels</option>
+              <option value="high">High Risk Only</option>
+              <option value="medium">Medium &amp; High</option>
+            </select>
+            <input type="text" id="mf-reg-filter" placeholder="Filter command, MITRE, hive, key..." style="width:210px;height:22px;font-size:11px;padding:1px 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;font-family:var(--mono);" />
+          </div>
+        </div>
+        <div class="entropy-stats-row">
+          <div class="entropy-stat"><span class="k">Command Lines</span><span class="v">${cmds.length}</span></div>
+          <div class="entropy-stat"><span class="k">High-Risk Cmds</span><span class="v" style="color:${highCmds ? "#f87171" : "inherit"};">${highCmds}</span></div>
+          <div class="entropy-stat"><span class="k">Persistence Keys</span><span class="v">${persList.length} (${highPers} high)</span></div>
+          <div class="entropy-stat"><span class="k">Registry Hives (regf)</span><span class="v">${hives.length}</span></div>
+        </div>
       </div>`);
-  }
-  if (mf.hives?.length || mf.persistence?.length) {
-    panes.registry.push(`
-      <div class="activity-block">
-        <div class="pane-head">hivescan &amp; Registry Persistence (Hives=${(mf.hives || []).length}, Keys=${(mf.persistence || []).length})</div>
-        <pre>${escapeHtml([
-          ...(mf.hives || []).map((h) => `[HIVE] ${h.offset}  ${h.name}`),
-          ...(mf.persistence || []).map((k) => `[PERSIST] ${k}`),
-        ].join("\n"))}</pre>
-      </div>`);
-  }
-  if (!panes.registry.length) {
+
+    if (cmds.length) {
+      panes.registry.push(`
+        <div class="activity-block">
+          <div class="pane-head">cmdline — Recovered Command Lines (${cmds.length})</div>
+          <table class="data-table">
+            <thead><tr><th>Risk</th><th>Binary</th><th>Command Line</th><th>MITRE / Category &amp; Why</th><th>Offset</th></tr></thead>
+            <tbody>
+              ${cmds.map((c) => {
+                const sb = `${c.binary || ""} ${c.command} ${c.category || ""} ${c.mitre || ""} ${c.purpose || ""}`.toLowerCase();
+                return `
+                  <tr class="mf-art-row" data-kind="cmdline" data-val="${escapeHtml(c.command)}" data-off="${escapeHtml(c.offset)}" data-risk="${escapeHtml(c.risk || "medium")}" data-search="${escapeHtml(sb)}" style="cursor:pointer;" title="Click to inspect command context &amp; RAM hex">
+                    <td>${riskBadge(c.risk || "medium")}</td>
+                    <td class="mono">${escapeHtml(c.binary || "cmd")}</td>
+                    <td class="mono mf-net-link" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(c.command)}">${escapeHtml(c.command)}</td>
+                    <td><strong>${escapeHtml(c.mitre || "T1059")}</strong> · ${escapeHtml(c.category || "Execution")} — <span class="muted">${escapeHtml(c.purpose || "")}</span></td>
+                    <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(c.offset)}" style="cursor:pointer;text-decoration:underline dotted;">${escapeHtml(c.offset)}</td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>`);
+    }
+
+    if (persList.length) {
+      panes.registry.push(`
+        <div class="activity-block">
+          <div class="pane-head">Registry Persistence &amp; Services (${persList.length})</div>
+          <table class="data-table">
+            <thead><tr><th>Risk</th><th>Category / MITRE</th><th>Registry Key / Path</th><th>Purpose (Why)</th><th>Offset</th></tr></thead>
+            <tbody>
+              ${persList.map((p) => {
+                const sb = `${p.key} ${p.category} ${p.mitre} ${p.purpose}`.toLowerCase();
+                return `
+                  <tr class="mf-art-row" data-kind="persistence" data-val="${escapeHtml(p.key)}" data-off="${escapeHtml(p.offset || "")}" data-risk="${escapeHtml(p.risk || "medium")}" data-search="${escapeHtml(sb)}" style="cursor:pointer;" title="Click to inspect registry key context">
+                    <td>${riskBadge(p.risk || "medium")}</td>
+                    <td><strong>${escapeHtml(p.mitre || "T1547")}</strong> · <span class="muted">${escapeHtml(p.category || "Registry")}</span></td>
+                    <td class="mono mf-net-link" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(p.key)}">${escapeHtml(p.key)}</td>
+                    <td class="muted">${escapeHtml(p.purpose || "")}</td>
+                    <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(p.offset || "")}" style="${p.offset ? "cursor:pointer;text-decoration:underline dotted;" : ""}">${escapeHtml(p.offset || "—")}</td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>`);
+    }
+
+    if (hives.length) {
+      panes.registry.push(`
+        <div class="activity-block">
+          <div class="pane-head">hivescan — In-Memory Registry Hives (${hives.length} · parsed regf headers)</div>
+          <table class="data-table">
+            <thead><tr><th>Hive Type</th><th>Hive Path / Name</th><th>Owner</th><th>Size</th><th>Last Write (UTC)</th><th>Offset</th></tr></thead>
+            <tbody>
+              ${hives.map((h) => {
+                const sb = `${h.name} ${h.hive_type || ""} ${h.owner || ""} ${h.last_write_utc || ""}`.toLowerCase();
+                return `
+                  <tr class="mf-art-row" data-kind="hive" data-val="${escapeHtml(h.name)}" data-off="${escapeHtml(h.offset)}" data-risk="info" data-search="${escapeHtml(sb)}" style="cursor:pointer;" title="Click to inspect regf hive header &amp; subkey strings">
+                    <td>${escapeHtml(h.hive_type || "Registry Hive")}</td>
+                    <td class="mono mf-net-link" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(h.name)}">${escapeHtml(h.name)}</td>
+                    <td class="mono muted">${escapeHtml(h.owner || "—")}</td>
+                    <td class="mono muted">${h.size ? formatBytes(h.size) : "—"}</td>
+                    <td class="muted">${escapeHtml(h.last_write_utc || "—")}</td>
+                    <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(h.offset)}" style="cursor:pointer;text-decoration:underline dotted;">${escapeHtml(h.offset)}</td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>`);
+    }
+  } else {
     panes.registry.push(`<div class="activity-block"><div class="pane-head">Cmdlines &amp; Registry</div><pre>No command lines or registry hives recovered.</pre></div>`);
   }
 
@@ -1987,6 +2194,52 @@ function renderMemForensics(mf) {
       openMemModuleModal(row.dataset.name, row.dataset.off, row.dataset.idx);
     })
   );
+
+  // Single-click any network connection / HTTP / IOC row to open ANY.RUN-style Network Inspector Modal
+  $$(".mf-net-row").forEach((row) =>
+    row.addEventListener("click", (e) => {
+      if (e.target.closest(".mf-hex-jump, button, a")) return;
+      if (!state.selectedSample) return;
+      openMemNetworkModal(row.dataset.ind, row.dataset.off);
+    })
+  );
+
+  // Live text & risk filter for Network & IOCs tab
+  const applyNetFilter = () => {
+    const q = ($("#mf-net-filter")?.value || "").trim().toLowerCase();
+    const rk = $("#mf-net-risk-filter")?.value || "all";
+    $$(".mf-net-row").forEach((row) => {
+      const rRisk = (row.dataset.risk || "info").toLowerCase();
+      const riskOk = rk === "all" || (rk === "high" && rRisk === "high") || (rk === "medium" && (rRisk === "high" || rRisk === "medium"));
+      const textOk = !q || (row.dataset.search || "").includes(q);
+      row.classList.toggle("hidden", !(riskOk && textOk));
+    });
+  };
+  $("#mf-net-filter")?.addEventListener("input", applyNetFilter);
+  $("#mf-net-risk-filter")?.addEventListener("change", applyNetFilter);
+
+  // Single-click any cmdline / registry hive / persistence row to open Artifact Inspector Modal
+  $$(".mf-art-row").forEach((row) =>
+    row.addEventListener("click", (e) => {
+      if (e.target.closest(".mf-hex-jump, button, a")) return;
+      if (!state.selectedSample) return;
+      openMemArtifactModal(row.dataset.kind, row.dataset.val, row.dataset.off);
+    })
+  );
+
+  // Live text & risk filter for Cmdlines & Registry tab
+  const applyRegFilter = () => {
+    const q = ($("#mf-reg-filter")?.value || "").trim().toLowerCase();
+    const rk = $("#mf-reg-risk-filter")?.value || "all";
+    $$(".mf-art-row").forEach((row) => {
+      const rRisk = (row.dataset.risk || "info").toLowerCase();
+      const riskOk = rk === "all" || (rk === "high" && rRisk === "high") || (rk === "medium" && (rRisk === "high" || rRisk === "medium"));
+      const textOk = !q || (row.dataset.search || "").includes(q);
+      row.classList.toggle("hidden", !(riskOk && textOk));
+    });
+  };
+  $("#mf-reg-filter")?.addEventListener("input", applyRegFilter);
+  $("#mf-reg-risk-filter")?.addEventListener("change", applyRegFilter);
 
   $$(".mf-hex-jump").forEach((el) =>
     el.addEventListener("click", (e) => {
@@ -2508,6 +2761,244 @@ async function openMemModuleModal(modName, modOffset, modIndex) {
   } catch (err) {
     const body = backdrop.querySelector("#mf-mod-modal-body");
     if (body) body.innerHTML = `<div style="color:#f87171;" class="mono">Module inspect failed: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function openMemNetworkModal(indicator, netOffset) {
+  if (!state.selectedSample) return;
+  document.querySelectorAll(".mf-proc-modal-backdrop").forEach((el) => el.remove());
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "ui-modal-backdrop mf-proc-modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="ui-modal" style="width:min(860px,92vw);max-height:86vh;">
+      <div class="win-titlebar" style="cursor:default;">
+        <span class="win-title" id="mf-net-modal-title">Network Event Inspector — ${escapeHtml(indicator || netOffset || "Artifact")}</span>
+        <div class="win-controls" style="display:flex;gap:6px;align-items:center;">
+          <button type="button" class="btn-xs" id="mf-net-hex-btn">Jump to Hex</button>
+          <button type="button" class="win-btn" id="mf-net-close-btn" title="Close">x</button>
+        </div>
+      </div>
+      <div id="mf-net-modal-body" style="padding:12px;overflow-y:auto;flex:1 1 auto;font-size:12px;">
+        <div class="muted mono">Loading network event &amp; memory context...</div>
+      </div>
+    </div>`;
+  document.body.appendChild(backdrop);
+
+  const closeModal = () => {
+    document.removeEventListener("keydown", onEsc);
+    backdrop.remove();
+  };
+  const onEsc = (e) => {
+    if (e.key === "Escape") closeModal();
+  };
+  document.addEventListener("keydown", onEsc);
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) closeModal();
+  });
+  backdrop.querySelector("#mf-net-close-btn")?.addEventListener("click", closeModal);
+
+  const formatHexRows = (hexStr, baseHex) => {
+    if (!hexStr) return "—";
+    const base = parseInt(baseHex || "0", 16) || 0;
+    const rows = [];
+    for (let i = 0; i < hexStr.length; i += 32) {
+      const slice = hexStr.slice(i, i + 32);
+      const bytes = [];
+      let ascii = "";
+      for (let j = 0; j < slice.length; j += 2) {
+        const b = parseInt(slice.slice(j, j + 2), 16);
+        bytes.push(slice.slice(j, j + 2));
+        ascii += b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ".";
+      }
+      const addr = `0x${(base + i / 2).toString(16).padStart(8, "0")}`;
+      rows.push(`${addr}  ${bytes.join(" ").padEnd(47)}  ${ascii}`);
+    }
+    return rows.join("\n");
+  };
+
+  try {
+    const qs = new URLSearchParams();
+    if (netOffset) qs.set("offset", netOffset);
+    if (indicator) qs.set("indicator", indicator);
+    const d = await api(`/api/memforensics/${encodeURIComponent(state.selectedSample)}/netitem?${qs.toString()}`);
+    const cn = d.connection;
+    const hr = d.http_request;
+    const ep = d.endpoint;
+
+    backdrop.querySelector("#mf-net-hex-btn")?.addEventListener("click", () => {
+      const off = parseInt(d.offset || netOffset || "0", 16);
+      closeModal();
+      $$("#inspector-tree [data-subtab='hex']")[0]?.click();
+      if (typeof loadHexSlice === "function") loadHexSlice(state.selectedSample, Math.max(0, off - (off % 16)));
+    });
+
+    const body = backdrop.querySelector("#mf-net-modal-body");
+    if (body) {
+      const procLink = cn && cn.process_offset
+        ? `<button type="button" class="btn-xs" id="mf-net-open-proc" data-name="${escapeHtml(cn.process)}" data-off="${escapeHtml(cn.process_offset)}">${escapeHtml(cn.process)} (PID ${cn.pid})</button>`
+        : `<span class="mono">${escapeHtml(cn ? `${cn.process} (PID ${cn.pid})` : "—")}</span>`;
+
+      body.innerHTML = `
+        <div class="entropy-stats-row" style="margin-bottom:10px;">
+          <div class="entropy-stat"><span class="k">Indicator</span><span class="v mono">${escapeHtml(d.indicator || indicator || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">Owner Process</span><span class="v">${procLink}</span></div>
+          <div class="entropy-stat"><span class="k">Proto / State</span><span class="v mono">${escapeHtml(cn ? `${cn.proto} ${cn.state}` : (hr ? `HTTP ${hr.method}` : (ep?.type || "—")))}</span></div>
+          <div class="entropy-stat"><span class="k">Time (UTC)</span><span class="v">${escapeHtml(cn?.create_time || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">Scope / Risk</span><span class="v">${escapeHtml(ep ? `${ep.scope} (${ep.risk.toUpperCase()})` : (cn ? `${cn.service} (${(cn.risk || "info").toUpperCase()})` : "—"))}</span></div>
+          <div class="entropy-stat"><span class="k">RAM Offset</span><span class="v mono">${escapeHtml(d.offset || netOffset || "—")}</span></div>
+        </div>
+        ${cn || ep ? `
+          <div class="activity-block" style="margin-bottom:8px;">
+            <div class="pane-head">Assessment — Why / Purpose</div>
+            <pre style="margin:0;padding:8px 10px;">${escapeHtml(cn ? `${cn.service}: ${cn.purpose}\nSource: ${cn.source}\nLocal: ${cn.local_ip}:${cn.local_port} -> Remote: ${cn.remote_ip}${cn.remote_port ? ":" + cn.remote_port : ""}` : `${ep.purpose}\nContext: ${ep.context || "—"}`)}</pre>
+          </div>` : ""}
+        ${hr ? `
+          <div class="activity-block" style="margin-bottom:8px;">
+            <div class="pane-head">Recovered HTTP Request Headers</div>
+            <pre style="margin:0;padding:8px 10px;max-height:170px;overflow:auto;">${escapeHtml(`${hr.method} ${hr.path} HTTP/1.1\n${hr.headers}`)}</pre>
+          </div>` : ""}
+        ${d.related_urls?.length ? `
+          <div class="activity-block" style="margin-bottom:8px;">
+            <div class="pane-head">Related URLs (${d.related_urls.length})</div>
+            <pre style="margin:0;padding:8px 10px;max-height:130px;overflow:auto;">${escapeHtml(d.related_urls.join("\n"))}</pre>
+          </div>` : ""}
+        <div class="activity-block" style="margin-bottom:8px;">
+          <div class="pane-head">Surrounding RAM Strings (${(d.local_strings || []).length})</div>
+          <pre style="margin:0;padding:8px 10px;max-height:160px;overflow:auto;">${escapeHtml((d.local_strings || []).join("\n") || "No surrounding strings recovered.")}</pre>
+        </div>
+        <div class="activity-block">
+          <div class="pane-head">Raw Memory Hex Dump (256 bytes @ ${escapeHtml(d.offset || netOffset || "")})</div>
+          <pre style="margin:0;padding:8px 10px;max-height:160px;overflow:auto;">${escapeHtml(formatHexRows(d.raw_hex, d.offset || netOffset))}</pre>
+        </div>`;
+
+      body.querySelector("#mf-net-open-proc")?.addEventListener("click", (e) => {
+        const b = e.currentTarget;
+        openMemProcessModal(b.dataset.name, b.dataset.off);
+      });
+    }
+  } catch (err) {
+    const body = backdrop.querySelector("#mf-net-modal-body");
+    if (body) body.innerHTML = `<div style="color:#f87171;" class="mono">Network inspect failed: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function openMemArtifactModal(kind, value, artOffset) {
+  if (!state.selectedSample) return;
+  document.querySelectorAll(".mf-proc-modal-backdrop").forEach((el) => el.remove());
+
+  const titleLabel = kind === "cmdline"
+    ? "Command Line Inspector"
+    : (kind === "hive"
+      ? "Registry Hive (regf) Inspector"
+      : (kind === "email_wallet" ? "Email / Crypto Wallet Inspector" : "Registry Persistence Inspector"));
+  const backdrop = document.createElement("div");
+  backdrop.className = "ui-modal-backdrop mf-proc-modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="ui-modal" style="width:min(860px,92vw);max-height:86vh;">
+      <div class="win-titlebar" style="cursor:default;">
+        <span class="win-title">${escapeHtml(titleLabel)} — ${escapeHtml((value || "").slice(0, 64))}</span>
+        <div class="win-controls" style="display:flex;gap:6px;align-items:center;">
+          <button type="button" class="btn-xs" id="mf-art-hex-btn">Jump to Hex</button>
+          <button type="button" class="win-btn" id="mf-art-close-btn" title="Close">x</button>
+        </div>
+      </div>
+      <div id="mf-art-modal-body" style="padding:12px;overflow-y:auto;flex:1 1 auto;font-size:12px;">
+        <div class="muted mono">Loading artifact &amp; memory context...</div>
+      </div>
+    </div>`;
+  document.body.appendChild(backdrop);
+
+  const closeModal = () => {
+    document.removeEventListener("keydown", onEsc);
+    backdrop.remove();
+  };
+  const onEsc = (e) => {
+    if (e.key === "Escape") closeModal();
+  };
+  document.addEventListener("keydown", onEsc);
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) closeModal();
+  });
+  backdrop.querySelector("#mf-art-close-btn")?.addEventListener("click", closeModal);
+
+  const formatHexRows = (hexStr, baseHex) => {
+    if (!hexStr) return "—";
+    const base = parseInt(baseHex || "0", 16) || 0;
+    const rows = [];
+    for (let i = 0; i < hexStr.length; i += 32) {
+      const slice = hexStr.slice(i, i + 32);
+      const bytes = [];
+      let ascii = "";
+      for (let j = 0; j < slice.length; j += 2) {
+        const b = parseInt(slice.slice(j, j + 2), 16);
+        bytes.push(slice.slice(j, j + 2));
+        ascii += b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ".";
+      }
+      const addr = `0x${(base + i / 2).toString(16).padStart(8, "0")}`;
+      rows.push(`${addr}  ${bytes.join(" ").padEnd(47)}  ${ascii}`);
+    }
+    return rows.join("\n");
+  };
+
+  try {
+    const qs = new URLSearchParams({ kind: kind || "artifact" });
+    if (artOffset) qs.set("offset", artOffset);
+    if (value) qs.set("value", value);
+    const d = await api(`/api/memforensics/${encodeURIComponent(state.selectedSample)}/artifact?${qs.toString()}`);
+    const meta = d.meta || {};
+
+    backdrop.querySelector("#mf-art-hex-btn")?.addEventListener("click", () => {
+      const off = parseInt(d.offset || artOffset || "0", 16);
+      closeModal();
+      $$("#inspector-tree [data-subtab='hex']")[0]?.click();
+      if (typeof loadHexSlice === "function") loadHexSlice(state.selectedSample, Math.max(0, off - (off % 16)));
+    });
+
+    const body = backdrop.querySelector("#mf-art-modal-body");
+    if (body) {
+      let statsHtml = "";
+      if (kind === "hive") {
+        statsHtml = `
+          <div class="entropy-stat"><span class="k">Hive Type</span><span class="v">${escapeHtml(meta.hive_type || "Registry Hive")}</span></div>
+          <div class="entropy-stat"><span class="k">Owner / User</span><span class="v mono">${escapeHtml(meta.owner || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">Last Write (UTC)</span><span class="v">${escapeHtml(meta.last_write_utc || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">Hive Size / Ver</span><span class="v mono">${meta.size ? formatBytes(meta.size) : "—"} / ${escapeHtml(meta.version || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">RAM Offset</span><span class="v mono">${escapeHtml(d.offset || artOffset || "—")}</span></div>`;
+      } else if (kind === "email_wallet") {
+        statsHtml = `
+          <div class="entropy-stat"><span class="k">Type</span><span class="v">${escapeHtml(meta.kind || "Artifact")}</span></div>
+          <div class="entropy-stat"><span class="k">Source File / Module</span><span class="v mono">${escapeHtml(meta.source_file || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">How Found</span><span class="v">${escapeHtml(meta.how_found || "RAM scan")}</span></div>
+          <div class="entropy-stat"><span class="k">Timestamp (UTC)</span><span class="v">${escapeHtml(meta.timestamp_utc || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">Risk</span><span class="v mono">${escapeHtml(String(meta.risk || "medium").toUpperCase())}</span></div>
+          <div class="entropy-stat"><span class="k">RAM Offset</span><span class="v mono">${escapeHtml(d.offset || artOffset || "—")}</span></div>`;
+      } else {
+        statsHtml = `
+          <div class="entropy-stat"><span class="k">Category</span><span class="v">${escapeHtml(meta.category || kind)}</span></div>
+          <div class="entropy-stat"><span class="k">MITRE ATT&amp;CK</span><span class="v mono">${escapeHtml(meta.mitre || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">Risk</span><span class="v mono">${escapeHtml(String(meta.risk || "medium").toUpperCase())}</span></div>
+          <div class="entropy-stat"><span class="k">RAM Offset</span><span class="v mono">${escapeHtml(d.offset || artOffset || "—")}</span></div>`;
+      }
+
+      body.innerHTML = `
+        <div class="entropy-stats-row" style="margin-bottom:10px;">${statsHtml}</div>
+        <div class="activity-block" style="margin-bottom:8px;">
+          <div class="pane-head">${kind === "hive" ? "Hive Path" : (kind === "cmdline" ? "Full Command Line & Assessment" : "Registry Key & Assessment")}</div>
+          <pre style="margin:0;padding:8px 10px;white-space:pre-wrap;">${escapeHtml(d.value || value)}${meta.purpose ? `\n\nWhy / Assessment: ${meta.purpose}` : ""}</pre>
+        </div>
+        <div class="activity-block" style="margin-bottom:8px;">
+          <div class="pane-head">${kind === "hive" ? "Recovered Subkeys & Values Inside Hive Page" : "Surrounding RAM Strings"} (${(d.local_strings || []).length})</div>
+          <pre style="margin:0;padding:8px 10px;max-height:190px;overflow:auto;">${escapeHtml((d.local_strings || []).join("\n") || "No surrounding strings recovered.")}</pre>
+        </div>
+        <div class="activity-block">
+          <div class="pane-head">Raw Memory Hex Dump (256 bytes @ ${escapeHtml(d.offset || artOffset || "")})</div>
+          <pre style="margin:0;padding:8px 10px;max-height:160px;overflow:auto;">${escapeHtml(formatHexRows(d.raw_hex, d.offset || artOffset))}</pre>
+        </div>`;
+    }
+  } catch (err) {
+    const body = backdrop.querySelector("#mf-art-modal-body");
+    if (body) body.innerHTML = `<div style="color:#f87171;" class="mono">Artifact inspect failed: ${escapeHtml(err.message)}</div>`;
   }
 }
 
