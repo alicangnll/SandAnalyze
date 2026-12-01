@@ -669,6 +669,56 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["session_id"],
         },
     },
+    {
+        "name": "dump_memory_process_pe",
+        "description": "RAM Forensics 3.0 live `procdump` / `dlldump`: reconstruct a running PE executable or DLL directly from a process's CR3 virtual address space and save it into uploads/ for static/CFG analysis.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Memory image filename"},
+                "name": {"type": "string", "description": "Target process name (e.g. explorer.exe)"},
+                "offset": {"type": "string", "description": "Optional EPROCESS physical offset (hex)"},
+                "base_va": {"type": "string", "description": "Optional DLL or unbacked PE virtual address (hex) for dlldump/malfind dump"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "browse_disk_partition",
+        "description": "Browse a FAT16/FAT32, NTFS, or EXT2/3/4 filesystem inside a raw disk image at a given byte offset (including deleted files).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Disk image filename"},
+                "offset": {"type": "string", "description": "Partition start byte offset (int or hex, default 0)"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "extract_disk_file",
+        "description": "Extract a regular or deleted file from a FAT16/FAT32, NTFS, or EXT2/3/4 disk image partition into uploads/.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Disk image filename"},
+                "offset": {"type": "string", "description": "Partition start byte offset (int or hex, default 0)"},
+                "file_id": {"type": "string", "description": "File ID returned by browse_disk_partition"},
+            },
+            "required": ["filename", "file_id"],
+        },
+    },
+    {
+        "name": "analyze_unix_artifact",
+        "description": "Parse Linux (utmp/wtmp/btmp binary logins, systemd .journal) and macOS (bplist00 LaunchAgents, .DS_Store, Mach-O LC_CODE_SIGNATURE/Entitlements, TCC.db, QuarantineEventsV2) forensic artifacts.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Artifact filename"},
+            },
+            "required": ["filename"],
+        },
+    },
 ]
 
 
@@ -1412,6 +1462,44 @@ class SandAnalyzeMCP:
             if not meta:
                 raise FileNotFoundError(f"Active QDB session not found: {args['session_id']}")
             return meta
+
+        if name == "dump_memory_process_pe":
+            from sandanalyze.memory_forensics import dump_process_pe
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            off = _parse_int(args.get("offset")) if args.get("offset") else None
+            bva = _parse_int(args.get("base_va")) if args.get("base_va") else None
+            out_name, raw, meta = dump_process_pe(path, offset=off, name=args.get("name"), base_va=bva)
+            safe = os.path.basename(out_name)
+            dst = os.path.join(self.sandbox.uploads_dir, safe)
+            with open(dst, "wb") as f:
+                f.write(raw)
+            return {"saved_as": safe, "meta": meta}
+
+        if name == "browse_disk_partition":
+            from sandanalyze.disk_fs import browse_disk_partition
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            off = _parse_int(args.get("offset"), 0)
+            return browse_disk_partition(path, partition_offset=off)
+
+        if name == "extract_disk_file":
+            from sandanalyze.disk_fs import extract_disk_file
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            off = _parse_int(args.get("offset"), 0)
+            out_name, raw = extract_disk_file(path, partition_offset=off, file_id=str(args["file_id"]))
+            safe = os.path.basename(out_name)
+            dst = os.path.join(self.sandbox.uploads_dir, safe)
+            with open(dst, "wb") as f:
+                f.write(raw)
+            return {"saved_as": safe, "size": len(raw)}
+
+        if name == "analyze_unix_artifact":
+            from sandanalyze.unix_artifacts import analyze_unix_artifact
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return analyze_unix_artifact(path)
 
         raise ValueError(f"Unknown MCP tool: {name}")
 

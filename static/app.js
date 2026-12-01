@@ -1240,6 +1240,7 @@ function renderInspection(r) {
   renderWinArtifact(r.win_artifact_info || null);
   renderDoc(r.doc_info || null);
   renderFirmware(null);
+  renderUnixArtifact(null);
   populateDiffSelect();
   loadAnnotations(r.filename);
 
@@ -2690,15 +2691,40 @@ async function openMemProcessModal(procName, procOffset) {
 
     const body = backdrop.querySelector("#mf-modal-body");
     if (body) {
+      const canDump = Boolean(pr.cr3 && pr.peb);
+      const malfindHtml = d.malfind?.length ? `
+        <div class="activity-block" style="margin-bottom:8px;">
+          <div class="pane-head" style="color:#f87171;">Hardware Page-Table malfind — Unbacked Code / Reflective PE (${d.malfind.length} hits)</div>
+          <div class="fa-list" style="padding:8px;">
+            ${d.malfind.map((m) => `
+              <div class="fa-card sev-high">
+                <div class="fa-head">
+                  <span class="fa-badge sev-high">${escapeHtml(m.perms || "RWX")}</span>
+                  <span class="fa-type">${escapeHtml(m.kind)}</span>
+                  <span class="mono muted" style="margin-left:auto;">VA ${escapeHtml(m.va)} · PA ${escapeHtml(m.pa)}</span>
+                  ${m.can_dump ? `<button type="button" class="btn-xs mf-procdump-btn" data-base="${escapeHtml(m.va)}">Dump PE</button>` : ""}
+                </div>
+                <div class="fa-detail">${escapeHtml(m.detail)}</div>
+                ${m.disasm?.length ? `<pre style="margin:6px 0 0;padding:6px 8px;font-size:11px;">${escapeHtml(m.disasm.join("\n"))}</pre>` : ""}
+              </div>`).join("")}
+          </div>
+        </div>` : "";
+
       body.innerHTML = `
         <div class="entropy-stats-row" style="margin-bottom:10px;">
           <div class="entropy-stat"><span class="k">Process</span><span class="v mono">${escapeHtml(pr.name || procName)}</span></div>
           <div class="entropy-stat"><span class="k">PID / PPID</span><span class="v mono">${pr.pid ?? "—"} / ${pr.ppid ?? "—"}</span></div>
           <div class="entropy-stat"><span class="k">Create Time</span><span class="v">${escapeHtml(pr.create_time || "—")}</span></div>
           <div class="entropy-stat"><span class="k">Offset</span><span class="v mono">${escapeHtml(d.offset || procOffset || "—")}</span></div>
-          <div class="entropy-stat"><span class="k">Source</span><span class="v">${escapeHtml(pr.source || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">CR3 / Paging</span><span class="v mono">${escapeHtml(pr.cr3 || "—")} (${escapeHtml(pr.paging_mode || "—")})</span></div>
           <div class="entropy-stat"><span class="k">Path</span><span class="v mono">${escapeHtml(pr.path || "—")}</span></div>
         </div>
+        ${canDump ? `
+          <div style="margin-bottom:8px;display:flex;gap:8px;align-items:center;">
+            <button type="button" class="btn btn-sm btn-primary mf-procdump-btn" data-base="">Live procdump (Reconstruct .EXE via CR3)</button>
+            <span class="muted" style="font-size:11px;">Rebuilds disk-aligned PE from virtual memory into uploads/ for static &amp; CFG analysis</span>
+          </div>` : ""}
+        ${malfindHtml}
         <div class="activity-block" style="margin-bottom:8px;">
           <div class="pane-head">Process Lineage (click to inspect parent/child)</div>
           <div style="padding:8px 10px;display:flex;flex-direction:column;gap:6px;">
@@ -2711,9 +2737,9 @@ async function openMemProcessModal(procName, procOffset) {
             <div class="pane-head">Loaded DLLs — PEB.Ldr / InLoadOrderModuleList (${d.loaded_dlls.length} modules · CR3 Page-Table Walk)</div>
             <div style="max-height:190px;overflow:auto;">
               <table class="data-table">
-                <thead><tr><th>Base</th><th>Size</th><th>Module</th><th>Full Path</th></tr></thead>
+                <thead><tr><th>Base</th><th>Size</th><th>Module</th><th>Full Path</th><th>Dump</th></tr></thead>
                 <tbody>
-                  ${d.loaded_dlls.map((dl) => `<tr><td class="mono muted">${escapeHtml(dl.base)}</td><td class="mono muted">${formatBytes(dl.size || 0)}</td><td class="mono">${escapeHtml(dl.name)}</td><td class="mono muted">${escapeHtml(dl.path)}</td></tr>`).join("")}
+                  ${d.loaded_dlls.map((dl) => `<tr><td class="mono muted">${escapeHtml(dl.base)}</td><td class="mono muted">${formatBytes(dl.size || 0)}</td><td class="mono">${escapeHtml(dl.name)}</td><td class="mono muted">${escapeHtml(dl.path)}</td><td><button type="button" class="btn-xs mf-procdump-btn" data-base="${escapeHtml(dl.base)}">Dump</button></td></tr>`).join("")}
                 </tbody>
               </table>
             </div>
@@ -2739,6 +2765,27 @@ async function openMemProcessModal(procName, procOffset) {
 
       body.querySelectorAll(".mf-modal-drill").forEach((btn) =>
         btn.addEventListener("click", () => openMemProcessModal(btn.dataset.name, btn.dataset.off))
+      );
+      body.querySelectorAll(".mf-procdump-btn").forEach((btn) =>
+        btn.addEventListener("click", async () => {
+          btn.disabled = true;
+          try {
+            const res = await api(`/api/memforensics/${encodeURIComponent(state.selectedSample)}/procdump`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ offset: d.offset || procOffset, name: pr.name || procName, base_va: btn.dataset.base || null }),
+            });
+            showToast(res.message || `Reconstructed ${res.filename}`);
+            await loadSamples();
+            if (res.filename) {
+              closeModal();
+              selectSample(res.filename);
+            }
+          } catch (err) {
+            showToast(`procdump failed: ${err.message}`);
+            btn.disabled = false;
+          }
+        })
       );
     }
   } catch (err) {
@@ -4143,11 +4190,13 @@ function renderMbr(mb) {
     <div class="activity-block">
       <div class="pane-head">MBR Primary Partition Table (Bytes 446–509 · 4 × 16-byte Entries)</div>
       <table class="data-table">
-        <thead><tr><th>#</th><th>Boot Flag</th><th>Type</th><th>Start CHS (C/H/S)</th><th>End CHS (C/H/S)</th><th>Start LBA</th><th>Sectors / Size</th><th>VBR FS</th></tr></thead>
+        <thead><tr><th>#</th><th>Boot Flag</th><th>Type</th><th>Start CHS (C/H/S)</th><th>End CHS (C/H/S)</th><th>Start LBA</th><th>Sectors / Size</th><th>VBR FS</th><th>Browse</th></tr></thead>
         <tbody>
           ${(mb.partitions || []).map((p) => {
             const sc = p.start_chs || {};
             const ec = p.end_chs || {};
+            const byteOff = (p.start_lba || 0) * 512;
+            const canBrowse = (p.sectors || 0) > 0 && p.type_hex !== "0x00" && p.type_hex !== "0xEE";
             return `
               <tr>
                 <td class="mono muted">#${p.index} (${escapeHtml(p.offset)})</td>
@@ -4158,10 +4207,12 @@ function renderMbr(mb) {
                 <td class="mono">${(p.start_lba || 0).toLocaleString()}</td>
                 <td class="mono">${(p.sectors || 0).toLocaleString()} <span class="muted">(${formatBytes(p.size_bytes || 0)})</span></td>
                 <td class="mono">${escapeHtml(p.vbr_fs || "—")}</td>
+                <td>${canBrowse ? `<button type="button" class="btn-xs mbr-browse-fs" data-off="${byteOff}">Browse FS</button>` : `<span class="muted">—</span>`}</td>
               </tr>`;
           }).join("")}
         </tbody>
       </table>
+      <div id="mbr-fs-explorer" style="padding:8px 0 0;"></div>
     </div>`);
 
   // --- TAB 2: 16-bit Real-Mode Boot Code (0x7C00) ---
@@ -4230,6 +4281,56 @@ function renderMbr(mb) {
   $$("#insp-mbr-body .mf-subtab-btn").forEach((btn) =>
     btn.addEventListener("click", () => switchMbrTab(btn.dataset.mbrtab))
   );
+  $$("#insp-mbr-body .mbr-browse-fs").forEach((btn) =>
+    btn.addEventListener("click", () => browseDiskPartitionFs(Number(btn.dataset.off || 0)))
+  );
+}
+
+async function browseDiskPartitionFs(partOffset) {
+  const box = $("#mbr-fs-explorer");
+  if (!box || !state.selectedSample) return;
+  box.innerHTML = `<div class="muted mono" style="padding:8px;">Parsing partition filesystem @ 0x${partOffset.toString(16)}...</div>`;
+  try {
+    const fs = await api(`/api/disk/${encodeURIComponent(state.selectedSample)}/fs?offset=${partOffset}`);
+    const ents = fs.entries || [];
+    box.innerHTML = `
+      <div class="activity-block" style="margin-top:8px;">
+        <div class="pane-head">Live Partition Filesystem Explorer — ${escapeHtml(fs.filesystem)} @ ${escapeHtml(fs.partition_offset)} (${ents.length} entries · ${fs.deleted_count || 0} deleted)</div>
+        ${ents.length ? `
+          <table class="data-table">
+            <thead><tr><th>Name</th><th>Status</th><th>Size</th><th>Modified (UTC)</th><th>Offset</th><th>Action</th></tr></thead>
+            <tbody>
+              ${ents.map((e) => `
+                <tr>
+                  <td class="mono">${e.is_dir ? "[DIR] " : ""}${escapeHtml(e.name)}</td>
+                  <td>${e.deleted ? `<span class="fa-badge sev-high">DELETED</span>` : `<span class="fa-badge sev-info">ACTIVE</span>`}</td>
+                  <td class="mono muted">${formatBytes(e.size || 0)}</td>
+                  <td class="mono muted">${escapeHtml(e.modified || "—")}</td>
+                  <td class="mono muted">${escapeHtml(e.data_offset || "—")}</td>
+                  <td>${e.extractable ? `<button type="button" class="btn-xs disk-extract-btn" data-off="${partOffset}" data-fid="${escapeHtml(e.id)}">Extract</button>` : `<span class="muted">—</span>`}</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>` : `<pre style="margin:0;padding:8px 12px;">No FAT16/FAT32, NTFS, or EXT2/3/4 entries found at offset ${escapeHtml(fs.partition_offset)}.</pre>`}
+      </div>`;
+    box.querySelectorAll(".disk-extract-btn").forEach((b) =>
+      b.addEventListener("click", async () => {
+        try {
+          const res = await api(`/api/disk/${encodeURIComponent(state.selectedSample)}/extract`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ offset: Number(b.dataset.off), file_id: b.dataset.fid }),
+          });
+          showToast(res.message || `Extracted ${res.filename}`);
+          await loadSamples();
+          if (res.filename) selectSample(res.filename);
+        } catch (err) {
+          showToast(`Disk extract failed: ${err.message}`);
+        }
+      })
+    );
+  } catch (err) {
+    box.innerHTML = `<div style="color:#f87171;padding:8px;" class="mono">Filesystem parse failed: ${escapeHtml(err.message)}</div>`;
+  }
 }
 
 async function loadWinArtifact(filename) {
@@ -4649,6 +4750,76 @@ function renderFirmware(fw) {
       }
     })
   );
+}
+
+async function loadUnixArtifact(filename) {
+  const host = $("#insp-unixart-body");
+  if (!host || !filename) return;
+  setLoading("#subtab-unixart", true, `Parsing Linux / macOS forensic artifact (${filename})...`);
+  try {
+    renderUnixArtifact(await api(`/api/unix-artifact/${encodeURIComponent(filename)}`));
+  } catch (err) {
+    host.innerHTML = `<div class="activity-block"><div class="pane-head">Linux / macOS Artifact Error</div><pre>${escapeHtml(err.message)}</pre></div>`;
+  } finally {
+    setLoading("#subtab-unixart", false);
+  }
+}
+
+function renderUnixArtifact(ua) {
+  const host = $("#insp-unixart-body");
+  if (!host) return;
+  if (!ua) {
+    host.innerHTML = `
+      <div class="activity-block">
+        <div class="pane-head">Linux &amp; macOS Binary Forensic Artifact Parser</div>
+        <div style="padding:12px;">
+          <p class="muted" style="margin:0 0 10px;">Pure-Python parser for <strong>macOS</strong> (<code>bplist00</code> LaunchAgents/Daemons, <code>.DS_Store</code>, Mach-O <code>LC_CODE_SIGNATURE</code> &amp; Entitlements, <code>TCC.db</code>, <code>QuarantineEventsV2</code>) and <strong>Linux</strong> (<code>utmp/wtmp/btmp</code> binary logins, <code>systemd .journal</code>).</p>
+          <button type="button" class="btn btn-primary btn-sm" id="unixart-run-btn">Parse Selected File as Linux / macOS Artifact</button>
+        </div>
+      </div>`;
+    $("#unixart-run-btn")?.addEventListener("click", () => state.selectedSample && loadUnixArtifact(state.selectedSample));
+    return;
+  }
+
+  const s = ua.summary || {};
+  const meta = ua.meta || {};
+  const ents = ua.entries || [];
+  const cols = ents.length ? Object.keys(ents[0]).slice(0, 6) : [];
+
+  host.innerHTML = `
+    <div style="padding:8px;">
+      <div class="activity-block">
+        <div class="pane-head">${escapeHtml(ua.os || "Unix")} Artifact Snapshot — ${escapeHtml(ua.format || ua.kind || "")}</div>
+        <div class="entropy-stats-row">
+          <div class="entropy-stat"><span class="k">OS</span><span class="v">${escapeHtml(ua.os || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">Type</span><span class="v mono">${escapeHtml(ua.kind || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">Records</span><span class="v">${s.entry_count || 0}</span></div>
+          <div class="entropy-stat"><span class="k">Anomalies</span><span class="v" style="color:${(s.anomaly_count || 0) ? "#f87171" : "#34d399"};">${s.anomaly_count || 0}</span></div>
+        </div>
+      </div>
+      ${ua.anomalies?.length ? `
+        <div class="activity-block">
+          <div class="pane-head">Structural Forensic Anomalies (${ua.anomalies.length})</div>
+          <div class="fa-list" style="padding:8px;">
+            ${ua.anomalies.map((a) => `<div class="fa-card sev-${a.severity === "high" ? "high" : "medium"}"><div class="fa-head"><span class="fa-badge sev-${a.severity === "high" ? "high" : "medium"}">${escapeHtml((a.severity || "INFO").toUpperCase())}</span><span class="fa-type">${escapeHtml(a.title)}</span></div><div class="fa-detail">${escapeHtml(a.detail)}</div></div>`).join("")}
+          </div>
+        </div>` : ""}
+      ${meta.entitlements_xml ? `
+        <div class="activity-block">
+          <div class="pane-head">Mach-O Embedded Entitlements XML (${escapeHtml(meta.identifier || "")})</div>
+          <pre style="margin:0;padding:8px 10px;max-height:200px;overflow:auto;">${escapeHtml(meta.entitlements_xml)}</pre>
+        </div>` : ""}
+      <div class="activity-block">
+        <div class="pane-head">Parsed Artifact Records (${ents.length})</div>
+        ${ents.length ? `
+          <table class="data-table">
+            <thead><tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr></thead>
+            <tbody>
+              ${ents.slice(0, 150).map((row) => `<tr>${cols.map((c) => `<td class="mono">${escapeHtml(String(row[c] ?? "—"))}</td>`).join("")}</tr>`).join("")}
+            </tbody>
+          </table>` : `<pre style="margin:0;padding:10px 12px;">No records decoded for this file.</pre>`}
+      </div>
+    </div>`;
 }
 
 function renderSummary(r) {
@@ -8214,11 +8385,63 @@ function initTabCompletions() {
     rip: ["x86_64 / PC", 'char *msg = "hello";\nprintf("%s", msg);'],
 
     // ARM / ARM64 / MIPS / RISC-V
+    b: ["ARM / Branch", "goto target;"],
     ldr: ["ARM / Memory", "int x = arr[0];"],
     str: ["ARM / Memory", "arr[0] = x;"],
+    ldm: ["ARM / Stack", "/* pop multiple registers from memory */"],
+    stm: ["ARM / Stack", "/* push multiple registers to memory */"],
+    orr: ["ARM / Bitwise", "int flags = a | b;"],
+    eor: ["ARM / Bitwise", "int x = a ^ b;"],
+    bic: ["ARM / Bitwise", "int x = a & ~b;"],
+    mvn: ["ARM / Bitwise", "int x = ~a;"],
+    rsb: ["ARM / Arith", "int x = b - a; /* Reverse Subtract */"],
+    rsc: ["ARM / Arith", "int x = b - a - !carry; /* Reverse Subtract w/ Carry */"],
+    adc: ["ARM / Arith", "int x = a + b + carry;"],
+    sbc: ["ARM / Arith", "int x = a - b - !carry;"],
+    cmn: ["ARM / Compare", "if ((a + b) == 0) { /* next branch */ }"],
+    mul: ["ARM / Arith", "int p = a * b;"],
+    mla: ["ARM / Arith", "int p = a * b + acc;"],
+    umull: ["ARM / Arith", "uint64_t p = (uint64_t)a * b;"],
+    smull: ["ARM / Arith", "int64_t p = (int64_t)a * b;"],
+    clz: ["ARM / Bitwise", "int n = __builtin_clz(x);"],
+    rev: ["ARM / Bitwise", "uint32_t x = __builtin_bswap32(v);"],
+    lsl: ["ARM / Shift", "uint32_t x = a << n;"],
+    lsr: ["ARM / Shift", "uint32_t x = a >> n;"],
+    asr: ["ARM / Shift", "int32_t x = a >> n;"],
+    ror: ["ARM / Shift", "uint32_t x = (a >> n) | (a << (32 - n));"],
+    uxtb: ["ARM / Cast", "uint32_t x = (uint8_t)v;"],
+    uxth: ["ARM / Cast", "uint32_t x = (uint16_t)v;"],
+    sxtb: ["ARM / Cast", "int32_t x = (int8_t)v;"],
+    sxth: ["ARM / Cast", "int32_t x = (int16_t)v;"],
+    bfi: ["ARM / Bitfield", "/* insert bitfield into dst */"],
+    ubfx: ["ARM / Bitfield", "uint32_t x = (v >> lsb) & ((1u << w) - 1);"],
+    sbfx: ["ARM / Bitfield", "int32_t x = sign_extend((v >> lsb) & mask);"],
+    tst: ["ARM / Bitwise", "if ((a & b) != 0) { /* next branch */ }"],
+    teq: ["ARM / Bitwise", "if ((a ^ b) == 0) { /* next branch */ }"],
+    svc: ["ARM / Syscall", "syscall(nr, arg0, arg1);"],
+    swi: ["ARM / Syscall", "syscall(nr); /* Software Interrupt (legacy SVC) */"],
+    swp: ["ARM / Atomic", "int old = *ptr; *ptr = val;"],
+    mrc: ["ARM / Coproc", "uint32_t v = read_coprocessor(cp, crn, crm);"],
+    mcr: ["ARM / Coproc", "write_coprocessor(cp, crn, crm, val);"],
+    cdp: ["ARM / Coproc", "coprocessor_op(cp, opc);"],
+    ldc: ["ARM / Coproc", "load_coprocessor(cp, ptr);"],
+    stc: ["ARM / Coproc", "store_coprocessor(cp, ptr);"],
+    mrs: ["ARM / System", "uint32_t flags = read_cpsr();"],
+    msr: ["ARM / System", "write_cpsr(flags);"],
+    pld: ["ARM / Cache", "__builtin_prefetch(ptr);"],
+    dmb: ["ARM / Barrier", "__sync_synchronize(); /* Data Memory Barrier */"],
+    dsb: ["ARM / Barrier", "__sync_synchronize(); /* Data Sync Barrier */"],
+    isb: ["ARM / Barrier", "/* Instruction Synchronization Barrier */"],
+    bkpt: ["ARM / Debug", "__builtin_trap(); /* Software Breakpoint */"],
+    wfi: ["ARM / System", "/* Wait For Interrupt (low-power sleep) */"],
+    wfe: ["ARM / System", "/* Wait For Event */"],
+    sev: ["ARM / System", "/* Send Event to all cores */"],
+    movw: ["ARM / Data", "uint32_t x = 0x1234;"],
+    movt: ["ARM / Data", "x |= (0x5678 << 16);"],
     stp: ["ARM64 / Stack", "void fn() { /* function prologue */\n    int x = 1;\n}"],
     ldp: ["ARM64 / Stack", "int fn() {\n    return 0; /* epilogue */\n}"],
     bl: ["ARM / Control", 'int main() {\n    printf("hello");\n}'],
+    blx: ["ARM / Control", 'fn_ptr(); /* branch with link & exchange ARM/Thumb */'],
     bx: ["ARM / Control", "int fn() {\n    return 0;\n}"],
     cbz: ["ARM64 / Branch", 'if (x == 0) {\n    printf("zero");\n}'],
     cbnz: ["ARM64 / Branch", 'if (x != 0) {\n    printf("ok");\n}'],
@@ -8310,6 +8533,62 @@ function initTabCompletions() {
         cat: DB[low][0],
         desc: t(`ref.${low}`, DB[low][0]),
         ex: localizeCExample(DB[low][1]),
+      };
+    }
+    // ARM / ARM64 conditional, set-flags (S), and width-suffixed mnemonics (e.g. andeq, movne, ldreq, adds, b.eq, ldrb)
+    const ARM_COND = {
+      eq: ["Z == 1 (equal)", "if (a == b)"],
+      ne: ["Z == 0 (not equal)", "if (a != b)"],
+      cs: ["C == 1 (unsigned >=)", "if ((unsigned)a >= (unsigned)b)"],
+      hs: ["C == 1 (unsigned >=)", "if ((unsigned)a >= (unsigned)b)"],
+      cc: ["C == 0 (unsigned <)", "if ((unsigned)a < (unsigned)b)"],
+      lo: ["C == 0 (unsigned <)", "if ((unsigned)a < (unsigned)b)"],
+      mi: ["N == 1 (negative)", "if (a < 0)"],
+      pl: ["N == 0 (positive/zero)", "if (a >= 0)"],
+      vs: ["V == 1 (overflow)", "if (overflow)"],
+      vc: ["V == 0 (no overflow)", "if (!overflow)"],
+      hi: ["C == 1 && Z == 0 (unsigned >)", "if ((unsigned)a > (unsigned)b)"],
+      ls: ["C == 0 || Z == 1 (unsigned <=)", "if ((unsigned)a <= (unsigned)b)"],
+      ge: ["N == V (signed >=)", "if (a >= b)"],
+      lt: ["N != V (signed <)", "if (a < b)"],
+      gt: ["Z == 0 && N == V (signed >)", "if (a > b)"],
+      le: ["Z == 1 || N != V (signed <=)", "if (a <= b)"],
+      al: ["always", ""],
+    };
+    const armClean = low.replace(/\.(w|n)$/, "");
+    const dotBranch = armClean.match(/^b\.([a-z]{2})$/);
+    if (dotBranch && ARM_COND[dotBranch[1]]) {
+      const [cDesc, cExpr] = ARM_COND[dotBranch[1]];
+      return {
+        tok,
+        cat: "ARM64 / Cond Branch",
+        desc: `Conditional branch when ${cDesc}.`,
+        ex: `${cExpr || "if (cond)"} {\n    goto target;\n}`,
+      };
+    }
+    const suffixRe = /^(s?)(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al)?(s?)(sb|sh|bt|ht|t|b|h|d|ia|ib|da|db|fd|fa|ed|ea)?$/;
+    for (let cut = Math.min(armClean.length - 1, 6); cut >= 1; cut--) {
+      const base = armClean.slice(0, cut);
+      if (!DB[base]) continue;
+      const sm = armClean.slice(cut).match(suffixRe);
+      if (!sm) continue;
+      const [, s1, cond, s2, width] = sm;
+      if (!(s1 || cond || s2 || width)) continue;
+      const setsFlags = Boolean(s1 || s2);
+      const parts = [t(`ref.${base}`, DB[base][0])];
+      if (cond && ARM_COND[cond]) parts.push(`Condition ${cond.toUpperCase()}: executes only if ${ARM_COND[cond][0]}.`);
+      if (setsFlags) parts.push("Updates CPSR status flags (N, Z, C, V).");
+      if (width) parts.push(`Access/mode suffix: .${width.toUpperCase()}.`);
+      if (armClean === "andeq") parts.push("Note: 0x00000000 in 32-bit ARM disassembles to `andeq r0, r0, r0` (often zero-padding / null bytes).");
+      const baseEx = localizeCExample(DB[base][1]);
+      const ex = (cond && ARM_COND[cond] && ARM_COND[cond][1])
+        ? `${ARM_COND[cond][1]} {\n    ${baseEx.replaceAll("\n", "\n    ")}\n}`
+        : baseEx;
+      return {
+        tok,
+        cat: `ARM / ${cond ? cond.toUpperCase() : (setsFlags ? "Flags" : "Variant")}`,
+        desc: parts.join(" "),
+        ex,
       };
     }
     if (/^var_[0-9a-f]+$/i.test(tok)) {
@@ -8670,4 +8949,179 @@ window.addEventListener("beforeunload", () => {
     }
   }
   await restoreSessionState();
+  initUpdateChecker();
 })();
+
+// ===========================================================================
+// Background GitHub Auto-Update Checker & One-Click Upgrader
+// ===========================================================================
+let _lastUpdateState = null;
+let _updateNotifiedOnce = false;
+
+function _isTrLang() {
+  return (state.lang || "en") === "tr";
+}
+
+function renderUpdatePill(st) {
+  _lastUpdateState = st || _lastUpdateState;
+  const pill = $("#update-pill");
+  const txt = $("#update-pill-text");
+  const btn = $("#update-pill-btn");
+  if (!pill || !txt || !btn || !st) return;
+
+  const isTr = _isTrLang();
+  if (st.restart_required) {
+    pill.classList.remove("hidden");
+    pill.classList.add("upgraded");
+    txt.textContent = isTr ? `Güncellendi (v${st.current_version})` : `Updated (v${st.current_version})`;
+    btn.textContent = isTr ? "Yeniden Başlat" : "Restart";
+  } else if (st.update_available) {
+    pill.classList.remove("hidden", "upgraded");
+    const targetLabel = st.latest_version && st.latest_version !== st.current_version
+      ? `v${st.latest_version}`
+      : (st.latest_sha || "new");
+    txt.textContent = isTr ? `Yeni Sürüm: ${targetLabel}` : `Update: ${targetLabel}`;
+    btn.textContent = isTr ? "Güncelle" : "Upgrade";
+    if (!_updateNotifiedOnce) {
+      _updateNotifiedOnce = true;
+      showToast(isTr
+        ? `GitHub üzerinde yeni SandAnalyze sürümü bulundu (${targetLabel}). Üst menüden güncelleyebilirsiniz.`
+        : `New SandAnalyze version available on GitHub (${targetLabel}). Click Upgrade in the top bar.`);
+    }
+  } else {
+    pill.classList.add("hidden");
+  }
+}
+
+async function pollUpdateStatus(force = false) {
+  try {
+    const st = await api(`/api/update/status${force ? "?force=1" : ""}`);
+    renderUpdatePill(st);
+    return st;
+  } catch (_) {
+    return null;
+  }
+}
+
+function openUpdateModal(initialState) {
+  const st = initialState || _lastUpdateState || {};
+  const isTr = _isTrLang();
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="modal-card" style="width:min(680px,94vw);max-height:86vh;display:flex;flex-direction:column;">
+      <div class="modal-head">
+        <span class="mono" style="font-weight:600;">${isTr ? "SandAnalyze GitHub Güncelleme Yöneticisi" : "SandAnalyze GitHub Update Manager"}</span>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn-xs" id="upd-recheck-btn">${isTr ? "Tekrar Kontrol Et" : "Check Again"}</button>
+          <button type="button" class="btn-xs" id="upd-close-btn">Close</button>
+        </div>
+      </div>
+      <div class="modal-body" id="upd-modal-body" style="overflow:auto;padding:12px;"></div>
+    </div>`;
+  document.body.appendChild(backdrop);
+
+  const closeModal = () => backdrop.remove();
+  backdrop.querySelector("#upd-close-btn")?.addEventListener("click", closeModal);
+  backdrop.addEventListener("click", (e) => { if (e.target === backdrop) closeModal(); });
+
+  const renderBody = (cur, logText = "") => {
+    const body = backdrop.querySelector("#upd-modal-body");
+    if (!body) return;
+    const statusColor = cur.restart_required ? "#34d399" : (cur.update_available ? "#fbbf24" : (cur.status === "offline" ? "#94a3b8" : "#34d399"));
+    const statusText = cur.restart_required
+      ? (isTr ? "Güncelleme Tamamlandı — Sunucuyu Yeniden Başlatın" : "Upgrade Complete — Restart Server to Apply")
+      : cur.update_available
+        ? (isTr ? "Güncel Sürüm Mevcut" : "Update Available")
+        : cur.status === "offline"
+          ? (isTr ? "GitHub Erişilemiyor (Çevrimdışı)" : "GitHub Unreachable (Offline)")
+          : (isTr ? "Güncel Sürümü Kullanıyorsunuz" : "You are up to date");
+
+    body.innerHTML = `
+      <div class="entropy-stats-row" style="margin-bottom:10px;">
+        <div class="entropy-stat"><span class="k">${isTr ? "Durum" : "Status"}</span><span class="v" style="color:${statusColor};">${escapeHtml(statusText)}</span></div>
+        <div class="entropy-stat"><span class="k">${isTr ? "Mevcut Sürüm" : "Current"}</span><span class="v mono">v${escapeHtml(cur.current_version || "?")} (${escapeHtml(cur.current_sha || "—")})</span></div>
+        <div class="entropy-stat"><span class="k">${isTr ? "GitHub Son Sürüm" : "Latest on GitHub"}</span><span class="v mono">v${escapeHtml(cur.latest_version || "?")} (${escapeHtml(cur.latest_sha || "—")})</span></div>
+        <div class="entropy-stat"><span class="k">Repo / Branch</span><span class="v mono">${escapeHtml(cur.repo || "—")} · ${escapeHtml(cur.branch || "—")}</span></div>
+      </div>
+      ${cur.release_notes ? `
+        <div class="activity-block" style="margin-bottom:10px;">
+          <div class="pane-head">${isTr ? "Sürüm Notları / Son Commit" : "Release Notes / Latest Commit"}</div>
+          <pre style="margin:0;padding:8px 10px;max-height:160px;overflow:auto;white-space:pre-wrap;">${escapeHtml(cur.release_notes)}</pre>
+        </div>` : ""}
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+        ${cur.restart_required
+          ? `<button type="button" class="btn btn-sm btn-primary" id="upd-restart-btn">${isTr ? "Sunucuyu Yeniden Başlat" : "Restart Server Now"}</button>`
+          : `<button type="button" class="btn btn-sm btn-primary" id="upd-upgrade-btn" ${cur.status === "offline" ? "disabled" : ""}>${isTr ? "Güncelle (GitHub'dan Çek)" : "Upgrade Now (Pull from GitHub)"}</button>`}
+        ${cur.release_url ? `<a class="btn btn-sm" href="${escapeHtml(cur.release_url)}" target="_blank" rel="noopener noreferrer">GitHub</a>` : ""}
+      </div>
+      <div id="upd-log-box">${logText ? `<div class="activity-block"><div class="pane-head">Upgrade Log</div><pre style="margin:0;padding:8px 10px;max-height:180px;overflow:auto;">${escapeHtml(logText)}</pre></div>` : ""}</div>`;
+
+    body.querySelector("#upd-upgrade-btn")?.addEventListener("click", async (ev) => {
+      const b = ev.currentTarget;
+      b.disabled = true;
+      b.textContent = isTr ? "Güncelleniyor..." : "Upgrading...";
+      try {
+        const res = await api("/api/update/upgrade", { method: "POST" });
+        const fresh = await pollUpdateStatus(false);
+        renderBody(fresh || { ...cur, restart_required: res.restart_required, update_available: false, current_version: res.new_version, current_sha: res.new_sha }, res.log || res.message || "");
+        showToast(res.message || (isTr ? "Güncelleme tamamlandı." : "Upgrade completed."));
+      } catch (err) {
+        b.disabled = false;
+        b.textContent = isTr ? "Güncelle (GitHub'dan Çek)" : "Upgrade Now (Pull from GitHub)";
+        const logBox = body.querySelector("#upd-log-box");
+        if (logBox) logBox.innerHTML = `<div style="color:#f87171;" class="mono">${escapeHtml(err.message)}</div>`;
+      }
+    });
+
+    body.querySelector("#upd-restart-btn")?.addEventListener("click", async (ev) => {
+      const b = ev.currentTarget;
+      b.disabled = true;
+      b.textContent = isTr ? "Yeniden başlatılıyor..." : "Restarting...";
+      try {
+        await api("/api/update/restart", { method: "POST" });
+        showToast(isTr ? "Sunucu yeniden başlatılıyor, sayfa yenilenecek..." : "Server restarting, reloading page...");
+        setTimeout(() => {
+          const iv = setInterval(async () => {
+            try {
+              const r = await fetch("/api/status");
+              if (r.ok) {
+                clearInterval(iv);
+                window.location.reload();
+              }
+            } catch (_) {}
+          }, 900);
+        }, 1200);
+      } catch (err) {
+        showToast(`Restart failed: ${err.message}`);
+        b.disabled = false;
+      }
+    });
+  };
+
+  backdrop.querySelector("#upd-recheck-btn")?.addEventListener("click", async (ev) => {
+    const b = ev.currentTarget;
+    b.disabled = true;
+    try {
+      const fresh = await api("/api/update/check", { method: "POST" });
+      renderUpdatePill(fresh);
+      renderBody(fresh);
+    } catch (err) {
+      showToast(`Check failed: ${err.message}`);
+    } finally {
+      b.disabled = false;
+    }
+  });
+
+  renderBody(st);
+}
+
+function initUpdateChecker() {
+  $("#update-pill-btn")?.addEventListener("click", () => openUpdateModal(_lastUpdateState));
+  $("#version-check-btn")?.addEventListener("click", async () => {
+    const st = await pollUpdateStatus(true);
+    openUpdateModal(st || _lastUpdateState);
+  });
+  setTimeout(() => pollUpdateStatus(false), 2500);
+  setInterval(() => pollUpdateStatus(false), 15 * 60 * 1000);
+}

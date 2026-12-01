@@ -39,6 +39,7 @@ from sandanalyze.re_tools import (
     patch_binary,
     unpack_or_carve,
 )
+from sandanalyze.updater import UpdateManager, schedule_server_restart
 from sandanalyze.yara_engine import YaraManager
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -61,7 +62,36 @@ manager = SandboxManager(BASE_DIR)
 qdb_manager = QdbManager(BASE_DIR, manager.uploads_dir, manager.rootfs_dir)
 yara_manager = YaraManager(BASE_DIR)
 annotations_store = AnnotationsStore(BASE_DIR)
+update_manager = UpdateManager(BASE_DIR)
 mcp_server = SandAnalyzeMCP(manager, qdb_manager, yara_manager, annotations_store)
+
+
+@app.route("/api/update/status", methods=["GET"])
+def api_update_status():
+    if request.args.get("force") == "1":
+        return jsonify(update_manager.check_for_updates(force=True))
+    st = update_manager.get_status()
+    if not st.get("checked_at"):
+        # Trigger async check so first UI poll gets a result quickly without blocking
+        update_manager.start_background_checker()
+    return jsonify(st)
+
+
+@app.route("/api/update/check", methods=["POST"])
+def api_update_check():
+    return jsonify(update_manager.check_for_updates(force=True))
+
+
+@app.route("/api/update/upgrade", methods=["POST"])
+def api_update_upgrade():
+    res = update_manager.perform_upgrade()
+    return jsonify(res), (200 if res.get("ok") else 400)
+
+
+@app.route("/api/update/restart", methods=["POST"])
+def api_update_restart():
+    schedule_server_restart(delay_sec=0.8)
+    return jsonify({"ok": True, "message": "Server restarting..."})
 
 
 @app.route("/")
@@ -773,6 +803,93 @@ def api_memforensics(filename: str):
         return jsonify({"error": f"Memory forensics failed: {exc}"}), 500
 
 
+@app.route("/api/memforensics/<path:filename>/procdump", methods=["POST"])
+def api_memforensics_procdump(filename: str):
+    """RAM Forensics 3.0: Live CR3 `procdump` / `dlldump` PE reconstruction into uploads/."""
+    try:
+        from sandanalyze.memory_forensics import dump_process_pe
+
+        path = manager.resolve_sample_path(filename)
+        payload = request.get_json(silent=True) or {}
+        off_raw = payload.get("offset")
+        offset = int(str(off_raw), 0) if off_raw not in (None, "") else None
+        name = (payload.get("name") or "").strip() or None
+        base_raw = payload.get("base_va")
+        base_va = int(str(base_raw), 0) if base_raw not in (None, "") else None
+        out_name, raw, meta = dump_process_pe(path, offset=offset, name=name, base_va=base_va)
+        safe = os.path.basename(out_name)
+        dst = os.path.join(manager.uploads_dir, safe)
+        with open(dst, "wb") as f:
+            f.write(raw)
+        return jsonify({"ok": True, "filename": safe, "meta": meta, "message": f"Reconstructed {safe} ({len(raw)} bytes, {meta['pages_mapped']}/{meta['pages_total']} pages)"})
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Live procdump failed: {exc}"}), 500
+
+
+@app.route("/api/disk/<path:filename>/fs", methods=["GET"])
+def api_disk_fs(filename: str):
+    """Browse a FAT16/FAT32, NTFS, or EXT2/3/4 partition inside a disk image (including deleted files)."""
+    try:
+        from sandanalyze.disk_fs import browse_disk_partition
+
+        path = manager.resolve_sample_path(filename)
+        off_raw = (request.args.get("offset") or "0").strip()
+        part_off = int(off_raw, 0)
+        return jsonify(browse_disk_partition(path, partition_offset=part_off))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Disk FS browse failed: {exc}"}), 500
+
+
+@app.route("/api/disk/<path:filename>/extract", methods=["POST"])
+def api_disk_extract(filename: str):
+    """Extract a regular or deleted file from a disk image partition into uploads/."""
+    try:
+        from sandanalyze.disk_fs import extract_disk_file
+
+        path = manager.resolve_sample_path(filename)
+        payload = request.get_json(silent=True) or {}
+        part_off = int(str(payload.get("offset") or "0"), 0)
+        file_id = (payload.get("file_id") or "").strip()
+        if not file_id:
+            return jsonify({"error": "Missing file_id"}), 400
+        out_name, raw = extract_disk_file(path, partition_offset=part_off, file_id=file_id)
+        safe = os.path.basename(out_name)
+        dst = os.path.join(manager.uploads_dir, safe)
+        with open(dst, "wb") as f:
+            f.write(raw)
+        return jsonify({"ok": True, "filename": safe, "size": len(raw), "message": f"Extracted {safe} ({len(raw)} bytes)"})
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Disk file extract failed: {exc}"}), 500
+
+
+@app.route("/api/unix-artifact/<path:filename>", methods=["GET"])
+def api_unix_artifact(filename: str):
+    """Analyze Linux (utmp/wtmp/btmp, systemd .journal) or macOS (bplist00, .DS_Store, LC_CODE_SIGNATURE, TCC.db, Quarantine) forensic artifacts."""
+    try:
+        from sandanalyze.unix_artifacts import analyze_unix_artifact
+
+        path = manager.resolve_sample_path(filename)
+        fp = file_fingerprint(path)
+        res = API_ANALYSIS_CACHE.get_or_compute(("unix_artifact", fp), lambda: analyze_unix_artifact(path))
+        return jsonify(res)
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Linux/macOS artifact analysis failed: {exc}"}), 500
+
+
 @app.route("/api/heuristics/<path:filename>", methods=["GET"])
 def api_heuristics(filename: str):
     """Pattern-free structural, information-theoretic, Capstone semantic & behavioral heuristics."""
@@ -1170,6 +1287,7 @@ def main() -> None:
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args()
 
+    update_manager.start_background_checker()
     print(f"SandAnalyze v{__version__} listening on http://{args.host}:{args.port}")
     app.run(host=args.host, port=args.port, debug=args.debug, threaded=True)
 

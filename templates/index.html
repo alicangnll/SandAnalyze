@@ -23,7 +23,7 @@
         <span data-i18n="nav.sidebar">Sidebar</span>
       </button>
       <span class="wordmark">SandAnalyze</span>
-      <span class="version">v{{ version }}</span>
+      <button type="button" class="version version-btn" id="version-check-btn" title="Check GitHub for updates">v{{ version }}</button>
       <nav class="nav-tabs" role="tablist">
         <button class="nav-tab active" data-win="inspector" data-i18n="nav.inspector">Inspector</button>
         <button class="nav-tab" data-win="graph" data-i18n="nav.graph">Graph</button>
@@ -43,6 +43,11 @@
       <span class="active-target-pill hidden" id="global-target-indicator"></span>
     </div>
     <div class="menubar-right">
+      <div id="update-pill" class="update-pill hidden" title="New SandAnalyze version available on GitHub">
+        <span class="update-pill-dot"></span>
+        <span class="update-pill-text" id="update-pill-text">Update Available</span>
+        <button type="button" class="btn-xs update-pill-btn" id="update-pill-btn">Güncelle</button>
+      </div>
       <div id="env-status-bar" class="env-status-group"></div>
       <div class="level-control">
         <label for="level-select" class="level-label" data-i18n="level.label">Level</label>
@@ -306,6 +311,7 @@
               </div>
               <div class="die-sep"></div>
               <button class="die-node" data-subtab="winartifact"><span class="die-tag">WIN</span><span>Windows Artifacts &amp; regf</span></button>
+              <button class="die-node" data-subtab="unixart"><span class="die-tag">UNX</span><span>Linux &amp; macOS Artifacts</span></button>
               <button class="die-node" data-subtab="doc"><span class="die-tag">PDF</span><span>Documents &amp; Email</span></button>
               <button class="die-node" data-subtab="firmware"><span class="die-tag">FW</span><span>Firmware / IoT</span></button>
               <button class="die-node" data-subtab="timeline"><span class="die-tag">TML</span><span>Super Timeline</span></button>
@@ -861,6 +867,11 @@
               <!-- FIRMWARE / IOT IMAGE ANALYZER -->
               <div class="subview" id="subtab-firmware">
                 <div class="activity-scroll" id="insp-firmware-body"></div>
+              </div>
+
+              <!-- LINUX & MACOS FORENSIC ARTIFACTS -->
+              <div class="subview" id="subtab-unixart">
+                <div class="activity-scroll" id="insp-unixart-body"></div>
               </div>
 
               <!-- UNIFIED SUPER TIMELINE -->
