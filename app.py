@@ -5,12 +5,13 @@ from __future__ import annotations
 import argparse
 import gzip
 import io
+import json
 import os
-from flask import Flask, jsonify, render_template, request, send_file
+from flask import Flask, Response, jsonify, render_template, request, send_file, stream_with_context
 from werkzeug.utils import secure_filename
 
 from sandanalyze import __version__
-from sandanalyze.ai_agent import get_providers_status, list_provider_models, load_dotenv, run_ai_chat
+from sandanalyze.ai_agent import get_providers_status, list_provider_models, load_dotenv, run_ai_chat, stream_ai_chat
 from sandanalyze.apk_decompiler import decompile_apk_project, export_apk_java_zip
 from sandanalyze.cache import API_ANALYSIS_CACHE, DEX_PARSE_CACHE, file_fingerprint
 from sandanalyze.cfg import analyze_cfg
@@ -106,7 +107,7 @@ def _compress_large_responses(response):
     ):
         return response
     ct = response.content_type or ""
-    if not any(t in ct for t in ("application/json", "text/", "javascript", "xml")):
+    if "text/event-stream" in ct or not any(t in ct for t in ("application/json", "text/", "javascript", "xml")):
         return response
     data = response.get_data()
     if len(data) < 2048:
@@ -578,6 +579,25 @@ def api_ai_models(provider_id: str):
         return jsonify(list_provider_models(provider_id))
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/api/ai/chat/stream", methods=["POST"])
+def api_ai_chat_stream():
+    payload = request.get_json(silent=True) or {}
+
+    def _gen():
+        for evt in stream_ai_chat(mcp_server, payload):
+            yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
+
+    return Response(
+        stream_with_context(_gen()),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 
 @app.route("/api/ai/tool-call", methods=["POST"])

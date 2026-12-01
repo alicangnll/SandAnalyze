@@ -419,6 +419,7 @@ function saveWindowLayout() {
   $$(".win").forEach((w) => {
     layout[w.dataset.win] = {
       open: w.classList.contains("open"),
+      minimized: w.classList.contains("minimized"),
       left: w.style.left,
       top: w.style.top,
       width: w.style.width,
@@ -503,6 +504,7 @@ function minimizeWindow(winId) {
   w.classList.remove("focused");
   renderMinimizedDock();
   syncNavTabs();
+  saveWindowLayout();
 }
 
 function restoreWindow(winId) {
@@ -513,6 +515,7 @@ function restoreWindow(winId) {
   focusWindow(winId);
   renderMinimizedDock();
   syncNavTabs();
+  saveWindowLayout();
 }
 
 function renderMinimizedDock() {
@@ -4412,8 +4415,54 @@ async function sendAiPrompt(promptText) {
   sendBtn.classList.add("hidden");
   stopBtn?.classList.remove("hidden");
 
+  const box = $("#ai-messages");
+  const empty = box.querySelector(".empty-line");
+  if (empty) empty.remove();
+
+  // Live streaming containers: Thinking + Tool calls + Assistant Markdown reply
+  const liveWrap = document.createElement("div");
+  liveWrap.className = "ai-live-turn";
+  const thinkDet = document.createElement("details");
+  thinkDet.className = "ai-thinking";
+  thinkDet.open = true;
+  thinkDet.innerHTML = `<summary>Thinking...</summary><pre></pre>`;
+  const thinkSummary = thinkDet.querySelector("summary");
+  const thinkPre = thinkDet.querySelector("pre");
+  liveWrap.appendChild(thinkDet);
+
+  const toolsHost = document.createElement("div");
+  liveWrap.appendChild(toolsHost);
+
+  const msgDiv = document.createElement("div");
+  msgDiv.className = "ai-msg assistant hidden";
+  msgDiv.innerHTML = `<div class="ai-msg-role">assistant</div><div class="ai-md"></div>`;
+  const msgBody = msgDiv.querySelector(".ai-md");
+  liveWrap.appendChild(msgDiv);
+  box.appendChild(liveWrap);
+  box.scrollTop = box.scrollHeight;
+
+  let fullReply = "";
+  let hasThinking = false;
+  const usedTools = [];
+  const toolCards = new Map();
+
+  function wireCopyBtns(root) {
+    root.querySelectorAll(".ai-md-copy-btn").forEach((btn) => {
+      if (btn.dataset.wired) return;
+      btn.dataset.wired = "1";
+      btn.addEventListener("click", async () => {
+        const code = btn.closest(".ai-md-codewrap")?.querySelector("code")?.textContent || "";
+        try {
+          await navigator.clipboard.writeText(code);
+          btn.textContent = "Copied";
+          setTimeout(() => { btn.textContent = "Copy"; }, 1200);
+        } catch {}
+      });
+    });
+  }
+
   try {
-    const res = await api("/api/ai/chat", {
+    const resp = await fetch("/api/ai/chat/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: aiAbortController.signal,
@@ -4425,12 +4474,83 @@ async function sendAiPrompt(promptText) {
         messages: state.aiMessages,
       }),
     });
+    if (!resp.ok || !resp.body) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
 
-    const reply = res.reply || "(no response)";
-    state.aiMessages.push({ role: "assistant", content: reply });
-    appendAiMessage("assistant", reply, res.tool_calls || [], res.thinking || []);
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
 
-    const usedTools = (res.tool_calls || []).map((t) => t.tool);
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const parts = buf.split("\n\n");
+      buf = parts.pop() || "";
+
+      for (const chunk of parts) {
+        const line = chunk.trim();
+        if (!line.startsWith("data:")) continue;
+        let evt;
+        try {
+          evt = JSON.parse(line.slice(5).trim());
+        } catch {
+          continue;
+        }
+        if (evt.type === "status") {
+          thinkSummary.textContent = evt.text || "Thinking...";
+        } else if (evt.type === "thinking") {
+          hasThinking = true;
+          thinkSummary.textContent = "Thinking (live)...";
+          thinkPre.textContent += evt.delta || "";
+          box.scrollTop = box.scrollHeight;
+        } else if (evt.type === "tool_start") {
+          const det = document.createElement("details");
+          det.className = "ai-tool-call";
+          det.innerHTML = `<summary>MCP -> ${escapeHtml(evt.tool)}(${escapeHtml(JSON.stringify(evt.arguments || {}))}) [running...]</summary><pre>Executing...</pre>`;
+          toolsHost.appendChild(det);
+          toolCards.set(`${evt.tool}:${toolCards.size}`, det);
+          usedTools.push(evt.tool);
+          box.scrollTop = box.scrollHeight;
+        } else if (evt.type === "tool_result") {
+          const keys = [...toolCards.keys()].filter((k) => k.startsWith(`${evt.tool}:`));
+          let det = keys.length ? toolCards.get(keys[keys.length - 1]) : null;
+          if (!det) {
+            det = document.createElement("details");
+            det.className = "ai-tool-call";
+            toolsHost.appendChild(det);
+            usedTools.push(evt.tool);
+          }
+          det.innerHTML = `<summary>MCP -> ${escapeHtml(evt.tool)}(${escapeHtml(JSON.stringify(evt.arguments || {}))})</summary><pre>${escapeHtml(evt.output || "")}</pre>`;
+          box.scrollTop = box.scrollHeight;
+        } else if (evt.type === "content") {
+          if (hasThinking) thinkSummary.textContent = "Thinking";
+          else thinkDet.classList.add("hidden");
+          fullReply += evt.delta || "";
+          msgDiv.classList.remove("hidden");
+          msgBody.innerHTML = renderAiMarkdown(fullReply);
+          wireCopyBtns(msgBody);
+          box.scrollTop = box.scrollHeight;
+        } else if (evt.type === "error") {
+          throw new Error(evt.error || "Unknown AI error");
+        } else if (evt.type === "done") {
+          if (hasThinking) thinkSummary.textContent = "Thinking";
+          else thinkDet.classList.add("hidden");
+          if (!fullReply && evt.reply) {
+            fullReply = evt.reply;
+            msgDiv.classList.remove("hidden");
+            msgBody.innerHTML = renderAiMarkdown(fullReply);
+            wireCopyBtns(msgBody);
+          }
+        }
+      }
+    }
+
+    if (fullReply) {
+      state.aiMessages.push({ role: "assistant", content: fullReply });
+      saveSessionState();
+    }
     if (usedTools.some((t) => t.startsWith("qdb_"))) {
       loadQdbSessions();
       if (state.qdbSessionId) selectQdbSession(state.qdbSessionId);
@@ -4440,9 +4560,15 @@ async function sendAiPrompt(promptText) {
     }
   } catch (err) {
     if (err.name === "AbortError") {
-      appendAiMessage("assistant", "*Generation stopped by user.*");
+      thinkSummary.textContent = hasThinking ? "Thinking (stopped)" : "Stopped";
+      if (!hasThinking) thinkDet.classList.add("hidden");
+      msgDiv.classList.remove("hidden");
+      fullReply = (fullReply ? fullReply + "\n\n" : "") + "*Generation stopped by user.*";
+      msgBody.innerHTML = renderAiMarkdown(fullReply);
     } else {
-      appendAiMessage("assistant", `**Error:** ${err.message}`);
+      thinkDet.classList.add("hidden");
+      msgDiv.classList.remove("hidden");
+      msgBody.innerHTML = renderAiMarkdown(`**Error:** ${err.message}`);
     }
   } finally {
     aiAbortController = null;
@@ -4450,6 +4576,7 @@ async function sendAiPrompt(promptText) {
     sendBtn.classList.remove("hidden");
     sendBtn.textContent = t("btn.send", "Send");
     stopBtn?.classList.add("hidden");
+    box.scrollTop = box.scrollHeight;
   }
 }
 
@@ -5128,6 +5255,99 @@ $("#inspector-subtip-close")?.addEventListener("click", () => {
   }
 });
 
+const SESSION_KEY = "sandanalyze_session_v1";
+
+function saveSessionState() {
+  try {
+    const snap = {
+      selectedSample: state.selectedSample || null,
+      activeInspectorSubtab: state.activeInspectorSubtab || "summary",
+      decAddr: state.decData?.is_all ? null : (state.decData?.active_function?.address || null),
+      decIsAll: !!state.decData?.is_all,
+      decSearch: $("#dec-code-search")?.value || "",
+      cfgAddr: state.cfgData?.active_function?.address || null,
+      apkJavaFile: state.apkJavaData?.active_file || null,
+      selectedJobId: state.selectedJobId || null,
+      qdbSessionId: state.qdbSessionId || null,
+      aiMessages: (state.aiMessages || []).slice(-40),
+      savedAt: Date.now(),
+    };
+    localStorage.setItem(SESSION_KEY, JSON.stringify(snap));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+async function restoreSessionState() {
+  let snap = null;
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (raw) snap = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!snap || typeof snap !== "object") return;
+
+  // 1. Restore minimized dock state from saved layout
+  try {
+    const lay = JSON.parse(localStorage.getItem(LAYOUT_KEY) || "{}");
+    for (const [wid, info] of Object.entries(lay)) {
+      if (info && info.open && info.minimized) {
+        $(`#win-${wid}`)?.classList.add("minimized");
+      }
+    }
+    renderMinimizedDock();
+  } catch {}
+
+  // 2. Restore AI Assistant chat history
+  if (Array.isArray(snap.aiMessages) && snap.aiMessages.length) {
+    state.aiMessages = snap.aiMessages.slice(-40);
+    for (const m of state.aiMessages) {
+      if (m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string") {
+        appendAiMessage(m.role, m.content);
+      }
+    }
+  }
+
+  // 3. Restore active Sandbox job & QDB session if still available on server
+  if (snap.selectedJobId && typeof selectJob === "function") {
+    selectJob(snap.selectedJobId).catch(() => {});
+  }
+  if (snap.qdbSessionId && typeof selectQdbSession === "function") {
+    selectQdbSession(snap.qdbSessionId).catch(() => {});
+  }
+
+  // 4. Restore selected binary, Inspector subtab, Pseudo-Code function, CFG function, and APK Java file
+  if (snap.selectedSample && state.samples.some((s) => s.name === snap.selectedSample)) {
+    await selectSample(snap.selectedSample);
+    if (snap.activeInspectorSubtab) {
+      const tabBtn = $(`#inspector-tree [data-subtab="${CSS.escape(snap.activeInspectorSubtab)}"]`);
+      if (tabBtn && !tabBtn.closest(".hidden")) {
+        tabBtn.click();
+      }
+      if (snap.activeInspectorSubtab === "apk_java" && snap.apkJavaFile) {
+        loadApkJavaProject(snap.selectedSample, snap.apkJavaFile).catch(() => {});
+      }
+    }
+    if ($("#win-decompiler")?.classList.contains("open") && (snap.decAddr || snap.decIsAll)) {
+      await loadDecompiler(snap.selectedSample, snap.decAddr, !!snap.decIsAll);
+      if (snap.decSearch && $("#dec-code-search")) {
+        $("#dec-code-search").value = snap.decSearch;
+        applyDecCodeSearch(false);
+      }
+    }
+    if ($("#win-graph")?.classList.contains("open") && snap.cfgAddr) {
+      loadCfg(snap.selectedSample, snap.cfgAddr).catch(() => {});
+    }
+    showToast(`Session restored: ${snap.selectedSample}`);
+  }
+}
+
+window.addEventListener("beforeunload", () => {
+  saveWindowLayout();
+  saveSessionState();
+});
+
 (async function init() {
   const cookieLang = getCookie(LANG_COOKIE);
   const legacyLang = (() => { try { return localStorage.getItem(LANG_KEY); } catch (_) { return null; } })();
@@ -5144,6 +5364,7 @@ $("#inspector-subtip-close")?.addEventListener("click", () => {
   initTabCompletions();
   try {
     await Promise.all([loadEnvironment(), loadSamples(), loadJobList(), loadQdbSessions(), loadMcpTools(), loadYaraRules()]);
+    await restoreSessionState();
   } finally {
     const splash = $("#boot-splash");
     if (splash) {

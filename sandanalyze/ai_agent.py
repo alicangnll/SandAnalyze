@@ -611,3 +611,207 @@ def run_ai_chat(mcp: SandAnalyzeMCP, payload: dict[str, Any]) -> dict[str, Any]:
     if proto == "gemini":
         return _chat_gemini(mcp, enriched_messages, base_url=base_url, model=model, api_key=api_key)
     return _chat_openai_compatible(mcp, enriched_messages, base_url=base_url, model=model, api_key=api_key)
+
+
+def _stream_openai_compatible(
+    mcp: SandAnalyzeMCP,
+    messages: list[dict[str, Any]],
+    base_url: str,
+    model: str,
+    api_key: str,
+    max_steps: int = 8,
+):
+    """Stream thinking (`reasoning_content`/`reasoning`/`<think>`), MCP tool calls, and reply tokens live."""
+    tools_rpc = mcp.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    openai_tools = _mcp_tools_to_openai(tools_rpc["result"]["tools"])
+
+    url = base_url.rstrip("/") + "/chat/completions"
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    convo = [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
+
+    for step in range(max_steps):
+        yield {"type": "status", "text": f"Thinking (step {step + 1})..." if step > 0 else "Thinking..."}
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": convo,
+            "tools": openai_tools,
+            "tool_choice": "auto",
+            "stream": True,
+        }
+        with requests.post(url, headers=headers, json=payload, timeout=120, stream=True) as resp:
+            if resp.status_code >= 400:
+                raise RuntimeError(f"LLM HTTP {resp.status_code}: {resp.text[:400]}")
+
+            content_buf = ""
+            reasoning_buf = ""
+            in_think_tag = False
+            tc_acc: dict[int, dict[str, Any]] = {}
+
+            for raw_line in resp.iter_lines(decode_unicode=True):
+                if not raw_line:
+                    continue
+                line = raw_line.strip()
+                if not line.startswith("data:"):
+                    continue
+                data_str = line[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data_str)
+                except json.JSONDecodeError:
+                    continue
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+
+                # 1. Explicit reasoning fields (GLM-4.7, DeepSeek-R1, OpenAI o-series, etc.)
+                r_delta = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                if isinstance(r_delta, str) and r_delta:
+                    reasoning_buf += r_delta
+                    yield {"type": "thinking", "delta": r_delta}
+
+                # 2. Content delta (also handle inline <think>...</think> streaming)
+                c_delta = delta.get("content") or ""
+                if isinstance(c_delta, str) and c_delta:
+                    content_buf += c_delta
+                    rem = c_delta
+                    while rem:
+                        if not in_think_tag:
+                            idx = rem.find("<think>")
+                            if idx == -1:
+                                yield {"type": "content", "delta": rem}
+                                rem = ""
+                            else:
+                                if idx > 0:
+                                    yield {"type": "content", "delta": rem[:idx]}
+                                in_think_tag = True
+                                rem = rem[idx + 7 :]
+                        else:
+                            idx = rem.find("</think>")
+                            if idx == -1:
+                                yield {"type": "thinking", "delta": rem}
+                                rem = ""
+                            else:
+                                if idx > 0:
+                                    yield {"type": "thinking", "delta": rem[:idx]}
+                                in_think_tag = False
+                                rem = rem[idx + 8 :]
+
+                # 3. Incremental tool_calls deltas
+                for tc_d in delta.get("tool_calls") or []:
+                    idx = int(tc_d.get("index", 0))
+                    cur = tc_acc.setdefault(
+                        idx,
+                        {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                    )
+                    if tc_d.get("id"):
+                        cur["id"] = tc_d["id"]
+                    fn_d = tc_d.get("function") or {}
+                    if fn_d.get("name"):
+                        cur["function"]["name"] += fn_d["name"]
+                    if fn_d.get("arguments"):
+                        cur["function"]["arguments"] += fn_d["arguments"]
+
+        tool_calls = [tc_acc[k] for k in sorted(tc_acc)]
+        cleaned_content, _ = _extract_think_tags(content_buf)
+        assistant_msg: dict[str, Any] = {"role": "assistant", "content": cleaned_content or None}
+        if tool_calls:
+            assistant_msg["tool_calls"] = tool_calls
+        convo.append(assistant_msg)
+
+        if not tool_calls:
+            yield {"type": "done", "reply": cleaned_content}
+            return
+
+        for tc in tool_calls:
+            fn = tc.get("function") or {}
+            name = fn.get("name", "")
+            raw_args = fn.get("arguments", "{}")
+            try:
+                parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
+            except json.JSONDecodeError:
+                parsed_args = {}
+
+            yield {"type": "tool_start", "tool": name, "arguments": parsed_args}
+            result_text, is_err = _exec_mcp_tool(mcp, name, parsed_args)
+            yield {
+                "type": "tool_result",
+                "tool": name,
+                "arguments": parsed_args,
+                "is_error": is_err,
+                "output": result_text[:4000],
+            }
+            convo.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tc.get("id", name),
+                    "content": result_text[:12000],
+                }
+            )
+
+    yield {"type": "done", "reply": "Reached maximum MCP tool call steps."}
+
+
+def stream_ai_chat(mcp: SandAnalyzeMCP, payload: dict[str, Any]):
+    """Generator yielding real-time SSE event dicts (`status`, `thinking`, `tool_start`, `tool_result`, `content`, `done`, `error`)."""
+    load_dotenv()
+    provider_id = (payload.get("provider") or "openai").lower()
+    meta = _all_providers().get(provider_id)
+    if not meta:
+        yield {"type": "error", "error": f"Unsupported provider: {provider_id}"}
+        return
+
+    key_env = meta["key_env"]
+    api_key = _get_env_val(meta, "key_env", "alt_key_env") if key_env else "ollama"
+    if key_env and not api_key and not meta.get("optional_key"):
+        yield {"type": "error", "error": f"{meta['label']} is not configured. Add {key_env}=... to your .env file."}
+        return
+
+    model = (payload.get("model") or _get_env_val(meta, "model_env", "alt_model_env") or meta["default_model"]).strip()
+    base_url = _get_env_val(meta, "base_url_env", "alt_base_url_env") or meta["default_base_url"]
+    if not base_url:
+        yield {"type": "error", "error": f"{meta['label']} has no Base URL configured in .env."}
+        return
+
+    messages = payload.get("messages") or []
+    selected_binary = payload.get("selected_binary")
+    active_qdb_session = payload.get("active_qdb_session")
+
+    enriched_messages = list(messages)
+    ctx_bits = []
+    if selected_binary:
+        ctx_bits.append(f"Selected binary: {selected_binary}")
+    if active_qdb_session:
+        ctx_bits.append(f"Active QDB session: {active_qdb_session}")
+    if ctx_bits and enriched_messages:
+        enriched_messages[-1] = {
+            **enriched_messages[-1],
+            "content": f"[Workspace Context: {' | '.join(ctx_bits)}]\n{enriched_messages[-1].get('content', '')}",
+        }
+
+    proto_env = meta.get("protocol_env", "")
+    proto = (os.environ.get(proto_env, "").strip().lower() if proto_env else "") or meta["protocol"]
+
+    try:
+        if proto in ("anthropic", "gemini"):
+            yield {"type": "status", "text": f"Thinking ({meta['label']})..."}
+            res = (
+                _chat_anthropic(mcp, enriched_messages, base_url=base_url, model=model, api_key=api_key)
+                if proto == "anthropic"
+                else _chat_gemini(mcp, enriched_messages, base_url=base_url, model=model, api_key=api_key)
+            )
+            for th in res.get("thinking") or []:
+                yield {"type": "thinking", "delta": th + "\n"}
+            for tc in res.get("tool_calls") or []:
+                yield {"type": "tool_result", **tc}
+            if res.get("reply"):
+                yield {"type": "content", "delta": res["reply"]}
+            yield {"type": "done", "reply": res.get("reply", "")}
+        else:
+            yield from _stream_openai_compatible(mcp, enriched_messages, base_url=base_url, model=model, api_key=api_key)
+    except Exception as exc:
+        yield {"type": "error", "error": str(exc)}
