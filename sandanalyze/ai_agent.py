@@ -354,7 +354,6 @@ def _chat_openai_compatible(
     base_url: str,
     model: str,
     api_key: str,
-    max_steps: int = 8,
 ) -> dict[str, Any]:
     tools_rpc = mcp.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     openai_tools = _mcp_tools_to_openai(tools_rpc["result"]["tools"])
@@ -368,7 +367,7 @@ def _chat_openai_compatible(
     tool_trace: list[dict[str, Any]] = []
     thinking_steps: list[str] = []
 
-    for _ in range(max_steps):
+    while True:
         payload: dict[str, Any] = {
             "model": model,
             "messages": convo,
@@ -430,7 +429,6 @@ def _chat_anthropic(
     base_url: str,
     model: str,
     api_key: str,
-    max_steps: int = 8,
 ) -> dict[str, Any]:
     tools_rpc = mcp.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     claude_tools = _mcp_tools_to_anthropic(tools_rpc["result"]["tools"])
@@ -449,7 +447,7 @@ def _chat_anthropic(
     tool_trace: list[dict[str, Any]] = []
     thinking_steps: list[str] = []
 
-    for _ in range(max_steps):
+    while True:
         payload = {
             "model": model,
             "max_tokens": 2048,
@@ -507,7 +505,6 @@ def _chat_gemini(
     base_url: str,
     model: str,
     api_key: str,
-    max_steps: int = 8,
 ) -> dict[str, Any]:
     tools_rpc = mcp.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     gemini_tools = _mcp_tools_to_gemini(tools_rpc["result"]["tools"])
@@ -520,7 +517,7 @@ def _chat_gemini(
     tool_trace: list[dict[str, Any]] = []
     thinking_steps: list[str] = []
 
-    for _ in range(max_steps):
+    while True:
         payload = {
             "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
             "contents": contents,
@@ -619,7 +616,6 @@ def _stream_openai_compatible(
     base_url: str,
     model: str,
     api_key: str,
-    max_steps: int = 8,
 ):
     """Stream thinking (`reasoning_content`/`reasoning`/`<think>`), MCP tool calls, and reply tokens live."""
     tools_rpc = mcp.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
@@ -632,8 +628,10 @@ def _stream_openai_compatible(
 
     convo = [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
 
-    for step in range(max_steps):
+    step = 0
+    while True:
         yield {"type": "status", "text": f"Thinking (step {step + 1})..." if step > 0 else "Thinking..."}
+        step += 1
         payload: dict[str, Any] = {
             "model": model,
             "messages": convo,
@@ -753,7 +751,9 @@ def _stream_openai_compatible(
                 }
             )
 
-    yield {"type": "done", "reply": "Reached maximum MCP tool call steps."}
+    note = f"\n\n*[Reached maximum {max_steps} MCP tool steps — type 'continue' / 'devam' to keep going.]*"
+    yield {"type": "content", "delta": note}
+    yield {"type": "done", "reply": note}
 
 
 def stream_ai_chat(mcp: SandAnalyzeMCP, payload: dict[str, Any]):
