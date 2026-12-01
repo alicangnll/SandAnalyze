@@ -1790,34 +1790,25 @@ function renderMemForensics(mf) {
     panes.processes.push(`<div class="activity-block"><div class="pane-head">Processes</div><pre>No processes recovered from this memory image.</pre></div>`);
   }
 
-  // --- TAB 3: Files (filescan browser + raw paths) ---
-  if (mf.file_tree && Object.keys(mf.file_tree).length) {
-    const folderEntries = Object.entries(mf.file_tree);
+  // --- TAB 3: Files (Linux-Style Dual-Pane File Manager) ---
+  const allFilePaths = mf.executable_paths || [];
+  if (allFilePaths.length) {
     panes.files.push(`
-      <div class="activity-block">
-        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <span>filescan — In-Memory File Browser (${s.file_count || 0} files in ${folderEntries.length} folders)</span>
-          <input type="text" id="mf-file-filter" placeholder="Filter files/folders..." style="width:200px;height:22px;font-size:11px;padding:1px 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;" />
+      <div class="lfm-shell" id="mf-lfm-shell">
+        <div class="lfm-toolbar">
+          <button type="button" class="btn-xs" id="lfm-up-btn" title="Parent directory (..)">..</button>
+          <button type="button" class="btn-xs" id="lfm-root-btn" title="Root directory">/</button>
+          <div class="lfm-breadcrumbs" id="lfm-breadcrumbs"></div>
+          <button type="button" class="btn-xs" id="lfm-all-btn" title="Toggle flat search across all files">All (${allFilePaths.length})</button>
+          <input type="text" id="mf-file-filter" placeholder="grep / filter..." style="width:170px;height:22px;font-size:11px;padding:1px 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;font-family:var(--mono);" />
         </div>
-        <div id="mf-file-browser" style="max-height:420px;overflow-y:auto;padding:8px 12px;font-family:var(--mono);font-size:11px;">
-          ${folderEntries.map(([dir, files]) => `
-            <details class="mf-dir-node" open style="margin-bottom:4px;">
-              <summary style="cursor:pointer;color:#93c5fd;">${escapeHtml(dir)} (${files.length})</summary>
-              <div style="padding-left:16px;color:var(--text);">
-                ${files.map((fn) => `<div class="mf-file-item" data-full="${escapeHtml((dir + "\\" + fn).toLowerCase())}">${escapeHtml(fn)}</div>`).join("")}
-              </div>
-            </details>`).join("")}
+        <div class="lfm-split">
+          <div class="lfm-tree" id="lfm-tree"></div>
+          <div class="lfm-main" id="lfm-main"></div>
         </div>
+        <div class="lfm-status" id="lfm-status"></div>
       </div>`);
-  }
-  if (mf.executable_paths?.length) {
-    panes.files.push(`
-      <div class="activity-block">
-        <div class="pane-head">filescan — All Referenced File Paths (${mf.executable_paths.length})</div>
-        <pre>${escapeHtml(mf.executable_paths.join("\n"))}</pre>
-      </div>`);
-  }
-  if (!panes.files.length) {
+  } else {
     panes.files.push(`<div class="activity-block"><div class="pane-head">In-Memory Files</div><pre>No file paths recovered from this memory image.</pre></div>`);
   }
 
@@ -1974,19 +1965,10 @@ function renderMemForensics(mf) {
     btn.addEventListener("click", () => switchMemForensicsTab(btn.dataset.mftab))
   );
 
-  // Live filter for in-memory file browser
-  $("#mf-file-filter")?.addEventListener("input", (e) => {
-    const q = (e.target.value || "").trim().toLowerCase();
-    $$("#mf-file-browser .mf-dir-node").forEach((det) => {
-      let anyMatch = false;
-      det.querySelectorAll(".mf-file-item").forEach((item) => {
-        const hit = !q || (item.dataset.full || "").includes(q);
-        item.classList.toggle("hidden", !hit);
-        if (hit) anyMatch = true;
-      });
-      det.classList.toggle("hidden", !anyMatch);
-    });
-  });
+  // Initialize Linux-Style Dual-Pane File Manager for filescan
+  if (allFilePaths.length && $("#mf-lfm-shell")) {
+    initLinuxFileManager(allFilePaths);
+  }
 
   // Double-click any process row in pstree / psscan to open the Process Inspector Modal
   $$(".mf-proc-row").forEach((row) =>
@@ -2033,6 +2015,231 @@ function renderMemForensics(mf) {
       }
     })
   );
+}
+
+function initLinuxFileManager(paths) {
+  // Build nested virtual FS tree from Windows or POSIX recovered paths
+  const root = { name: "/", path: "/", dirs: new Map(), files: [] };
+  const normSegments = (raw) => {
+    const clean = String(raw || "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
+    return clean.split("/").filter(Boolean);
+  };
+  const allFileObjs = [];
+  for (const raw of paths) {
+    const segs = normSegments(raw);
+    if (!segs.length) continue;
+    let cur = root;
+    for (let i = 0; i < segs.length - 1; i++) {
+      const s = segs[i];
+      if (!cur.dirs.has(s)) {
+        const p = cur.path === "/" ? `/${s}` : `${cur.path}/${s}`;
+        cur.dirs.set(s, { name: s, path: p, dirs: new Map(), files: [] });
+      }
+      cur = cur.dirs.get(s);
+    }
+    const fname = segs[segs.length - 1];
+    const ext = fname.includes(".") ? fname.split(".").pop().toLowerCase() : "";
+    const isExec = ["exe", "dll", "sys", "ocx", "bat", "ps1", "vbs", "sh", "py", "dylib", "so", "kext", "app"].includes(ext);
+    const fobj = { name: fname, ext: ext.toUpperCase() || "FILE", isExec, raw, dirPath: cur.path };
+    if (!cur.files.some((f) => f.name === fname)) cur.files.push(fobj);
+    allFileObjs.push(fobj);
+  }
+
+  const countSubtree = (node) => {
+    let total = node.files.length;
+    for (const d of node.dirs.values()) total += countSubtree(d);
+    return total;
+  };
+
+  const getNodeByPath = (p) => {
+    if (!p || p === "/") return root;
+    const segs = p.replace(/^\/+/, "").split("/").filter(Boolean);
+    let cur = root;
+    for (const s of segs) {
+      if (!cur.dirs.has(s)) return root;
+      cur = cur.dirs.get(s);
+    }
+    return cur;
+  };
+
+  // Start at root (or first single-child root like C: if there is only one top drive)
+  let currentPath = "/";
+  let showAllMode = false;
+  let filterQuery = "";
+
+  const treeEl = $("#lfm-tree");
+  const mainEl = $("#lfm-main");
+  const crumbsEl = $("#lfm-breadcrumbs");
+  const statusEl = $("#lfm-status");
+  const filterInput = $("#mf-file-filter");
+  const allBtn = $("#lfm-all-btn");
+
+  const renderTree = () => {
+    if (!treeEl) return;
+    const rows = [];
+    const walk = (node, depth) => {
+      const cnt = countSubtree(node);
+      const active = !showAllMode && currentPath === node.path;
+      const pad = depth * 12;
+      const caret = node.dirs.size ? "▾" : "·";
+      rows.push(`
+        <div class="lfm-tree-item${active ? " active" : ""}" data-path="${escapeHtml(node.path)}" style="padding-left:${6 + pad}px;" title="${escapeHtml(node.path)}">
+          <span class="muted">${caret}</span>
+          <span style="color:#93c5fd;">${escapeHtml(node.name === "/" ? "/" : `${node.name}/`)}</span>
+          <span class="lfm-tree-cnt">${cnt}</span>
+        </div>`);
+      const sortedDirs = Array.from(node.dirs.values()).sort((a, b) => a.name.localeCompare(b.name));
+      for (const child of sortedDirs) walk(child, depth + 1);
+    };
+    walk(root, 0);
+    treeEl.innerHTML = rows.join("");
+    treeEl.querySelectorAll(".lfm-tree-item").forEach((el) =>
+      el.addEventListener("click", () => {
+        showAllMode = false;
+        currentPath = el.dataset.path || "/";
+        render();
+      })
+    );
+  };
+
+  const renderBreadcrumbs = () => {
+    if (!crumbsEl) return;
+    if (showAllMode) {
+      crumbsEl.innerHTML = `<button type="button" class="lfm-crumb" data-path="/">/</button><span class="lfm-crumb-sep">&gt;</span><span class="muted">all recovered files (${allFileObjs.length})</span>`;
+    } else {
+      const segs = currentPath.replace(/^\/+/, "").split("/").filter(Boolean);
+      const parts = [`<button type="button" class="lfm-crumb" data-path="/">/</button>`];
+      let acc = "";
+      for (const s of segs) {
+        acc += `/${s}`;
+        parts.push(`<span class="lfm-crumb-sep">&gt;</span><button type="button" class="lfm-crumb" data-path="${escapeHtml(acc)}">${escapeHtml(s)}</button>`);
+      }
+      crumbsEl.innerHTML = parts.join("");
+    }
+    crumbsEl.querySelectorAll(".lfm-crumb").forEach((b) =>
+      b.addEventListener("click", () => {
+        showAllMode = false;
+        currentPath = b.dataset.path || "/";
+        render();
+      })
+    );
+  };
+
+  const renderMain = () => {
+    if (!mainEl) return;
+    const q = filterQuery.trim().toLowerCase();
+    const rows = [];
+    let dirCnt = 0;
+    let fileCnt = 0;
+
+    if (showAllMode || q) {
+      const hits = allFileObjs.filter((f) => !q || f.raw.toLowerCase().includes(q) || f.name.toLowerCase().includes(q));
+      fileCnt = hits.length;
+      for (const f of hits) {
+        const mode = f.isExec ? "-rwxr-xr-x" : "-rw-r--r--";
+        rows.push(`
+          <tr class="lfm-row lfm-file-row" data-raw="${escapeHtml(f.raw)}" title="Double-click to copy path">
+            <td class="lfm-mode">${mode}</td>
+            <td class="muted">${escapeHtml(f.ext)}</td>
+            <td class="${f.isExec ? "lfm-exec-name" : ""}">${escapeHtml(f.name)}</td>
+            <td class="muted">${escapeHtml(f.raw)}</td>
+          </tr>`);
+      }
+    } else {
+      const node = getNodeByPath(currentPath);
+      if (currentPath !== "/") {
+        const parentPath = currentPath.split("/").slice(0, -1).join("/") || "/";
+        rows.push(`
+          <tr class="lfm-row lfm-dir-row" data-path="${escapeHtml(parentPath)}">
+            <td class="lfm-mode">drwxr-xr-x</td>
+            <td class="muted">DIR</td>
+            <td class="lfm-dir-name">..</td>
+            <td class="muted">${escapeHtml(parentPath)}</td>
+          </tr>`);
+      }
+      const sortedDirs = Array.from(node.dirs.values()).sort((a, b) => a.name.localeCompare(b.name));
+      dirCnt = sortedDirs.length;
+      for (const d of sortedDirs) {
+        const subCnt = countSubtree(d);
+        rows.push(`
+          <tr class="lfm-row lfm-dir-row" data-path="${escapeHtml(d.path)}">
+            <td class="lfm-mode">drwxr-xr-x</td>
+            <td class="muted">DIR</td>
+            <td class="lfm-dir-name">${escapeHtml(d.name)}/</td>
+            <td class="muted">${subCnt} item(s)</td>
+          </tr>`);
+      }
+      const sortedFiles = [...node.files].sort((a, b) => a.name.localeCompare(b.name));
+      fileCnt = sortedFiles.length;
+      for (const f of sortedFiles) {
+        const mode = f.isExec ? "-rwxr-xr-x" : "-rw-r--r--";
+        rows.push(`
+          <tr class="lfm-row lfm-file-row" data-raw="${escapeHtml(f.raw)}" title="Double-click to copy path">
+            <td class="lfm-mode">${mode}</td>
+            <td class="muted">${escapeHtml(f.ext)}</td>
+            <td class="${f.isExec ? "lfm-exec-name" : ""}">${escapeHtml(f.name)}</td>
+            <td class="muted">${escapeHtml(f.raw)}</td>
+          </tr>`);
+      }
+    }
+
+    mainEl.innerHTML = `
+      <table class="lfm-table">
+        <thead><tr><th>Mode</th><th>Type</th><th>Name</th><th>Path / Info</th></tr></thead>
+        <tbody>${rows.join("") || `<tr><td colspan="4" class="muted" style="padding:12px;">(empty directory)</td></tr>`}</tbody>
+      </table>`;
+
+    mainEl.querySelectorAll(".lfm-dir-row").forEach((r) =>
+      r.addEventListener("click", () => {
+        showAllMode = false;
+        currentPath = r.dataset.path || "/";
+        render();
+      })
+    );
+    mainEl.querySelectorAll(".lfm-file-row").forEach((r) =>
+      r.addEventListener("dblclick", () => {
+        const rawPath = r.dataset.raw || "";
+        if (navigator.clipboard && rawPath) {
+          navigator.clipboard.writeText(rawPath).catch(() => {});
+        }
+        showToast(`Copied path: ${rawPath}`);
+      })
+    );
+
+    if (statusEl) {
+      statusEl.innerHTML = `<span>pwd: ${escapeHtml(showAllMode ? "/* (all)" : currentPath)}</span><span>${dirCnt} dir(s), ${fileCnt} file(s)</span>`;
+    }
+  };
+
+  const render = () => {
+    if (allBtn) allBtn.classList.toggle("active", showAllMode);
+    renderTree();
+    renderBreadcrumbs();
+    renderMain();
+  };
+
+  $("#lfm-up-btn")?.addEventListener("click", () => {
+    showAllMode = false;
+    if (currentPath !== "/") {
+      currentPath = currentPath.split("/").slice(0, -1).join("/") || "/";
+      render();
+    }
+  });
+  $("#lfm-root-btn")?.addEventListener("click", () => {
+    showAllMode = false;
+    currentPath = "/";
+    render();
+  });
+  allBtn?.addEventListener("click", () => {
+    showAllMode = !showAllMode;
+    render();
+  });
+  filterInput?.addEventListener("input", (e) => {
+    filterQuery = e.target.value || "";
+    renderMain();
+  });
+
+  render();
 }
 
 async function openMemProcessModal(procName, procOffset) {
