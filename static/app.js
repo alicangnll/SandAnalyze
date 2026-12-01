@@ -4451,32 +4451,60 @@ async function sendAiPrompt(promptText) {
   const empty = box.querySelector(".empty-line");
   if (empty) empty.remove();
 
-  // Live streaming containers: Thinking + Tool calls + Assistant Markdown reply
+  // Chronological live turn container: appends Thinking, Assistant text, and MCP tool calls in exact order
   const liveWrap = document.createElement("div");
   liveWrap.className = "ai-live-turn";
-  const thinkDet = document.createElement("details");
-  thinkDet.className = "ai-thinking";
-  thinkDet.open = true;
-  thinkDet.innerHTML = `<summary>Thinking...</summary><pre></pre>`;
-  const thinkSummary = thinkDet.querySelector("summary");
-  const thinkPre = thinkDet.querySelector("pre");
-  liveWrap.appendChild(thinkDet);
-
-  const toolsHost = document.createElement("div");
-  liveWrap.appendChild(toolsHost);
-
-  const msgDiv = document.createElement("div");
-  msgDiv.className = "ai-msg assistant hidden";
-  msgDiv.innerHTML = `<div class="ai-msg-role">assistant</div><div class="ai-md"></div>`;
-  const msgBody = msgDiv.querySelector(".ai-md");
-  liveWrap.appendChild(msgDiv);
+  const statusDet = document.createElement("details");
+  statusDet.className = "ai-thinking";
+  statusDet.open = true;
+  statusDet.innerHTML = `<summary>Thinking...</summary><pre></pre>`;
+  liveWrap.appendChild(statusDet);
   box.appendChild(liveWrap);
   box.scrollTop = box.scrollHeight;
 
+  let currentThinkDet = statusDet;
+  let currentThinkUsed = false;
+  let currentMsgDiv = null;
+  let currentMsgBody = null;
+  let currentMsgBuf = "";
   let fullReply = "";
-  let hasThinking = false;
   const usedTools = [];
   const toolCards = new Map();
+
+  function finalizeCurrentThink(label = "Thinking") {
+    if (!currentThinkDet) return;
+    if (currentThinkUsed) {
+      currentThinkDet.querySelector("summary").textContent = label;
+    } else {
+      currentThinkDet.remove();
+    }
+    currentThinkDet = null;
+    currentThinkUsed = false;
+  }
+
+  function ensureThinkBox(summaryText = "Thinking (live)...") {
+    if (!currentThinkDet) {
+      currentThinkDet = document.createElement("details");
+      currentThinkDet.className = "ai-thinking";
+      currentThinkDet.open = true;
+      currentThinkDet.innerHTML = `<summary>${escapeHtml(summaryText)}</summary><pre></pre>`;
+      liveWrap.appendChild(currentThinkDet);
+      currentThinkUsed = false;
+    }
+    return currentThinkDet;
+  }
+
+  function ensureMsgBox() {
+    if (!currentMsgDiv) {
+      currentMsgDiv = document.createElement("div");
+      currentMsgDiv.className = "ai-msg assistant";
+      currentMsgDiv.innerHTML = `<div class="ai-msg-role">assistant</div><div class="ai-md"></div>`;
+      currentMsgBody = currentMsgDiv.querySelector(".ai-md");
+      currentMsgBuf = "";
+      liveWrap.appendChild(currentMsgDiv);
+    }
+    return currentMsgBody;
+  }
 
   function wireCopyBtns(root) {
     root.querySelectorAll(".ai-md-copy-btn").forEach((btn) => {
@@ -4532,17 +4560,24 @@ async function sendAiPrompt(promptText) {
           continue;
         }
         if (evt.type === "status") {
-          thinkSummary.textContent = evt.text || "Thinking...";
+          const tb = ensureThinkBox(evt.text || "Thinking...");
+          if (!currentThinkUsed) tb.querySelector("summary").textContent = evt.text || "Thinking...";
         } else if (evt.type === "thinking") {
-          hasThinking = true;
-          thinkSummary.textContent = "Thinking (live)...";
-          thinkPre.textContent += evt.delta || "";
+          currentMsgDiv = null;
+          currentMsgBody = null;
+          const tb = ensureThinkBox("Thinking (live)...");
+          currentThinkUsed = true;
+          tb.querySelector("summary").textContent = "Thinking (live)...";
+          tb.querySelector("pre").textContent += evt.delta || "";
           box.scrollTop = box.scrollHeight;
         } else if (evt.type === "tool_start") {
+          finalizeCurrentThink("Thinking");
+          currentMsgDiv = null;
+          currentMsgBody = null;
           const det = document.createElement("details");
           det.className = "ai-tool-call";
           det.innerHTML = `<summary>MCP -> ${escapeHtml(evt.tool)}(${escapeHtml(JSON.stringify(evt.arguments || {}))}) [running...]</summary><pre>Executing...</pre>`;
-          toolsHost.appendChild(det);
+          liveWrap.appendChild(det);
           toolCards.set(`${evt.tool}:${toolCards.size}`, det);
           usedTools.push(evt.tool);
           box.scrollTop = box.scrollHeight;
@@ -4550,33 +4585,35 @@ async function sendAiPrompt(promptText) {
           const keys = [...toolCards.keys()].filter((k) => k.startsWith(`${evt.tool}:`));
           let det = keys.length ? toolCards.get(keys[keys.length - 1]) : null;
           if (!det) {
+            finalizeCurrentThink("Thinking");
+            currentMsgDiv = null;
+            currentMsgBody = null;
             det = document.createElement("details");
             det.className = "ai-tool-call";
-            toolsHost.appendChild(det);
+            liveWrap.appendChild(det);
             usedTools.push(evt.tool);
           }
           det.innerHTML = `<summary>MCP -> ${escapeHtml(evt.tool)}(${escapeHtml(JSON.stringify(evt.arguments || {}))})</summary><pre>${escapeHtml(evt.output || "")}</pre>`;
           box.scrollTop = box.scrollHeight;
         } else if (evt.type === "content") {
-          if (hasThinking) thinkSummary.textContent = "Thinking";
-          else thinkDet.classList.add("hidden");
+          finalizeCurrentThink("Thinking");
+          const bodyEl = ensureMsgBox();
+          currentMsgBuf += evt.delta || "";
           fullReply += evt.delta || "";
-          msgDiv.classList.remove("hidden");
-          msgBody.innerHTML = renderAiMarkdown(fullReply);
-          wireCopyBtns(msgBody);
+          bodyEl.innerHTML = renderAiMarkdown(currentMsgBuf);
+          wireCopyBtns(bodyEl);
           box.scrollTop = box.scrollHeight;
         } else if (evt.type === "error") {
           streamDone = true;
           try { await reader.cancel(); } catch {}
           throw new Error(evt.error || "Unknown AI error");
         } else if (evt.type === "done") {
-          if (hasThinking) thinkSummary.textContent = "Thinking";
-          else thinkDet.classList.add("hidden");
+          finalizeCurrentThink("Thinking");
           if (!fullReply && evt.reply) {
             fullReply = evt.reply;
-            msgDiv.classList.remove("hidden");
-            msgBody.innerHTML = renderAiMarkdown(fullReply);
-            wireCopyBtns(msgBody);
+            const bodyEl = ensureMsgBox();
+            bodyEl.innerHTML = renderAiMarkdown(fullReply);
+            wireCopyBtns(bodyEl);
           }
           streamDone = true;
           try { await reader.cancel(); } catch {}
@@ -4598,15 +4635,14 @@ async function sendAiPrompt(promptText) {
     }
   } catch (err) {
     if (err.name === "AbortError") {
-      thinkSummary.textContent = hasThinking ? "Thinking (stopped)" : "Stopped";
-      if (!hasThinking) thinkDet.classList.add("hidden");
-      msgDiv.classList.remove("hidden");
-      fullReply = (fullReply ? fullReply + "\n\n" : "") + "*Generation stopped by user.*";
-      msgBody.innerHTML = renderAiMarkdown(fullReply);
+      finalizeCurrentThink("Thinking (stopped)");
+      const bodyEl = ensureMsgBox();
+      currentMsgBuf = (currentMsgBuf ? currentMsgBuf + "\n\n" : "") + "*Generation stopped by user.*";
+      bodyEl.innerHTML = renderAiMarkdown(currentMsgBuf);
     } else {
-      thinkDet.classList.add("hidden");
-      msgDiv.classList.remove("hidden");
-      msgBody.innerHTML = renderAiMarkdown(`**Error:** ${err.message}`);
+      finalizeCurrentThink("Thinking");
+      const bodyEl = ensureMsgBox();
+      bodyEl.innerHTML = renderAiMarkdown(`**Error:** ${err.message}`);
     }
   } finally {
     aiAbortController = null;
