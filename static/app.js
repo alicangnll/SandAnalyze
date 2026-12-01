@@ -4425,38 +4425,86 @@ function renderSuperTimeline(tl, scopeFilename) {
 
 function renderSummary(r) {
   const hashes = r.hashes || {};
-  const pad = (lbl) => lbl.padEnd(15);
-  const hashLines = [
-    `${pad(t("sum.filename", "Filename"))} : ${r.filename}`,
-    `${pad(t("sum.size", "Size"))} : ${r.size} ${t("sum.bytes", "bytes")} (${formatBytes(r.size)})`,
-    `${pad(t("sum.format", "Format"))} : ${r.format || "—"} (${r.arch || "?"}${r.bits ? ` ${r.bits}-bit` : ""})`,
-    `${pad(t("sum.entry_point", "Entry Point"))} : ${r.entry_point || "—"}  |  ${t("sum.image_base", "ImageBase")}: ${r.image_base || "—"}`,
-    `${pad(t("sum.compile_time", "Compile Time"))} : ${r.compile_time || "—"}`,
-    `${pad(t("sum.subsystem", "Subsystem"))} : ${r.subsystem || "—"}`,
-    `${pad(t("sum.entropy", "Entropy"))} : ${r.entropy} (${translateEntropyStatus(r.entropy_profile?.status)})`,
-    ``,
-    `${pad("CRC32")} : ${hashes.crc32 || "—"}`,
-    `${pad("MD5")} : ${hashes.md5 || "—"}`,
-    `${pad("SHA1")} : ${hashes.sha1 || "—"}`,
-    `${pad("SHA256")} : ${hashes.sha256 || "—"}`,
-    `${pad("SHA512")} : ${hashes.sha512 || "—"}`,
-    `${pad("Imphash")} : ${r.imphash || "—"}`,
-  ];
-  const blocks = [
-    `<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.summary_hashes", "File Summary & Cryptographic Hashes"))}</div><pre>${escapeHtml(hashLines.join("\n"))}</pre></div>`,
+  const entVal = Number(r.entropy || 0);
+  const entColor = entVal >= 7.2 ? "#f87171" : entVal >= 6.5 ? "#fbbf24" : "#34d399";
+  const hashRows = [
+    ["CRC32", hashes.crc32 || "—"],
+    ["MD5", hashes.md5 || "—"],
+    ["SHA1", hashes.sha1 || "—"],
+    ["SHA256", hashes.sha256 || "—"],
+    ["SHA512", hashes.sha512 || "—"],
+    ["Imphash", r.imphash || "—"],
   ];
 
-  if (r.mitigations) {
-    const mitLines = Object.entries(r.mitigations)
-      .map(([k, v]) => `${k.padEnd(18)} : ${v ? t("sum.enabled", "ENABLED") : t("sum.disabled", "disabled")}`)
-      .join("\n");
-    blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.mitigations", "Security Mitigations (DllCharacteristics)"))}</div><pre>${escapeHtml(mitLines)}</pre></div>`);
+  const blocks = [
+    `<div class="activity-block">
+      <div class="pane-head">${escapeHtml(t("dyn.summary_hashes", "File Summary & Cryptographic Hashes"))}</div>
+      <div class="entropy-stats-row">
+        <div class="entropy-stat"><span class="k">${escapeHtml(t("sum.filename", "Filename"))}</span><span class="v mono">${escapeHtml(r.filename || "—")}</span></div>
+        <div class="entropy-stat"><span class="k">${escapeHtml(t("sum.size", "Size"))}</span><span class="v mono">${formatBytes(r.size)} <span class="muted">(${(r.size || 0).toLocaleString()} B)</span></span></div>
+        <div class="entropy-stat"><span class="k">${escapeHtml(t("sum.format", "Format"))}</span><span class="v">${escapeHtml(r.format || "—")} (${escapeHtml(r.arch || "?")}${r.bits ? ` ${r.bits}-bit` : ""})</span></div>
+        <div class="entropy-stat"><span class="k">${escapeHtml(t("sum.entry_point", "Entry Point"))} / Base</span><span class="v mono">${escapeHtml(r.entry_point || "—")} / ${escapeHtml(r.image_base || "—")}</span></div>
+        <div class="entropy-stat"><span class="k">${escapeHtml(t("sum.compile_time", "Compile Time"))}</span><span class="v">${escapeHtml(r.compile_time || "—")}</span></div>
+        <div class="entropy-stat"><span class="k">${escapeHtml(t("sum.subsystem", "Subsystem"))}</span><span class="v">${escapeHtml(r.subsystem || "—")}</span></div>
+        <div class="entropy-stat"><span class="k">${escapeHtml(t("sum.entropy", "Entropy"))}</span><span class="v mono" style="color:${entColor};">${escapeHtml(String(r.entropy ?? "—"))} <span class="muted">(${escapeHtml(translateEntropyStatus(r.entropy_profile?.status))})</span></span></div>
+      </div>
+      <table class="data-table" style="border-top:1px solid var(--border);">
+        <thead><tr><th style="width:110px;">Hash</th><th>Digest (click any row to copy)</th></tr></thead>
+        <tbody>
+          ${hashRows.map(([k, v]) => `
+            <tr class="hash-copy-row" data-copy="${escapeHtml(v)}" data-label="${escapeHtml(k)}" title="Click to copy ${escapeHtml(k)}">
+              <td class="mono muted">${escapeHtml(k)}</td>
+              <td class="mono hash-val">${escapeHtml(v)}</td>
+            </tr>`).join("")}
+        </tbody>
+      </table>
+    </div>`,
+  ];
+
+  if (r.mitigations && Object.keys(r.mitigations).length) {
+    const entries = Object.entries(r.mitigations);
+    const enabledCnt = entries.filter(([, v]) => Boolean(v)).length;
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>${escapeHtml(t("dyn.mitigations", "Security Mitigations (DllCharacteristics)"))}</span>
+          <span class="fa-badge ${enabledCnt >= Math.ceil(entries.length / 2) ? "sev-info" : "sev-medium"}">${enabledCnt} / ${entries.length} ${escapeHtml(t("sum.enabled", "ENABLED"))}</span>
+        </div>
+        <div class="mit-grid">
+          ${entries.map(([k, v]) => `
+            <div class="mit-card ${v ? "mit-on" : "mit-off"}">
+              <span class="mono">${escapeHtml(k)}</span>
+              <span class="mit-pill ${v ? "on" : "off"}">${escapeHtml(v ? t("sum.enabled", "ENABLED") : t("sum.disabled", "DISABLED"))}</span>
+            </div>`).join("")}
+        </div>
+      </div>`);
   }
 
   if (r.version_info && Object.keys(r.version_info).length) {
-    blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.version_info", "Version Info (VS_VERSIONINFO)"))}</div><pre>${escapeHtml(JSON.stringify(r.version_info, null, 2))}</pre></div>`);
+    const vEntries = Object.entries(r.version_info);
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">${escapeHtml(t("dyn.version_info", "Version Info (VS_VERSIONINFO)"))} (${vEntries.length})</div>
+        <div class="env-grid">
+          ${vEntries.map(([k, v]) => `
+            <div class="env-item">
+              <span class="env-key">${escapeHtml(k)}</span>
+              <span class="env-val">${escapeHtml(typeof v === "object" ? JSON.stringify(v) : String(v))}</span>
+            </div>`).join("")}
+        </div>
+      </div>`);
   }
-  $("#insp-summary-body").innerHTML = blocks.join("");
+
+  const host = $("#insp-summary-body");
+  host.innerHTML = blocks.join("");
+  host.querySelectorAll(".hash-copy-row").forEach((row) =>
+    row.addEventListener("click", () => {
+      const val = row.dataset.copy || "";
+      if (!val || val === "—") return;
+      if (navigator.clipboard) navigator.clipboard.writeText(val).catch(() => {});
+      showToast(`Copied ${row.dataset.label}: ${val.slice(0, 32)}${val.length > 32 ? "..." : ""}`);
+    })
+  );
 }
 
 function renderSignatures(r) {

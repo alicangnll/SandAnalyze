@@ -3214,3 +3214,73 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   word-break: break-all;
   line-height: 1.35;
 }
+
+/* File Summary Hashes & Security Mitigations Grid */
+.mit-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 6px;
+  padding: 8px 10px;
+}
+
+.mit-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-strong);
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.mit-card.mit-on {
+  border-left-color: #34d399;
+  background: rgba(52, 211, 153, 0.04);
+}
+
+.mit-card.mit-off {
+  border-left-color: #52525b;
+}
+
+.mit-pill {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 2px;
+  letter-spacing: 0.04em;
+}
+
+.mit-pill.on {
+  color: #6ee7b7;
+  background: rgba(52, 211, 153, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.32);
+}
+
+.mit-pill.off {
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+}
+
+.hash-copy-row {
+  cursor: pointer;
+}
+
+.hash-copy-row:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.hash-copy-row .hash-val {
+  word-break: break-all;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  text-decoration-color: rgba(147, 197, 253, 0.45);
+}
+
+.hash-copy-row:hover .hash-val {
+  color: #93c5fd;
+}
