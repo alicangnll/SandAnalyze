@@ -3284,3 +3284,55 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
 .hash-copy-row:hover .hash-val {
   color: #93c5fd;
 }
+
+/* GitHub Auto-Update Notification Pill */
+.version-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+.version-btn:hover {
+  border-color: var(--border-hi);
+  color: var(--text);
+}
+.update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 2px 8px;
+  border-radius: 4px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fbbf24;
+  font-family: var(--mono);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+.update-pill.upgraded {
+  background: rgba(52, 211, 153, 0.12);
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #34d399;
+}
+.update-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.update-pill-btn {
+  background: rgba(245, 158, 11, 0.22) !important;
+  border-color: rgba(245, 158, 11, 0.55) !important;
+  color: #fde68a !important;
+  font-weight: 600;
+}
+.update-pill-btn:hover {
+  background: rgba(245, 158, 11, 0.36) !important;
+}
+.update-pill.upgraded .update-pill-btn {
+  background: rgba(52, 211, 153, 0.22) !important;
+  border-color: rgba(52, 211, 153, 0.55) !important;
+  color: #a7f3d0 !important;
+}

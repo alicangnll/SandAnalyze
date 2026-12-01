@@ -874,6 +874,368 @@ def _walk_process_dlllist(path: str, cr3: int, peb: int, mode: str, max_dlls: in
     return dlls
 
 
+def _read_vmem_tolerant(f, fsize: int, cr3: int, vaddr: int, size: int, mode: str) -> tuple[bytes, int, int]:
+    """Read virtual memory across pages, zero-filling paged-out pages and tracking mapped/total page counts."""
+    out = bytearray()
+    cur = vaddr
+    rem = size
+    mapped = 0
+    total = 0
+    while rem > 0:
+        total += 1
+        take = min(rem, 0x1000 - (cur & 0xFFF))
+        if mode == "x64":
+            paddr = _vtop_x64(f, fsize, cr3, cur)
+        elif mode == "pae":
+            paddr = _vtop_x86_pae(f, fsize, cr3, cur)
+        else:
+            paddr = _vtop_x86(f, fsize, cr3, cur)
+        if paddr is not None and paddr + take <= fsize:
+            f.seek(paddr)
+            chunk = f.read(take)
+            if len(chunk) == take:
+                out.extend(chunk)
+                mapped += 1
+            else:
+                out.extend(b"\x00" * take)
+        else:
+            out.extend(b"\x00" * take)
+        cur += take
+        rem -= take
+    return bytes(out), mapped, total
+
+
+def _disasm_preview(code: bytes, va: int, is64: bool, max_insns: int = 8) -> list[str]:
+    """Disassemble a short code snippet via Capstone without any keyword matching."""
+    try:
+        import capstone
+        md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64 if is64 else capstone.CS_MODE_32)
+        out: list[str] = []
+        for ins in md.disasm(code[:64], va):
+            out.append(f"0x{ins.address:x}: {ins.mnemonic} {ins.op_str}".strip())
+            if len(out) >= max_insns:
+                break
+        return out
+    except Exception:
+        return []
+
+
+def _scan_process_malfind(
+    path: str,
+    cr3: int,
+    peb: int,
+    mode: str,
+    loaded_dlls: list[dict[str, Any]],
+    max_hits: int = 16,
+) -> list[dict[str, Any]]:
+    """Hardware Page-Table `malfind` (Volatility-style): walks real x86/PAE/x64 user-space PTEs
+    outside `PEB.Ldr` module ranges to detect Reflective DLL Injection, Process Hollowing
+    (unbacked MZ/PE headers), and RWX executable shellcode stubs (verified via Capstone).
+    """
+    hits: list[dict[str, Any]] = []
+    if not cr3:
+        return hits
+    file_size = os.path.getsize(path)
+    m_low = mode.lower()
+    is64 = m_low == "x64"
+
+    # Build sorted list of backed module VA ranges from PEB.Ldr
+    backed: list[tuple[int, int]] = []
+    for d in loaded_dlls or []:
+        try:
+            b = int(d["base"], 16)
+            sz = max(0x1000, int(d.get("size") or 0x1000))
+            backed.append((b, b + sz))
+        except Exception:
+            continue
+
+    def _is_backed(va: int) -> bool:
+        if 0x7FF00000 <= va < 0x80000000:
+            return True  # PEB / TEB / SharedUserData
+        for lo, hi in backed:
+            if lo <= va < hi:
+                return True
+        return False
+
+    def _inspect_page(f, va: int, pa: int, is_rwx: bool, perms: str) -> None:
+        if len(hits) >= max_hits or pa + 0x100 > file_size or _is_backed(va):
+            return
+        f.seek(pa)
+        head = f.read(0x200)
+        if not head or head[:16] == b"\x00" * 16:
+            return
+
+        # Case 1: Unbacked In-Memory PE (Reflective DLL Injection / Process Hollowing)
+        if head[:2] == b"MZ" and len(head) >= 0x40:
+            lfanew = struct.unpack_from("<I", head, 0x3C)[0]
+            if 0x40 <= lfanew <= 0x1E0 and lfanew + 24 <= len(head) and head[lfanew:lfanew + 4] == b"PE\x00\x00":
+                mach = struct.unpack_from("<H", head, lfanew + 4)[0]
+                if mach in (0x014C, 0x8664):
+                    nsec = struct.unpack_from("<H", head, lfanew + 6)[0]
+                    hits.append({
+                        "va": f"0x{va:x}",
+                        "pa": f"0x{pa:x}",
+                        "perms": perms,
+                        "kind": "Unbacked In-Memory PE (Reflective DLL / Hollowed Image)",
+                        "severity": "high",
+                        "detail": f"Valid PE header ({'x64' if mach == 0x8664 else 'x86'}, {nsec} sections) mapped outside PEB.Ldr module list.",
+                        "disasm": [],
+                        "hex": head[:48].hex(),
+                        "can_dump": True,
+                    })
+                    return
+
+        # Case 2: Genuine Hardware RWX (W=1, NX=0) Unbacked Executable Shellcode / PIC Stub
+        if is_rwx and (va & 0xFFFF) == 0:
+            # Avoid zero-filled or ASCII-text data pages; require valid Capstone instruction sequence
+            nz = sum(1 for b in head[:64] if b not in (0, 0x90, 0xCC, 0xFF))
+            if nz >= 16:
+                insns = _disasm_preview(head[:64], va, is64, max_insns=8)
+                # Filter out trivial zero-byte `add byte ptr [eax], al` noise
+                real_insns = [i for i in insns if "add byte ptr [eax], al" not in i and "add byte ptr [rax], al" not in i]
+                if len(real_insns) >= 6:
+                    hits.append({
+                        "va": f"0x{va:x}",
+                        "pa": f"0x{pa:x}",
+                        "perms": perms,
+                        "kind": "Executable RWX Unbacked Code (Shellcode / Injected Stub)",
+                        "severity": "high",
+                        "detail": f"Hardware RWX (W=1, NX=0) user-space page outside PEB.Ldr containing {len(real_insns)} valid x86/x64 instructions.",
+                        "disasm": real_insns[:6],
+                        "hex": head[:48].hex(),
+                        "can_dump": False,
+                    })
+
+    with open(path, "rb") as f:
+        if m_low == "x86":
+            pd_base = cr3 & 0xFFFFF000
+            if pd_base + 0x1000 > file_size:
+                return hits
+            f.seek(pd_base)
+            pd = struct.unpack("<512I", f.read(2048))  # User space: 0x00000000 - 0x7FFFFFFF
+            for pdi, pde in enumerate(pd):
+                if len(hits) >= max_hits:
+                    break
+                if not (pde & 1) or not (pde & 4):  # Present + User
+                    continue
+                if pde & 0x80:  # 4MB large page
+                    pa = pde & 0xFFC00000
+                    _inspect_page(f, pdi << 22, pa, False, "RWX(4M)" if (pde & 2) else "RX(4M)")
+                    continue
+                pt_base = pde & 0xFFFFF000
+                if pt_base + 0x1000 > file_size:
+                    continue
+                f.seek(pt_base)
+                pt = struct.unpack("<1024I", f.read(4096))
+                for pti, pte in enumerate(pt):
+                    if len(hits) >= max_hits:
+                        break
+                    if not (pte & 1) or not (pte & 4):
+                        continue
+                    va = (pdi << 22) | (pti << 12)
+                    if va < 0x10000:
+                        continue
+                    pa = pte & 0xFFFFF000
+                    _inspect_page(f, va, pa, False, "RW" if (pte & 2) else "R")
+
+        elif m_low == "pae":
+            pdpt_base = cr3 & 0xFFFFFFE0
+            if pdpt_base + 32 > file_size:
+                return hits
+            f.seek(pdpt_base)
+            pdpt = struct.unpack("<4Q", f.read(32))
+            for pdpti in range(2):  # User space: 0x00000000 - 0x7FFFFFFF
+                if len(hits) >= max_hits or not (pdpt[pdpti] & 1):
+                    continue
+                pd_base = pdpt[pdpti] & 0xFFFFFFFFF000
+                if pd_base + 0x1000 > file_size:
+                    continue
+                f.seek(pd_base)
+                pd = struct.unpack("<512Q", f.read(4096))
+                for pdi, pde in enumerate(pd):
+                    if len(hits) >= max_hits:
+                        break
+                    if not (pde & 1) or not (pde & 4):
+                        continue
+                    if pde & 0x80:  # 2MB large page
+                        nx = bool(pde >> 63)
+                        rw = bool(pde & 2)
+                        va = (pdpti << 30) | (pdi << 21)
+                        pa = pde & 0xFFFFFFE00000
+                        _inspect_page(f, va, pa, (rw and not nx), ("RW" if rw else "R") + ("" if nx else "X"))
+                        continue
+                    pt_base = pde & 0xFFFFFFFFF000
+                    if pt_base + 0x1000 > file_size:
+                        continue
+                    f.seek(pt_base)
+                    pt = struct.unpack("<512Q", f.read(4096))
+                    for pti, pte in enumerate(pt):
+                        if len(hits) >= max_hits:
+                            break
+                        if not (pte & 1) or not (pte & 4):
+                            continue
+                        va = (pdpti << 30) | (pdi << 21) | (pti << 12)
+                        if va < 0x10000:
+                            continue
+                        nx = bool(pte >> 63)
+                        rw = bool(pte & 2)
+                        pa = pte & 0xFFFFFFFFF000
+                        _inspect_page(f, va, pa, (rw and not nx), ("RW" if rw else "R") + ("" if nx else "X"))
+
+        elif m_low == "x64":
+            pml4_base = cr3 & 0xFFFFFFFFF000
+            if pml4_base + 0x1000 > file_size:
+                return hits
+            f.seek(pml4_base)
+            pml4 = struct.unpack("<256Q", f.read(2048))  # Lower half = user space
+            pages_checked = 0
+            for i4, e4 in enumerate(pml4):
+                if len(hits) >= max_hits or pages_checked > 40000:
+                    break
+                if not (e4 & 1) or not (e4 & 4):
+                    continue
+                pdpt_base = e4 & 0xFFFFFFFFF000
+                if pdpt_base + 0x1000 > file_size:
+                    continue
+                f.seek(pdpt_base)
+                pdpt = struct.unpack("<512Q", f.read(4096))
+                for i3, e3 in enumerate(pdpt):
+                    if len(hits) >= max_hits or pages_checked > 40000:
+                        break
+                    if not (e3 & 1) or not (e3 & 4) or (e3 & 0x80):
+                        continue
+                    pd_base = e3 & 0xFFFFFFFFF000
+                    if pd_base + 0x1000 > file_size:
+                        continue
+                    f.seek(pd_base)
+                    pd = struct.unpack("<512Q", f.read(4096))
+                    for i2, e2 in enumerate(pd):
+                        if len(hits) >= max_hits or pages_checked > 40000:
+                            break
+                        if not (e2 & 1) or not (e2 & 4) or (e2 & 0x80):
+                            continue
+                        pt_base = e2 & 0xFFFFFFFFF000
+                        if pt_base + 0x1000 > file_size:
+                            continue
+                        f.seek(pt_base)
+                        pt = struct.unpack("<512Q", f.read(4096))
+                        for i1, e1 in enumerate(pt):
+                            pages_checked += 1
+                            if len(hits) >= max_hits or pages_checked > 40000:
+                                break
+                            if not (e1 & 1) or not (e1 & 4):
+                                continue
+                            va = (i4 << 39) | (i3 << 30) | (i2 << 21) | (i1 << 12)
+                            if va < 0x10000:
+                                continue
+                            nx = bool(e1 >> 63)
+                            rw = bool(e1 & 2)
+                            pa = e1 & 0xFFFFFFFFF000
+                            _inspect_page(f, va, pa, (rw and not nx), ("RW" if rw else "R") + ("" if nx else "X"))
+    return hits
+
+
+def dump_process_pe(
+    path: str,
+    offset: int | None = None,
+    name: str | None = None,
+    base_va: int | None = None,
+) -> tuple[str, bytes, dict[str, Any]]:
+    """Live Volatility-style `procdump` / `dlldump`: reconstruct a PE executable or DLL directly
+    from a process's virtual address space via hardware CR3 page tables.
+    """
+    mf = analyze_memory_image(path, max_scan_mb=64)
+    target = None
+    for p in mf.get("processes", []):
+        if offset is not None and p.get("offset_int") == offset:
+            target = p
+            break
+    if target is None and name:
+        low = name.strip().lower()
+        target = next((p for p in mf.get("processes", []) if p["name"].lower() == low or low in p["name"].lower()), None)
+    if not target or not target.get("cr3") or not target.get("peb"):
+        raise ValueError("Target process has no resolved CR3/PEB for live memory reconstruction.")
+
+    cr3 = int(target["cr3"], 16)
+    peb = int(target["peb"], 16)
+    mode = (target.get("paging_mode") or ("x64" if mf.get("bits") == 64 else "x86")).lower()
+    is64 = mode == "x64"
+    file_size = os.path.getsize(path)
+
+    with open(path, "rb") as f:
+        if base_va is None:
+            peb_b = _read_vmem(f, file_size, cr3, peb, 0x20, mode)
+            if not peb_b:
+                raise ValueError("Could not read process PEB via CR3 page tables.")
+            base_va = struct.unpack_from("<Q" if is64 else "<I", peb_b, 0x10 if is64 else 0x08)[0]
+        if not base_va or base_va < 0x10000:
+            raise ValueError(f"Invalid ImageBaseAddress: {hex(base_va or 0)}")
+
+        hdr = _read_vmem(f, file_size, cr3, base_va, 0x1000, mode)
+        if not hdr or hdr[:2] != b"MZ":
+            raise ValueError(f"No MZ header mapped at VA 0x{base_va:x} (may be paged out).")
+        lfanew = struct.unpack_from("<I", hdr, 0x3C)[0]
+        if lfanew + 24 > len(hdr) or hdr[lfanew:lfanew + 4] != b"PE\x00\x00":
+            raise ValueError(f"Invalid PE signature at VA 0x{base_va:x} + 0x{lfanew:x}.")
+
+        num_sec = struct.unpack_from("<H", hdr, lfanew + 6)[0]
+        opt_sz = struct.unpack_from("<H", hdr, lfanew + 20)[0]
+        opt_off = lfanew + 24
+        size_of_headers = struct.unpack_from("<I", hdr, opt_off + 60)[0] if opt_off + 64 <= len(hdr) else 0x1000
+        size_of_headers = max(0x400, min(size_of_headers, 0x4000))
+        sec_off = opt_off + opt_sz
+
+        sections: list[tuple[str, int, int, int, int]] = []
+        max_raw_end = size_of_headers
+        for i in range(min(num_sec, 48)):
+            so = sec_off + i * 40
+            if so + 40 > len(hdr):
+                break
+            sname = hdr[so:so + 8].split(b"\x00", 1)[0].decode("ascii", errors="replace")
+            vsize, vaddr, rsize, roff = struct.unpack_from("<IIII", hdr, so + 8)
+            sec_len = min(max(rsize, vsize), 16 * 1024 * 1024)
+            if roff and sec_len:
+                max_raw_end = max(max_raw_end, roff + sec_len)
+            sections.append((sname, vaddr, vsize, roff, rsize))
+
+        # Cap reconstructed binary at 24 MB for safety
+        total_out = min(max_raw_end, 24 * 1024 * 1024)
+        out = bytearray(total_out)
+        hdr_full, m_hdr, t_hdr = _read_vmem_tolerant(f, file_size, cr3, base_va, min(size_of_headers, total_out), mode)
+        out[:len(hdr_full)] = hdr_full
+
+        total_mapped = m_hdr
+        total_pages = t_hdr
+        for _sname, vaddr, vsize, roff, rsize in sections:
+            copy_sz = min(rsize or vsize, 16 * 1024 * 1024)
+            if not copy_sz or roff >= total_out:
+                continue
+            copy_sz = min(copy_sz, total_out - roff)
+            sec_bytes, mp, tp = _read_vmem_tolerant(f, file_size, cr3, base_va + vaddr, copy_sz, mode)
+            out[roff:roff + len(sec_bytes)] = sec_bytes
+            total_mapped += mp
+            total_pages += tp
+
+    clean_proc = re.sub(r"[^A-Za-z0-9_.-]+", "_", target["name"])
+    ext = ".dll" if base_va >= 0x10000000 else ".exe"
+    if clean_proc.lower().endswith((".exe", ".dll")):
+        base_stem = clean_proc.rsplit(".", 1)[0]
+    else:
+        base_stem = clean_proc
+    out_name = f"procdump_pid{target.get('pid')}_{base_stem}_0x{base_va:x}{ext}"
+    meta = {
+        "process": target["name"],
+        "pid": target.get("pid"),
+        "base_va": f"0x{base_va:x}",
+        "paging_mode": mode.upper(),
+        "sections": len(sections),
+        "pages_mapped": total_mapped,
+        "pages_total": total_pages,
+        "size": len(out),
+    }
+    return out_name, bytes(out), meta
+
+
 def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
     """Run Volatility-style memory forensics plugins across the full RAM dump via fast chunked scanning."""
     if not os.path.isfile(path):
@@ -1799,24 +2161,28 @@ def inspect_memory_process(path: str, offset: int | None = None, name: str | Non
     parent = next((p for p in mf.get("processes", []) if ppid is not None and p.get("pid") == ppid), None)
     children = [p for p in mf.get("processes", []) if pid is not None and p.get("ppid") == pid]
 
-    # Walk real PEB.Ldr -> InLoadOrderModuleList (Volatility `dlllist`) when CR3 & PEB are known!
+    # Walk real PEB.Ldr -> InLoadOrderModuleList (Volatility `dlllist`) + hardware page-table `malfind`!
     loaded_dlls: list[dict[str, Any]] = []
+    malfind_hits: list[dict[str, Any]] = []
     if target and target.get("cr3") and target.get("peb"):
+        cr3_val = int(target["cr3"], 16)
+        peb_val = int(target["peb"], 16)
+        pmode = target.get("paging_mode") or ("x64" if mf.get("bits") == 64 else "x86")
         try:
-            loaded_dlls = _walk_process_dlllist(
-                path,
-                int(target["cr3"], 16),
-                int(target["peb"], 16),
-                target.get("paging_mode") or ("x64" if mf.get("bits") == 64 else "x86"),
-            )
+            loaded_dlls = _walk_process_dlllist(path, cr3_val, peb_val, pmode)
         except Exception:
             loaded_dlls = []
+        try:
+            malfind_hits = _scan_process_malfind(path, cr3_val, peb_val, pmode, loaded_dlls)
+        except Exception:
+            malfind_hits = []
 
     return {
         "process": target or {"name": pname, "offset": f"0x{off:x}", "pid": pid, "ppid": ppid},
         "parent": {"name": parent["name"], "pid": parent.get("pid"), "offset": parent["offset"]} if parent else None,
         "children": [{"name": c["name"], "pid": c.get("pid"), "offset": c["offset"]} for c in children[:20]],
         "loaded_dlls": loaded_dlls,
+        "malfind": malfind_hits,
         "related_files": related_files,
         "related_cmdlines": related_cmds,
         "local_strings": local_strings,
