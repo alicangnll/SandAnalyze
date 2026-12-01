@@ -6,13 +6,17 @@ activity, memory maps, dynamic strings, and execution statistics) alongside live
 
 from __future__ import annotations
 
-import json
 import os
+import sys
+
+sys.dont_write_bytecode = True
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
+import json
 import platform
 import shlex
 import shutil
 import struct
-import sys
 import time
 from collections import defaultdict
 from typing import Any
