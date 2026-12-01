@@ -3042,3 +3042,26 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   font-size: 10.5px;
   color: var(--muted);
 }
+
+/* Dotted underline affordance for clickable RAM Forensics rows & items */
+.mf-proc-row td.mono:not(.muted),
+.mf-mod-row td.mono:not(.muted),
+.lfm-dir-row .lfm-dir-name,
+.lfm-file-row td:nth-child(3) {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  text-decoration-color: rgba(147, 197, 253, 0.55);
+}
+
+.mf-proc-row:hover td.mono:not(.muted),
+.mf-mod-row:hover td.mono:not(.muted),
+.lfm-dir-row:hover .lfm-dir-name,
+.lfm-file-row:hover td:nth-child(3) {
+  color: #93c5fd;
+  text-decoration-color: #93c5fd;
+}
+
+.mf-proc-row:hover,
+.mf-mod-row:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
