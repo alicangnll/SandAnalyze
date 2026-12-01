@@ -33,12 +33,13 @@ MEM_IMAGE_EXTS = {".raw", ".mem", ".vmem", ".dmp", ".lime", ".dd", ".ram"}
 _URL_RE = re.compile(r"(?:https?|ftp|wss?|tcp|smb)://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]{4,200}", re.I)
 _ONION_RE = re.compile(r"\b[a-z2-7]{16,56}\.onion\b", re.I)
 _IP_PORT_RE = re.compile(r"(?<![0-9.])((?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3})(?::(\d{1,5}))?(?![0-9.])")
+# Tool-name-free CLI invocation grammar: matches ANY executable or path followed by CLI flags/arguments
 _CMDLINE_RE = re.compile(
-    r"(?<![A-Za-z0-9_/.\\-])(?:(?:cmd\.exe|powershell(?:\.exe)?|pwsh(?:\.exe)?|wscript(?:\.exe)?|cscript(?:\.exe)?|mshta(?:\.exe)?|rundll32(?:\.exe)?|regsvr32(?:\.exe)?|certutil(?:\.exe)?|bitsadmin(?:\.exe)?|schtasks(?:\.exe)?|netsh(?:\.exe)?|icacls(?:\.exe)?|vssadmin(?:\.exe)?|wbadmin(?:\.exe)?|bcdedit(?:\.exe)?|attrib(?:\.exe)?|taskkill(?:\.exe)?|reg(?:\.exe)?\s+add|net(?:\.exe)?\s+user|curl(?:\.exe)?|wget(?:\.exe)?|bash|python3?)\s+[-/\\\"'A-Za-z0-9_.][^\x00\r\n]{2,180})",
+    r"(?<![A-Za-z0-9_/.\\-])(?:\"?(?:[A-Za-z]:\\|\\\\|\\SystemRoot\\|/(?:usr|bin|sbin|tmp|var|opt|home|Users|Applications)/)?[@A-Za-z0-9_.\-\\/:]{2,110}\.(?:exe|bat|cmd|ps1|vbs|js|sh|py|bin|elf|com|scr)\"?\s+(?:[-/][A-Za-z0-9?]|\"[^\"]{2,80}\"|https?://|\\\\)[^\x00\r\n]{1,160})",
     re.I,
 )
 _WIN_EXE_PATH_RE = re.compile(
-    r"(?:[A-Za-z]:\\|\\Device\\HarddiskVolume\d+\\|\\SystemRoot\\)[^\x00\r\n\"'<>|]{3,160}\.(?:exe|dll|sys|ps1|bat|vbs|wnry|doc|docx|pdf|zip|tmp|dat)",
+    r"(?:[A-Za-z]:\\|\\Device\\HarddiskVolume\d+\\|\\SystemRoot\\)[^\x00\r\n\"'<>|]{3,160}\.[A-Za-z0-9]{1,8}\b",
     re.I,
 )
 _POSIX_FILE_PATH_RE = re.compile(
@@ -277,12 +278,9 @@ _HYPERVISOR_MARKERS = [
 ]
 _LINUX_BANNER_RE = re.compile(rb"Linux version \d+\.\d+[^\x00\r\n]{4,160}")
 _DARWIN_BANNER_RE = re.compile(rb"Darwin Kernel Version \d+\.\d+[^\x00\r\n]{4,160}")
-_SECRET_PATTERNS = [
-    ("private_key", re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
-    ("aws_access_key", re.compile(rb"AKIA[0-9A-Z]{16}")),
-    ("bearer_token", re.compile(rb"Authorization:\s*Bearer\s+[A-Za-z0-9._\-]{16,120}")),
-    ("powershell_encoded", re.compile(rb"(?i)powershell(?:\.exe)?[^\x00\r\n]{0,40}-e(?:nc(?:odedcommand)?)?\s+[A-Za-z0-9+/=]{16,}")),
-]
+# Structural RFC 7468 PEM cryptographic framing only (no vendor-specific secret regexes)
+_PEM_KEY_RE = re.compile(rb"-----BEGIN [A-Z0-9 ]{3,32}PRIVATE KEY-----")
+_OPAQUE_ASSIGN_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_.-]{2,28})\s*[:=]\s*([A-Za-z0-9+/=_\-]{28,128})\b")
 
 
 def detect_memory_image(path: str, head: bytes | None = None) -> dict[str, Any]:
@@ -1209,14 +1207,13 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
                         if len(hives) >= 32:
                             break
 
-            # Secret / ransomware markers across full RAM
-            for label, pat in _SECRET_PATTERNS:
-                if label not in seen_alert_types:
-                    m = pat.search(chunk)
-                    if m:
-                        seen_alert_types.add(label)
-                        snippet = m.group(0).decode("ascii", errors="replace")[:90]
-                        alerts.append({"severity": "high", "type": label, "detail": f"@ 0x{base_off + m.start():x}: {snippet}"})
+            # RFC 7468 PEM private key structural framing across full RAM
+            if "pem_private_key" not in seen_alert_types and b"PRIVATE KEY-----" in chunk:
+                m_pk = _PEM_KEY_RE.search(chunk)
+                if m_pk:
+                    seen_alert_types.add("pem_private_key")
+                    snippet = m_pk.group(0).decode("ascii", errors="replace")[:90]
+                    alerts.append({"severity": "high", "type": "structural:pem_private_key", "detail": f"@ 0x{base_off + m_pk.start():x}: {snippet}"})
 
             # Quick .onion scan across full RAM (with exact offset & context snippet)
             if b".onion" in chunk:

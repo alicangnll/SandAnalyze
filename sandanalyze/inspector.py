@@ -1828,10 +1828,29 @@ def inspect_binary(path: str) -> dict[str, Any]:
             result["parse_warning"] = f"APK/ZIP/UFED parse warning: {exc}"
     else:
         from sandanalyze.memory_forensics import analyze_memory_image, detect_memory_image
+        from sandanalyze.pcap_analyzer import analyze_pcap_file, detect_pcap_file
         from sandanalyze.ufed_analyzer import analyze_ufed_image, detect_ufed_image
 
-        ufed_det = detect_ufed_image(path, head=data[:4096])
-        if ufed_det["is_ufed"]:
+        pcap_det = detect_pcap_file(path, head=data[:16])
+        ufed_det = detect_ufed_image(path, head=data[:4096]) if not pcap_det["is_pcap"] else {"is_ufed": False}
+        if pcap_det["is_pcap"]:
+            pc = analyze_pcap_file(path)
+            result["pcap_info"] = pc
+            result["format"] = pc["format"]
+            result["arch"] = "Network Capture (PCAP)"
+            result["platform_hint"] = "network"
+            result.setdefault("signatures", []).append(
+                {
+                    "category": "Network Capture",
+                    "name": pc["format"],
+                    "detail": (
+                        f"Packets={pc['summary']['packet_count']} | Flows={pc['summary']['flow_count']} | "
+                        f"DNS={pc['summary']['dns_count']} | HTTP={pc['summary']['http_count']} | "
+                        f"TLS={pc['summary']['tls_count']} | Carved={pc['summary']['carved_count']}"
+                    ),
+                }
+            )
+        elif ufed_det["is_ufed"]:
             uf = analyze_ufed_image(path)
             result["ufed_info"] = uf
             result["format"] = uf["format"]

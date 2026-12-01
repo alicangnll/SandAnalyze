@@ -363,6 +363,29 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "analyze_pcap_capture",
+        "description": "Analyze a PCAP or PCAPNG network capture: TCP/UDP flows, DNS queries (with mathematical DGA/tunneling scoring), HTTP transactions, TLS ClientHello SNI & JA3 fingerprints, carved transferred PE/ELF/ZIP/PDF objects, and pattern-free behavioral anomalies (periodic C2 beaconing jitter CV, port-scan sweeps, exfiltration asymmetry, high-entropy non-TLS streams).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded PCAP/PCAPNG filename"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "inspect_pcap_flow",
+        "description": "Follow and reassemble a single TCP/UDP stream from a PCAP/PCAPNG capture (returns ASCII preview, hex dump, entropy, and packet timeline).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded PCAP/PCAPNG filename"},
+                "flow_id": {"type": "string", "description": "Flow ID from analyze_pcap_capture().flows (e.g. 'TCP:10.0.0.1:443-192.168.1.5:51234')"},
+            },
+            "required": ["filename", "flow_id"],
+        },
+    },
+    {
         "name": "analyze_ufed_image",
         "description": "Analyze a Cellebrite UFED mobile forensics report or extraction (.ufdr, .ufd, .ufdx, .zip): device IMEI/ICCID/OS/case metadata, SMS/WhatsApp/chat messages, call logs, contacts, GPS locations, web history, installed apps, accounts, Wi-Fi networks, embedded SQLite databases, and unified timeline.",
         "inputSchema": {
@@ -1014,6 +1037,18 @@ class SandAnalyzeMCP:
             off = int(off_s, 0) if off_s else None
             idx = int(args["index"]) if args.get("index") is not None else None
             return inspect_memory_module(path, offset=off, name=args.get("name"), index=idx)
+
+        if name == "analyze_pcap_capture":
+            from sandanalyze.pcap_analyzer import analyze_pcap_file
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return analyze_pcap_file(path)
+
+        if name == "inspect_pcap_flow":
+            from sandanalyze.pcap_analyzer import inspect_pcap_flow
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return inspect_pcap_flow(path, flow_id=args["flow_id"])
 
         if name == "analyze_ufed_image":
             from sandanalyze.ufed_analyzer import analyze_ufed_image

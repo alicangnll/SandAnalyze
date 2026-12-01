@@ -877,7 +877,18 @@ function switchUfedTab(ufedTab) {
   });
 }
 
-function switchInspectorView(subtab, mfTab, ufedTab) {
+function switchPcapTab(pcapTab) {
+  const target = pcapTab || state.pcapSubTab || "overview";
+  state.pcapSubTab = target;
+  $$("#insp-pcap-body .mf-subtab-btn").forEach((b) => b.classList.toggle("active", b.dataset.pcaptab === target));
+  $$("#insp-pcap-body .mf-subtab-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.pcaptabPane !== target));
+  $$("#inspector-tree .die-node[data-subtab='pcap']").forEach((n) => {
+    const isBranch = n.classList.contains("die-branch");
+    n.classList.toggle("active", !isBranch && n.dataset.pcaptab === target);
+  });
+}
+
+function switchInspectorView(subtab, mfTab, ufedTab, pcapTab) {
   $$("#inspector-tree .die-node").forEach((n) => {
     if (subtab === "memforensics") {
       const targetMf = mfTab || state.mfSubTab || "overview";
@@ -885,6 +896,9 @@ function switchInspectorView(subtab, mfTab, ufedTab) {
     } else if (subtab === "ufed") {
       const targetUf = ufedTab || state.ufedSubTab || "overview";
       n.classList.toggle("active", n.dataset.subtab === "ufed" && !n.classList.contains("die-branch") && n.dataset.ufedtab === targetUf);
+    } else if (subtab === "pcap") {
+      const targetPc = pcapTab || state.pcapSubTab || "overview";
+      n.classList.toggle("active", n.dataset.subtab === "pcap" && !n.classList.contains("die-branch") && n.dataset.pcaptab === targetPc);
     } else {
       n.classList.toggle("active", n.dataset.subtab === subtab);
     }
@@ -896,6 +910,9 @@ function switchInspectorView(subtab, mfTab, ufedTab) {
   }
   if (subtab === "ufed") {
     switchUfedTab(ufedTab || state.ufedSubTab || "overview");
+  }
+  if (subtab === "pcap") {
+    switchPcapTab(pcapTab || state.pcapSubTab || "overview");
   }
   if (subtab === "xrefs" && state.selectedSample && state.xrefsData?.forSample !== state.selectedSample) {
     loadXrefs(state.selectedSample);
@@ -919,7 +936,7 @@ $$("#inspector-tree .die-node").forEach((btn) => {
       if (grp) grp.classList.toggle("collapsed");
     }
     if (btn.dataset.subtab) {
-      switchInspectorView(btn.dataset.subtab, btn.dataset.mftab || null, btn.dataset.ufedtab || null);
+      switchInspectorView(btn.dataset.subtab, btn.dataset.mftab || null, btn.dataset.ufedtab || null, btn.dataset.pcaptab || null);
     }
   });
 });
@@ -1190,6 +1207,7 @@ function renderInspection(r) {
   renderGoRust(r);
   renderMemForensics(r.memory_forensics || null);
   renderUfed(r.ufed_info || null);
+  renderPcap(r.pcap_info || null);
   populateDiffSelect();
   loadAnnotations(r.filename);
 
@@ -3381,6 +3399,350 @@ async function openUfedSqliteModal(member, tableName) {
     }
   };
   loadTable(tableName);
+}
+
+async function loadPcap(filename) {
+  const host = $("#insp-pcap-body");
+  if (!host || !filename) return;
+  setLoading("#subtab-pcap", true, `Analyzing PCAP / PCAPNG capture (${filename})...`);
+  try {
+    const data = await api(`/api/pcap/${encodeURIComponent(filename)}`);
+    renderPcap(data);
+  } catch (err) {
+    host.innerHTML = `<div class="activity-block"><div class="pane-head">PCAP Analysis Error</div><pre>${escapeHtml(err.message)}</pre></div>`;
+  } finally {
+    setLoading("#subtab-pcap", false);
+  }
+}
+
+function renderPcap(pc) {
+  const host = $("#insp-pcap-body");
+  if (!host) return;
+  if (!pc) {
+    host.innerHTML = `
+      <div class="activity-block">
+        <div class="pane-head">PCAP / PCAPNG Network Forensics</div>
+        <div style="padding:12px;">
+          <p class="muted" style="margin:0 0 10px;">Supports classic <code>.pcap</code> and <code>.pcapng</code> captures: bidirectional flows, Follow Stream (ASCII + Hex), DNS (with mathematical DGA/tunneling scoring), HTTP, TLS SNI &amp; JA3, carved transferred files, and pattern-free behavioral anomalies (beaconing jitter, port-scans, exfiltration asymmetry).</p>
+          <button type="button" class="btn btn-primary btn-sm" id="pcap-run-btn">Run PCAP Analysis on Selected File</button>
+        </div>
+      </div>`;
+    $("#pcap-run-btn")?.addEventListener("click", () => state.selectedSample && loadPcap(state.selectedSample));
+    return;
+  }
+
+  const s = pc.summary || {};
+  const activeTab = state.pcapSubTab || "overview";
+  const panes = { overview: [], flows: [], dns: [], httptls: [], objects: [], packets: [] };
+  const sevBadge = (r) => {
+    const k = String(r || "info").toLowerCase();
+    const c = k === "high" ? "#f87171" : k === "medium" ? "#fbbf24" : "#34d399";
+    return `<span class="mono" style="color:${c};font-weight:600;">${escapeHtml(k.toUpperCase())}</span>`;
+  };
+
+  // --- TAB 1: Overview & Behavioral Anomalies ---
+  panes.overview.push(`
+    <div class="activity-block">
+      <div class="pane-head">Capture Snapshot — ${escapeHtml(pc.format || "PCAP")}</div>
+      <div class="entropy-stats-row">
+        <div class="entropy-stat"><span class="k">Packets / Bytes</span><span class="v">${s.packet_count || 0} / ${formatBytes(s.total_bytes || 0)}</span></div>
+        <div class="entropy-stat"><span class="k">Flows</span><span class="v">${s.flow_count || 0}</span></div>
+        <div class="entropy-stat"><span class="k">Duration</span><span class="v mono">${pc.duration_s ?? 0}s</span></div>
+        <div class="entropy-stat"><span class="k">DNS / HTTP / TLS</span><span class="v">${s.dns_count || 0} / ${s.http_count || 0} / ${s.tls_count || 0}</span></div>
+        <div class="entropy-stat"><span class="k">Carved Files</span><span class="v">${s.carved_count || 0}</span></div>
+        <div class="entropy-stat"><span class="k">Anomalies</span><span class="v" style="color:${(s.anomaly_count || 0) ? "#f87171" : "#34d399"};">${s.anomaly_count || 0}</span></div>
+      </div>
+      <pre style="margin:0;padding:8px 12px;border-top:1px solid var(--border);">${escapeHtml(`Start: ${pc.capture_start || "—"}\nEnd:   ${pc.capture_end || "—"}\nProtocols: ${JSON.stringify(pc.protocols || {})}`)}</pre>
+    </div>`);
+
+  if (pc.anomalies?.length) {
+    panes.overview.push(`
+      <div class="activity-block">
+        <div class="pane-head">Pattern-Free Behavioral &amp; Statistical Network Anomalies (${pc.anomalies.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Severity</th><th>Category</th><th>Finding</th><th>Detail</th></tr></thead>
+          <tbody>
+            ${pc.anomalies.map((a) => `<tr><td>${sevBadge(a.severity)}</td><td class="mono muted">${escapeHtml(a.category)}</td><td><strong>${escapeHtml(a.title)}</strong></td><td>${escapeHtml(a.detail)}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  } else {
+    panes.overview.push(`<div class="activity-block"><div class="pane-head">Behavioral Anomalies</div><pre>No beaconing, port-scan, exfiltration, or statistical DNS anomalies detected.</pre></div>`);
+  }
+
+  // --- TAB 2: Flows & Streams (single-click -> Follow Stream Modal) ---
+  if (pc.flows?.length) {
+    panes.flows.push(`
+      <div class="activity-block">
+        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>TCP / UDP Conversations (${pc.flows.length} · click any flow to Follow Stream)</span>
+          <input type="text" id="pcap-flow-filter" placeholder="Filter IP, port, proto..." style="width:190px;height:22px;font-size:11px;padding:1px 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;font-family:var(--mono);" />
+        </div>
+        <table class="data-table">
+          <thead><tr><th>Proto</th><th>Source</th><th>Destination</th><th>Pkts</th><th>Bytes (Out/In)</th><th>Entropy</th><th>Jitter CV</th><th>Flags</th></tr></thead>
+          <tbody>
+            ${pc.flows.map((f) => {
+              const sb = `${f.app_proto} ${f.src_ip}:${f.src_port} ${f.dst_ip}:${f.dst_port} ${f.flags}`.toLowerCase();
+              return `
+                <tr class="mf-net-row pcap-flow-row" data-fid="${escapeHtml(f.id)}" data-search="${escapeHtml(sb)}" style="cursor:pointer;" title="Click to follow reassembled stream">
+                  <td class="mono">${escapeHtml(f.app_proto)}</td>
+                  <td class="mono mf-net-link">${escapeHtml(f.src_ip)}:${f.src_port}</td>
+                  <td class="mono">${escapeHtml(f.dst_ip)}:${f.dst_port}</td>
+                  <td class="mono muted">${f.packets}</td>
+                  <td class="mono muted">${formatBytes(f.bytes_fwd)} / ${formatBytes(f.bytes_rev)}</td>
+                  <td class="mono" style="color:${f.entropy >= 7.5 ? "#fbbf24" : "inherit"};">${f.entropy}</td>
+                  <td class="mono" style="color:${f.jitter_cv !== null && f.jitter_cv < 0.2 ? "#f87171" : "var(--muted)"};">${f.jitter_cv !== null ? f.jitter_cv : "—"}</td>
+                  <td class="mono muted">${escapeHtml(f.flags || "—")}</td>
+                </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  } else {
+    panes.flows.push(`<div class="activity-block"><div class="pane-head">Flows</div><pre>No IP flows decoded.</pre></div>`);
+  }
+
+  // --- TAB 3: DNS Queries ---
+  if (pc.dns?.length) {
+    panes.dns.push(`
+      <div class="activity-block">
+        <div class="pane-head">DNS Queries &amp; Answers (${pc.dns.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Pkt</th><th>Dir</th><th>Type</th><th>Query Name (QNAME)</th><th>Answers</th><th>Entropy</th><th>Statistical Note</th></tr></thead>
+          <tbody>
+            ${pc.dns.map((d) => `
+              <tr>
+                <td class="mono muted">${d.pkt}</td>
+                <td class="muted">${d.is_response ? "RESP" : "QRY"}</td>
+                <td class="mono">${escapeHtml(d.qtype)}</td>
+                <td class="mono">${escapeHtml(d.qname)}</td>
+                <td class="mono muted">${escapeHtml((d.answers || []).join(", ") || "—")}</td>
+                <td class="mono">${d.entropy}</td>
+                <td style="color:${d.anomaly ? "#f87171" : "var(--muted)"};">${escapeHtml(d.anomaly || "—")}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  } else {
+    panes.dns.push(`<div class="activity-block"><div class="pane-head">DNS</div><pre>No DNS traffic captured.</pre></div>`);
+  }
+
+  // --- TAB 4: HTTP & TLS (SNI / JA3) ---
+  if (pc.tls?.length) {
+    panes.httptls.push(`
+      <div class="activity-block">
+        <div class="pane-head">TLS ClientHello Handshakes — SNI &amp; JA3 Fingerprints (${pc.tls.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Pkt</th><th>Source &rarr; Dest</th><th>Version</th><th>SNI Hostname</th><th>Ciphers</th><th>JA3 MD5</th></tr></thead>
+          <tbody>
+            ${pc.tls.map((t) => `<tr><td class="mono muted">${t.pkt}</td><td class="mono muted">${escapeHtml(t.src_ip)} &rarr; ${escapeHtml(t.dst_ip)}:${t.dst_port}</td><td class="mono">${escapeHtml(t.tls_version)}</td><td class="mono">${escapeHtml(t.sni)}</td><td class="mono muted">${t.cipher_count}</td><td class="mono">${escapeHtml(t.ja3)}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+  if (pc.http?.length) {
+    panes.httptls.push(`
+      <div class="activity-block">
+        <div class="pane-head">HTTP/1.x Transactions (${pc.http.length} · click row to Follow Stream)</div>
+        <table class="data-table">
+          <thead><tr><th>Pkt</th><th>Host</th><th>Request / Response Line</th><th>User-Agent</th><th>Content-Type</th></tr></thead>
+          <tbody>
+            ${pc.http.map((h) => `
+              <tr class="mf-net-row pcap-flow-row" data-fid="${escapeHtml(h.flow_id)}" style="cursor:pointer;">
+                <td class="mono muted">${h.pkt}</td>
+                <td class="mono mf-net-link">${escapeHtml(h.host || `${h.dst_ip}:${h.dst_port}`)}</td>
+                <td class="mono">${escapeHtml(h.first_line)}</td>
+                <td class="muted">${escapeHtml(h.user_agent || "—")}</td>
+                <td class="muted">${escapeHtml(h.content_type || "—")}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+  if (!panes.httptls.length) {
+    panes.httptls.push(`<div class="activity-block"><div class="pane-head">HTTP &amp; TLS</div><pre>No HTTP/1.x or TLS ClientHello handshakes captured.</pre></div>`);
+  }
+
+  // --- TAB 5: Carved Transferred Objects ---
+  if (pc.carved_objects?.length) {
+    panes.objects.push(`
+      <div class="activity-block">
+        <div class="pane-head">Carved Transferred Objects (${pc.carved_objects.length} · PE / ELF / ZIP / PDF from TCP streams)</div>
+        <table class="data-table">
+          <thead><tr><th>#</th><th>Type</th><th>Flow</th><th>Size</th><th>Action</th></tr></thead>
+          <tbody>
+            ${pc.carved_objects.map((o) => `
+              <tr>
+                <td class="mono muted">${o.index}</td>
+                <td><strong>${escapeHtml(o.kind)}</strong></td>
+                <td class="mono muted">${escapeHtml(o.flow_id)}</td>
+                <td class="mono">${formatBytes(o.size || 0)}</td>
+                <td><button type="button" class="btn-xs pcap-extract-btn" data-idx="${o.index}">Extract &amp; Load</button></td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  } else {
+    panes.objects.push(`<div class="activity-block"><div class="pane-head">Carved Objects</div><pre>No PE, ELF, ZIP, or PDF objects carved from streams.</pre></div>`);
+  }
+
+  // --- TAB 6: Packet List ---
+  if (pc.packets?.length) {
+    panes.packets.push(`
+      <div class="activity-block">
+        <div class="pane-head">Packet List (first ${pc.packets.length} of ${s.packet_count || pc.packets.length} packets · click to Follow Stream)</div>
+        <table class="data-table">
+          <thead><tr><th>No.</th><th>Timestamp</th><th>Source</th><th>Destination</th><th>Proto</th><th>Len</th><th>Info</th></tr></thead>
+          <tbody>
+            ${pc.packets.map((p) => `
+              <tr class="mf-net-row pcap-flow-row" data-fid="${escapeHtml(p.flow_id)}" style="cursor:pointer;">
+                <td class="mono muted">${p.no}</td>
+                <td class="mono muted">${escapeHtml(p.timestamp)}</td>
+                <td class="mono mf-net-link">${escapeHtml(p.src)}</td>
+                <td class="mono">${escapeHtml(p.dst)}</td>
+                <td class="mono">${escapeHtml(p.proto)}</td>
+                <td class="mono muted">${p.length}</td>
+                <td class="muted">${escapeHtml(p.info)}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  } else {
+    panes.packets.push(`<div class="activity-block"><div class="pane-head">Packets</div><pre>No packets decoded.</pre></div>`);
+  }
+
+  const tabDefs = [
+    { id: "overview", label: "Overview", cnt: s.anomaly_count || 0 },
+    { id: "flows", label: "Flows", cnt: s.flow_count || 0 },
+    { id: "dns", label: "DNS", cnt: s.dns_count || 0 },
+    { id: "httptls", label: "HTTP & TLS", cnt: (s.http_count || 0) + (s.tls_count || 0) },
+    { id: "objects", label: "Carved Files", cnt: s.carved_count || 0 },
+    { id: "packets", label: "Packets", cnt: s.packet_count || 0 },
+  ];
+
+  host.innerHTML = `
+    <div class="mf-subtabs" role="tablist">
+      ${tabDefs.map((tb) => `
+        <button type="button" class="mf-subtab-btn${tb.id === activeTab ? " active" : ""}" data-pcaptab="${tb.id}" role="tab">
+          ${escapeHtml(tb.label)}<span class="mf-subtab-cnt">${escapeHtml(String(tb.cnt))}</span>
+        </button>`).join("")}
+    </div>
+    <div style="padding:8px;">
+      ${tabDefs.map((tb) => `<div class="mf-subtab-pane${tb.id === activeTab ? "" : " hidden"}" data-pcaptab-pane="${tb.id}">${panes[tb.id].join("")}</div>`).join("")}
+    </div>`;
+
+  $$("#insp-pcap-body .mf-subtab-btn").forEach((btn) =>
+    btn.addEventListener("click", () => switchPcapTab(btn.dataset.pcaptab))
+  );
+  $("#pcap-flow-filter")?.addEventListener("input", (e) => {
+    const q = (e.target.value || "").trim().toLowerCase();
+    $$("#insp-pcap-body .pcap-flow-row").forEach((r) => {
+      if (r.dataset.search !== undefined) r.classList.toggle("hidden", q && !r.dataset.search.includes(q));
+    });
+  });
+  $$("#insp-pcap-body .pcap-flow-row").forEach((row) =>
+    row.addEventListener("click", () => {
+      if (!state.selectedSample || !row.dataset.fid) return;
+      openPcapFlowModal(row.dataset.fid);
+    })
+  );
+  $$("#insp-pcap-body .pcap-extract-btn").forEach((btn) =>
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (!state.selectedSample) return;
+      try {
+        const res = await api(`/api/pcap/${encodeURIComponent(state.selectedSample)}/extract`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ index: Number(btn.dataset.idx) }),
+        });
+        showToast(res.message || `Extracted ${res.filename}`);
+        await loadSamples();
+        if (res.filename) selectSample(res.filename);
+      } catch (err) {
+        showToast(`PCAP extract failed: ${err.message}`);
+      }
+    })
+  );
+}
+
+async function openPcapFlowModal(flowId) {
+  if (!state.selectedSample) return;
+  document.querySelectorAll(".mf-proc-modal-backdrop").forEach((el) => el.remove());
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "ui-modal-backdrop mf-proc-modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="ui-modal" style="width:min(900px,94vw);max-height:86vh;">
+      <div class="win-titlebar" style="cursor:default;">
+        <span class="win-title">Follow Stream — ${escapeHtml(flowId)}</span>
+        <div class="win-controls"><button type="button" class="win-btn" id="pcap-flow-close-btn">x</button></div>
+      </div>
+      <div id="pcap-flow-body" style="padding:12px;overflow-y:auto;flex:1 1 auto;font-size:12px;">
+        <div class="muted mono">Reassembling stream...</div>
+      </div>
+    </div>`;
+  document.body.appendChild(backdrop);
+
+  const closeModal = () => {
+    document.removeEventListener("keydown", onEsc);
+    backdrop.remove();
+  };
+  const onEsc = (e) => { if (e.key === "Escape") closeModal(); };
+  document.addEventListener("keydown", onEsc);
+  backdrop.addEventListener("click", (e) => { if (e.target === backdrop) closeModal(); });
+  backdrop.querySelector("#pcap-flow-close-btn")?.addEventListener("click", closeModal);
+
+  const formatHexRows = (hexStr) => {
+    if (!hexStr) return "—";
+    const rows = [];
+    for (let i = 0; i < hexStr.length; i += 32) {
+      const slice = hexStr.slice(i, i + 32);
+      const bytes = [];
+      let ascii = "";
+      for (let j = 0; j < slice.length; j += 2) {
+        const b = parseInt(slice.slice(j, j + 2), 16);
+        bytes.push(slice.slice(j, j + 2));
+        ascii += b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ".";
+      }
+      rows.push(`0x${(i / 2).toString(16).padStart(6, "0")}  ${bytes.join(" ").padEnd(47)}  ${ascii}`);
+    }
+    return rows.join("\n");
+  };
+
+  try {
+    const d = await api(`/api/pcap/${encodeURIComponent(state.selectedSample)}/flow?id=${encodeURIComponent(flowId)}`);
+    const body = backdrop.querySelector("#pcap-flow-body");
+    if (body) {
+      body.innerHTML = `
+        <div class="entropy-stats-row" style="margin-bottom:10px;">
+          <div class="entropy-stat"><span class="k">Flow ID</span><span class="v mono">${escapeHtml(d.flow_id)}</span></div>
+          <div class="entropy-stat"><span class="k">Packets</span><span class="v">${d.packet_count}</span></div>
+          <div class="entropy-stat"><span class="k">Payload Size</span><span class="v mono">${formatBytes(d.payload_bytes || 0)}</span></div>
+          <div class="entropy-stat"><span class="k">Shannon Entropy</span><span class="v mono">${d.entropy}</span></div>
+        </div>
+        <div class="activity-block" style="margin-bottom:8px;">
+          <div class="pane-head">Reassembled Stream (ASCII Preview)</div>
+          <pre style="margin:0;padding:8px 10px;max-height:200px;overflow:auto;white-space:pre-wrap;word-break:break-all;">${escapeHtml(d.ascii_preview || "(no payload)")}</pre>
+        </div>
+        <div class="activity-block" style="margin-bottom:8px;">
+          <div class="pane-head">Raw Payload Hex Dump (first 512 bytes)</div>
+          <pre style="margin:0;padding:8px 10px;max-height:170px;overflow:auto;">${escapeHtml(formatHexRows(d.hex_head))}</pre>
+        </div>
+        <div class="activity-block">
+          <div class="pane-head">Packet Timeline (${(d.packets || []).length})</div>
+          <table class="data-table">
+            <thead><tr><th>No.</th><th>Timestamp</th><th>Source</th><th>Destination</th><th>Payload</th><th>Flags</th></tr></thead>
+            <tbody>
+              ${(d.packets || []).map((p) => `<tr><td class="mono muted">${p.no}</td><td class="mono muted">${escapeHtml(p.timestamp)}</td><td class="mono">${escapeHtml(p.src)}</td><td class="mono">${escapeHtml(p.dst)}</td><td class="mono muted">${p.len} B</td><td class="mono muted">${escapeHtml(p.flags || "—")}</td></tr>`).join("")}
+            </tbody>
+          </table>
+        </div>`;
+    }
+  } catch (err) {
+    const body = backdrop.querySelector("#pcap-flow-body");
+    if (body) body.innerHTML = `<div style="color:#f87171;" class="mono">Follow stream failed: ${escapeHtml(err.message)}</div>`;
+  }
 }
 
 function renderSummary(r) {

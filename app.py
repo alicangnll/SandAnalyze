@@ -430,6 +430,60 @@ def api_memforensics_artifact(filename: str):
         return jsonify({"error": f"Artifact inspection failed: {exc}"}), 500
 
 
+@app.route("/api/pcap/<path:filename>", methods=["GET"])
+def api_pcap(filename: str):
+    """Analyze a PCAP or PCAPNG network capture."""
+    try:
+        from sandanalyze.pcap_analyzer import analyze_pcap_file
+
+        path = manager.resolve_sample_path(filename)
+        return jsonify(analyze_pcap_file(path))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"PCAP analysis failed: {exc}"}), 500
+
+
+@app.route("/api/pcap/<path:filename>/flow", methods=["GET"])
+def api_pcap_flow(filename: str):
+    """Reassemble and inspect a single TCP/UDP flow from a PCAP/PCAPNG file."""
+    try:
+        from sandanalyze.pcap_analyzer import inspect_pcap_flow
+
+        path = manager.resolve_sample_path(filename)
+        flow_id = (request.args.get("id") or "").strip()
+        if not flow_id:
+            return jsonify({"error": "Missing flow id parameter"}), 400
+        return jsonify(inspect_pcap_flow(path, flow_id))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"PCAP flow inspect failed: {exc}"}), 500
+
+
+@app.route("/api/pcap/<path:filename>/extract", methods=["POST"])
+def api_pcap_extract(filename: str):
+    """Carve and extract a transferred binary/file object from a PCAP stream into uploads/."""
+    try:
+        from sandanalyze.pcap_analyzer import extract_pcap_object
+
+        path = manager.resolve_sample_path(filename)
+        payload = request.get_json(silent=True) or {}
+        idx = int(payload.get("index") or 0)
+        out_name, raw = extract_pcap_object(path, index=idx)
+        safe = os.path.basename(out_name)
+        dst = os.path.join(manager.uploads_dir, safe)
+        with open(dst, "wb") as f:
+            f.write(raw)
+        return jsonify({"ok": True, "filename": safe, "size": len(raw), "message": f"Extracted {safe} ({len(raw)} bytes)"})
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"PCAP extract failed: {exc}"}), 500
+
+
 @app.route("/api/ufed/<path:filename>", methods=["GET"])
 def api_ufed(filename: str):
     """Analyze a Cellebrite UFED report/extraction (.ufdr, .ufd, .ufdx, .zip)."""

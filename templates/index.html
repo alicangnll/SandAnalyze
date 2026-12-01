@@ -266,6 +266,20 @@
                   <button class="die-node" data-subtab="ufed" data-ufedtab="files"><span class="die-tag">FIL</span><span>Extraction Files</span></button>
                 </div>
               </div>
+              <div class="die-sep"></div>
+              <div class="die-group" data-group="pcap">
+                <button class="die-node die-branch" data-subtab="pcap" data-pcaptab="overview" data-toggle-group="pcap">
+                  <span class="die-caret">▾</span><span class="die-tag">CAP</span><span>PCAP Network</span>
+                </button>
+                <div class="die-children">
+                  <button class="die-node" data-subtab="pcap" data-pcaptab="overview"><span class="die-tag">OVR</span><span>Overview &amp; Anomalies</span></button>
+                  <button class="die-node" data-subtab="pcap" data-pcaptab="flows"><span class="die-tag">FLW</span><span>Flows &amp; Streams</span></button>
+                  <button class="die-node" data-subtab="pcap" data-pcaptab="dns"><span class="die-tag">DNS</span><span>DNS Queries</span></button>
+                  <button class="die-node" data-subtab="pcap" data-pcaptab="httptls"><span class="die-tag">TLS</span><span>HTTP &amp; TLS (JA3)</span></button>
+                  <button class="die-node" data-subtab="pcap" data-pcaptab="objects"><span class="die-tag">OBJ</span><span>Carved Objects</span></button>
+                  <button class="die-node" data-subtab="pcap" data-pcaptab="packets"><span class="die-tag">PKT</span><span>Packet List</span></button>
+                </div>
+              </div>
             </nav>
 
             <!-- Right Detail Pane -->
@@ -788,6 +802,11 @@
               <!-- CELLEBRITE UFED MOBILE FORENSICS -->
               <div class="subview" id="subtab-ufed">
                 <div class="activity-scroll" id="insp-ufed-body"></div>
+              </div>
+
+              <!-- PCAP / PCAPNG NETWORK FORENSICS -->
+              <div class="subview" id="subtab-pcap">
+                <div class="activity-scroll" id="insp-pcap-body"></div>
               </div>
             </div>
           </div>
