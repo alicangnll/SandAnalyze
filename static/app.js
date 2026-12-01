@@ -8385,11 +8385,63 @@ function initTabCompletions() {
     rip: ["x86_64 / PC", 'char *msg = "hello";\nprintf("%s", msg);'],
 
     // ARM / ARM64 / MIPS / RISC-V
+    b: ["ARM / Branch", "goto target;"],
     ldr: ["ARM / Memory", "int x = arr[0];"],
     str: ["ARM / Memory", "arr[0] = x;"],
+    ldm: ["ARM / Stack", "/* pop multiple registers from memory */"],
+    stm: ["ARM / Stack", "/* push multiple registers to memory */"],
+    orr: ["ARM / Bitwise", "int flags = a | b;"],
+    eor: ["ARM / Bitwise", "int x = a ^ b;"],
+    bic: ["ARM / Bitwise", "int x = a & ~b;"],
+    mvn: ["ARM / Bitwise", "int x = ~a;"],
+    rsb: ["ARM / Arith", "int x = b - a; /* Reverse Subtract */"],
+    rsc: ["ARM / Arith", "int x = b - a - !carry; /* Reverse Subtract w/ Carry */"],
+    adc: ["ARM / Arith", "int x = a + b + carry;"],
+    sbc: ["ARM / Arith", "int x = a - b - !carry;"],
+    cmn: ["ARM / Compare", "if ((a + b) == 0) { /* next branch */ }"],
+    mul: ["ARM / Arith", "int p = a * b;"],
+    mla: ["ARM / Arith", "int p = a * b + acc;"],
+    umull: ["ARM / Arith", "uint64_t p = (uint64_t)a * b;"],
+    smull: ["ARM / Arith", "int64_t p = (int64_t)a * b;"],
+    clz: ["ARM / Bitwise", "int n = __builtin_clz(x);"],
+    rev: ["ARM / Bitwise", "uint32_t x = __builtin_bswap32(v);"],
+    lsl: ["ARM / Shift", "uint32_t x = a << n;"],
+    lsr: ["ARM / Shift", "uint32_t x = a >> n;"],
+    asr: ["ARM / Shift", "int32_t x = a >> n;"],
+    ror: ["ARM / Shift", "uint32_t x = (a >> n) | (a << (32 - n));"],
+    uxtb: ["ARM / Cast", "uint32_t x = (uint8_t)v;"],
+    uxth: ["ARM / Cast", "uint32_t x = (uint16_t)v;"],
+    sxtb: ["ARM / Cast", "int32_t x = (int8_t)v;"],
+    sxth: ["ARM / Cast", "int32_t x = (int16_t)v;"],
+    bfi: ["ARM / Bitfield", "/* insert bitfield into dst */"],
+    ubfx: ["ARM / Bitfield", "uint32_t x = (v >> lsb) & ((1u << w) - 1);"],
+    sbfx: ["ARM / Bitfield", "int32_t x = sign_extend((v >> lsb) & mask);"],
+    tst: ["ARM / Bitwise", "if ((a & b) != 0) { /* next branch */ }"],
+    teq: ["ARM / Bitwise", "if ((a ^ b) == 0) { /* next branch */ }"],
+    svc: ["ARM / Syscall", "syscall(nr, arg0, arg1);"],
+    swi: ["ARM / Syscall", "syscall(nr); /* Software Interrupt (legacy SVC) */"],
+    swp: ["ARM / Atomic", "int old = *ptr; *ptr = val;"],
+    mrc: ["ARM / Coproc", "uint32_t v = read_coprocessor(cp, crn, crm);"],
+    mcr: ["ARM / Coproc", "write_coprocessor(cp, crn, crm, val);"],
+    cdp: ["ARM / Coproc", "coprocessor_op(cp, opc);"],
+    ldc: ["ARM / Coproc", "load_coprocessor(cp, ptr);"],
+    stc: ["ARM / Coproc", "store_coprocessor(cp, ptr);"],
+    mrs: ["ARM / System", "uint32_t flags = read_cpsr();"],
+    msr: ["ARM / System", "write_cpsr(flags);"],
+    pld: ["ARM / Cache", "__builtin_prefetch(ptr);"],
+    dmb: ["ARM / Barrier", "__sync_synchronize(); /* Data Memory Barrier */"],
+    dsb: ["ARM / Barrier", "__sync_synchronize(); /* Data Sync Barrier */"],
+    isb: ["ARM / Barrier", "/* Instruction Synchronization Barrier */"],
+    bkpt: ["ARM / Debug", "__builtin_trap(); /* Software Breakpoint */"],
+    wfi: ["ARM / System", "/* Wait For Interrupt (low-power sleep) */"],
+    wfe: ["ARM / System", "/* Wait For Event */"],
+    sev: ["ARM / System", "/* Send Event to all cores */"],
+    movw: ["ARM / Data", "uint32_t x = 0x1234;"],
+    movt: ["ARM / Data", "x |= (0x5678 << 16);"],
     stp: ["ARM64 / Stack", "void fn() { /* function prologue */\n    int x = 1;\n}"],
     ldp: ["ARM64 / Stack", "int fn() {\n    return 0; /* epilogue */\n}"],
     bl: ["ARM / Control", 'int main() {\n    printf("hello");\n}'],
+    blx: ["ARM / Control", 'fn_ptr(); /* branch with link & exchange ARM/Thumb */'],
     bx: ["ARM / Control", "int fn() {\n    return 0;\n}"],
     cbz: ["ARM64 / Branch", 'if (x == 0) {\n    printf("zero");\n}'],
     cbnz: ["ARM64 / Branch", 'if (x != 0) {\n    printf("ok");\n}'],
@@ -8481,6 +8533,62 @@ function initTabCompletions() {
         cat: DB[low][0],
         desc: t(`ref.${low}`, DB[low][0]),
         ex: localizeCExample(DB[low][1]),
+      };
+    }
+    // ARM / ARM64 conditional, set-flags (S), and width-suffixed mnemonics (e.g. andeq, movne, ldreq, adds, b.eq, ldrb)
+    const ARM_COND = {
+      eq: ["Z == 1 (equal)", "if (a == b)"],
+      ne: ["Z == 0 (not equal)", "if (a != b)"],
+      cs: ["C == 1 (unsigned >=)", "if ((unsigned)a >= (unsigned)b)"],
+      hs: ["C == 1 (unsigned >=)", "if ((unsigned)a >= (unsigned)b)"],
+      cc: ["C == 0 (unsigned <)", "if ((unsigned)a < (unsigned)b)"],
+      lo: ["C == 0 (unsigned <)", "if ((unsigned)a < (unsigned)b)"],
+      mi: ["N == 1 (negative)", "if (a < 0)"],
+      pl: ["N == 0 (positive/zero)", "if (a >= 0)"],
+      vs: ["V == 1 (overflow)", "if (overflow)"],
+      vc: ["V == 0 (no overflow)", "if (!overflow)"],
+      hi: ["C == 1 && Z == 0 (unsigned >)", "if ((unsigned)a > (unsigned)b)"],
+      ls: ["C == 0 || Z == 1 (unsigned <=)", "if ((unsigned)a <= (unsigned)b)"],
+      ge: ["N == V (signed >=)", "if (a >= b)"],
+      lt: ["N != V (signed <)", "if (a < b)"],
+      gt: ["Z == 0 && N == V (signed >)", "if (a > b)"],
+      le: ["Z == 1 || N != V (signed <=)", "if (a <= b)"],
+      al: ["always", ""],
+    };
+    const armClean = low.replace(/\.(w|n)$/, "");
+    const dotBranch = armClean.match(/^b\.([a-z]{2})$/);
+    if (dotBranch && ARM_COND[dotBranch[1]]) {
+      const [cDesc, cExpr] = ARM_COND[dotBranch[1]];
+      return {
+        tok,
+        cat: "ARM64 / Cond Branch",
+        desc: `Conditional branch when ${cDesc}.`,
+        ex: `${cExpr || "if (cond)"} {\n    goto target;\n}`,
+      };
+    }
+    const suffixRe = /^(s?)(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al)?(s?)(sb|sh|bt|ht|t|b|h|d|ia|ib|da|db|fd|fa|ed|ea)?$/;
+    for (let cut = Math.min(armClean.length - 1, 6); cut >= 1; cut--) {
+      const base = armClean.slice(0, cut);
+      if (!DB[base]) continue;
+      const sm = armClean.slice(cut).match(suffixRe);
+      if (!sm) continue;
+      const [, s1, cond, s2, width] = sm;
+      if (!(s1 || cond || s2 || width)) continue;
+      const setsFlags = Boolean(s1 || s2);
+      const parts = [t(`ref.${base}`, DB[base][0])];
+      if (cond && ARM_COND[cond]) parts.push(`Condition ${cond.toUpperCase()}: executes only if ${ARM_COND[cond][0]}.`);
+      if (setsFlags) parts.push("Updates CPSR status flags (N, Z, C, V).");
+      if (width) parts.push(`Access/mode suffix: .${width.toUpperCase()}.`);
+      if (armClean === "andeq") parts.push("Note: 0x00000000 in 32-bit ARM disassembles to `andeq r0, r0, r0` (often zero-padding / null bytes).");
+      const baseEx = localizeCExample(DB[base][1]);
+      const ex = (cond && ARM_COND[cond] && ARM_COND[cond][1])
+        ? `${ARM_COND[cond][1]} {\n    ${baseEx.replaceAll("\n", "\n    ")}\n}`
+        : baseEx;
+      return {
+        tok,
+        cat: `ARM / ${cond ? cond.toUpperCase() : (setsFlags ? "Flags" : "Variant")}`,
+        desc: parts.join(" "),
+        ex,
       };
     }
     if (/^var_[0-9a-f]+$/i.test(tok)) {
