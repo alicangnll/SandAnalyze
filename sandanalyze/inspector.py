@@ -2235,6 +2235,16 @@ def inspect_binary(path: str) -> dict[str, Any]:
     else:
         result["heuristics"] = result["memory_forensics"].get("heuristics", {})
 
+    # Linux & macOS binary forensic artifact auto-detection (bplist00, .DS_Store, LC_CODE_SIGNATURE, TCC.db, utmp/wtmp, .journal)
+    if "memory_forensics" not in result and "ufed_info" not in result:
+        try:
+            from sandanalyze.unix_artifacts import analyze_unix_artifact, detect_unix_artifact
+
+            if detect_unix_artifact(path, head=data[:512]):
+                result["unix_artifact_info"] = analyze_unix_artifact(path)
+        except Exception:
+            pass
+
     # PE Rich Header, ASN.1 Authenticode & CTPH Fuzzy Hash (fast, pure Python)
     if "memory_forensics" not in result:
         try:

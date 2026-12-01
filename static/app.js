@@ -1222,6 +1222,63 @@ function renderInspection(r) {
   $$("#inspector-tree .apk-only-tree").forEach((el) => el.classList.toggle("hidden", !isApk));
   $$("#inspector-tree .dotnet-only-tree").forEach((el) => el.classList.toggle("hidden", !r.dotnet_info));
   $$("#inspector-tree .gorust-only-tree").forEach((el) => el.classList.toggle("hidden", !r.gorust_info));
+
+  // Context-aware DFIR sidebar visibility: only show forensic groups matching the selected file
+  const hasMem = Boolean(r.memory_forensics);
+  const hasUfed = Boolean(r.ufed_info);
+  const hasPcap = Boolean(r.pcap_info);
+  const hasDocker = Boolean(r.docker_info);
+  const hasMbr = Boolean(r.mbr_info);
+  const hasWinArt = Boolean(r.win_artifact_info);
+  const hasUnixArt = Boolean(r.unix_artifact_info) || isMacho;
+  const hasDoc = Boolean(r.doc_info);
+  const fnLow = (r.filename || "").toLowerCase();
+  const isFwCandidate =
+    /\.(bin|fw|rom|img|squashfs|uimage|dtb|trx|chk|dd)$/.test(fnLow) ||
+    (!isPe && !isElf && !isMacho && !isApk && !hasMem && !hasUfed && !hasPcap && !hasDocker && !hasWinArt && !hasDoc && !hasUnixArt);
+  const isCarveCandidate = hasMem || hasMbr || isFwCandidate || (r.size || 0) >= 65536;
+
+  const setVis = (sel, show) => $$(sel).forEach((el) => el.classList.toggle("hidden", !show));
+  setVis('#inspector-tree .die-group[data-group="memforensics"]', hasMem);
+  setVis('#inspector-tree .die-group[data-group="ufed"]', hasUfed);
+  setVis('#inspector-tree .die-group[data-group="pcap"]', hasPcap);
+  setVis('#inspector-tree .die-group[data-group="docker"]', hasDocker);
+  setVis('#inspector-tree .die-group[data-group="mbr"]', hasMbr);
+  setVis('#inspector-tree .die-node[data-subtab="winartifact"]', hasWinArt);
+  setVis('#inspector-tree .die-node[data-subtab="unixart"]', hasUnixArt);
+  setVis('#inspector-tree .die-node[data-subtab="doc"]', hasDoc);
+  setVis('#inspector-tree .die-node[data-subtab="firmware"]', isFwCandidate);
+  setVis('#inspector-tree .die-node[data-subtab="carver"]', isCarveCandidate);
+
+  // Clean up adjacent / leading / trailing .die-sep dividers in the sidebar
+  const treeEl = $("#inspector-tree");
+  if (treeEl) {
+    let prevVisibleWasSep = true;
+    let lastVisibleSep = null;
+    Array.from(treeEl.children).forEach((ch) => {
+      if (ch.classList.contains("die-sep")) {
+        if (prevVisibleWasSep) {
+          ch.classList.add("hidden");
+        } else {
+          ch.classList.remove("hidden");
+          prevVisibleWasSep = true;
+          lastVisibleSep = ch;
+        }
+      } else if (!ch.classList.contains("hidden")) {
+        prevVisibleWasSep = false;
+        lastVisibleSep = null;
+      }
+    });
+    if (lastVisibleSep) lastVisibleSep.classList.add("hidden");
+  }
+
+  // If the currently active Inspector subtab is now hidden, switch to the file's primary view
+  const curActiveNode = $("#inspector-tree .die-node.active");
+  if (curActiveNode && (curActiveNode.classList.contains("hidden") || curActiveNode.closest(".die-group.hidden"))) {
+    const primaryTab = hasMem ? "memforensics" : hasUfed ? "ufed" : hasPcap ? "pcap" : hasDocker ? "docker" : hasMbr ? "mbr" : hasWinArt ? "winartifact" : hasDoc ? "doc" : hasUnixArt ? "unixart" : "summary";
+    switchInspectorView(primaryTab);
+  }
+
   state.xrefsData = null;
   state.apkJavaData = null;
   const expJavaBtn = $("#dec-export-java-btn");
@@ -1240,7 +1297,7 @@ function renderInspection(r) {
   renderWinArtifact(r.win_artifact_info || null);
   renderDoc(r.doc_info || null);
   renderFirmware(null);
-  renderUnixArtifact(null);
+  renderUnixArtifact(r.unix_artifact_info || null);
   renderCarver(null);
   populateDiffSelect();
   loadAnnotations(r.filename);
