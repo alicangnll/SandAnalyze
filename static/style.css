@@ -3336,3 +3336,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   border-color: rgba(52, 211, 153, 0.55) !important;
   color: #a7f3d0 !important;
 }
+
+/* IDA-style inline String / API / Constant comment in Disassembly */
+.asm-comment {
+  color: #6ee7b7;
+  opacity: 0.88;
+  font-style: italic;
+  margin-left: 8px;
+}

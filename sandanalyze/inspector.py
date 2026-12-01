@@ -345,6 +345,221 @@ def disassemble_bytes(
     return instructions
 
 
+def _annotate_disassembly(
+    instructions: list[dict[str, str]],
+    data: bytes,
+    inspection: dict[str, Any],
+) -> None:
+    """Multi-architecture inline String / API / Constant Propagation for disassembly listings.
+
+    Tracks:
+    - x86_64 RIP-relative (`[rip + disp]`) & x86 absolute immediates (`push 0x...`, `call [0x...]`)
+    - ARM64 `adrp` + `add`/`ldr` pairs
+    - ARM32 `movw` + `movt` pairs & `[pc, #disp]` literal pools
+    - MIPS `lui` + `addiu`/`ori` pairs
+    - RISC-V `auipc` + `addi`/`lw`/`ld` pairs
+    - PowerPC `lis` + `addi`/`ori` pairs
+    """
+    if not instructions or not data:
+        return
+
+    # 1. Build Symbol / API VA lookup table
+    sym_map: dict[int, str] = {}
+    for imp in inspection.get("imports") or []:
+        dll = imp.get("dll") or ""
+        for fn in imp.get("functions") or []:
+            if isinstance(fn, dict) and fn.get("address"):
+                try:
+                    va = int(str(fn["address"]), 0)
+                    nm = fn.get("name") or f"ord_{fn.get('ordinal', '?')}"
+                    sym_map[va] = f"API: {dll}!{nm}" if dll else f"API: {nm}"
+                except Exception:
+                    pass
+    for exp in inspection.get("exports") or []:
+        if isinstance(exp, dict) and exp.get("address") and exp.get("name"):
+            try:
+                sym_map[int(str(exp["address"]), 0)] = f"export: {exp['name']}"
+            except Exception:
+                pass
+    for sym in (inspection.get("elf_info") or {}).get("symbols") or []:
+        if isinstance(sym, dict) and sym.get("address") and sym.get("name"):
+            try:
+                va = int(str(sym["address"]), 0)
+                if va:
+                    sym_map.setdefault(va, f"sym: {sym['name']}")
+            except Exception:
+                pass
+
+    # 2. Build VA -> File Offset mapping from sections
+    img_base = 0
+    try:
+        img_base = int(str(inspection.get("image_base") or "0"), 0)
+    except Exception:
+        img_base = 0
+    sec_ranges: list[tuple[int, int, int]] = []
+    for sec in inspection.get("sections") or []:
+        try:
+            va = int(str(sec.get("virtual_address") or "0"), 0)
+            if img_base and va < img_base:
+                va += img_base
+            vsz = max(int(str(sec.get("virtual_size") or "0"), 0), int(str(sec.get("raw_size") or "0"), 0))
+            roff = int(str(sec.get("raw_offset") or "0"), 0)
+            if vsz > 0:
+                sec_ranges.append((va, va + vsz, roff))
+        except Exception:
+            continue
+
+    def _va_to_off(va: int) -> int | None:
+        for lo, hi, roff in sec_ranges:
+            if lo <= va < hi:
+                off = roff + (va - lo)
+                if 0 <= off < len(data):
+                    return off
+        if 0 <= va < len(data):
+            return va
+        return None
+
+    def _read_str_at(va: int) -> str | None:
+        off = _va_to_off(va)
+        if off is None or off + 3 >= len(data):
+            return None
+        chunk = data[off:off + 96]
+        # ASCII C-string
+        z = chunk.find(b"\x00")
+        if z >= 3:
+            cand = chunk[:z]
+            if all(0x20 <= b <= 0x7E or b in (9, 10, 13) for b in cand):
+                s = cand.decode("ascii", errors="ignore").replace("\r", "\\r").replace("\n", "\\n")
+                return f'"{s[:64]}"'
+        # UTF-16LE string
+        if len(chunk) >= 8 and chunk[1] == 0 and 0x20 <= chunk[0] <= 0x7E:
+            chars: list[str] = []
+            for j in range(0, min(len(chunk) - 1, 96), 2):
+                lo, hi = chunk[j], chunk[j + 1]
+                if lo == 0 and hi == 0:
+                    break
+                if hi == 0 and 0x20 <= lo <= 0x7E:
+                    chars.append(chr(lo))
+                else:
+                    chars = []
+                    break
+            if len(chars) >= 3:
+                return f'L"{"".join(chars)[:64]}"'
+        return None
+
+    def _resolve(va: int) -> str:
+        if va in sym_map:
+            return sym_map[va]
+        s = _read_str_at(va)
+        if s:
+            return s
+        return ""
+
+    # 3. Walk instructions & propagate high-half / page-base register constants
+    reg_hi: dict[str, int] = {}
+    _HEX_RE = re.compile(r"-?0x[0-9a-fA-F]+")
+
+    for ins in instructions:
+        mnem = (ins.get("mnemonic") or "").lower()
+        op = ins.get("op_str") or ""
+        try:
+            addr = int(str(ins.get("address") or "0"), 0)
+        except Exception:
+            addr = 0
+        insn_len = len((ins.get("bytes") or "").split()) if ins.get("bytes") else 4
+        next_ip = addr + insn_len
+        comment = ""
+
+        # x86_64 RIP-relative: [rip + 0x...] or [rip - 0x...]
+        m_rip = re.search(r"\[\s*rip\s*([+-])\s*(0x[0-9a-fA-F]+|\d+)\s*\]", op, re.I)
+        if m_rip:
+            disp = int(m_rip.group(2), 0)
+            target = next_ip + disp if m_rip.group(1) == "+" else next_ip - disp
+            comment = _resolve(target)
+
+        # ARM64: adrp xN, #0xPAGE  followed by  add/ldr xM, [xN, #0xOFF]
+        elif mnem == "adrp":
+            parts = [p.strip() for p in op.split(",")]
+            if len(parts) == 2:
+                try:
+                    reg_hi[parts[0].lower()] = int(parts[1].lstrip("#"), 0)
+                except Exception:
+                    pass
+        elif mnem in ("add", "ldr", "ldrb", "ldrh") and reg_hi:
+            parts = [p.strip() for p in op.split(",")]
+            if len(parts) >= 2:
+                src_reg = parts[1].lstrip("[").strip().lower()
+                if src_reg in reg_hi:
+                    m_imm = _HEX_RE.search(op[op.find(",") + 1:])
+                    if m_imm:
+                        target = reg_hi[src_reg] + int(m_imm.group(0), 0)
+                        comment = _resolve(target)
+
+        # ARM32: movw rN, #lo  +  movt rN, #hi
+        elif mnem == "movw":
+            parts = [p.strip() for p in op.split(",")]
+            if len(parts) == 2:
+                try:
+                    reg_hi[parts[0].lower()] = int(parts[1].lstrip("#"), 0) & 0xFFFF
+                except Exception:
+                    pass
+        elif mnem == "movt":
+            parts = [p.strip() for p in op.split(",")]
+            if len(parts) == 2 and parts[0].lower() in reg_hi:
+                try:
+                    full = ((int(parts[1].lstrip("#"), 0) & 0xFFFF) << 16) | reg_hi[parts[0].lower()]
+                    reg_hi[parts[0].lower()] = full
+                    comment = _resolve(full)
+                except Exception:
+                    pass
+
+        # ARM32 PC-relative literal pool: ldr rN, [pc, #disp]
+        if not comment and mnem.startswith("ldr"):
+            m_pc = re.search(r"\[\s*pc\s*,\s*#?([+-]?(?:0x[0-9a-fA-F]+|\d+))\s*\]", op, re.I)
+            if m_pc:
+                pool_va = ((addr + 8) & ~3) + int(m_pc.group(1), 0)
+                poff = _va_to_off(pool_va)
+                if poff is not None and poff + 4 <= len(data):
+                    ptr_va = struct.unpack_from("<I", data, poff)[0]
+                    comment = _resolve(ptr_va) or _resolve(pool_va)
+
+        # MIPS lui / PPC lis / RISC-V auipc
+        if not comment and mnem in ("lui", "lis", "auipc"):
+            parts = [p.strip() for p in op.split(",")]
+            if len(parts) == 2:
+                try:
+                    imm = int(parts[1].lstrip("#"), 0)
+                    base_val = (addr + (imm << 12)) if mnem == "auipc" else ((imm & 0xFFFF) << 16)
+                    reg_hi[parts[0].lower()] = base_val
+                except Exception:
+                    pass
+        elif not comment and mnem in ("addiu", "addi", "ori", "lw", "ld", "lwz") and reg_hi:
+            for rname, rbase in list(reg_hi.items()):
+                if rname in op.lower():
+                    m_imm = _HEX_RE.search(op)
+                    if m_imm:
+                        imm = int(m_imm.group(0), 0)
+                        target = (rbase | (imm & 0xFFFF)) if mnem == "ori" else (rbase + imm)
+                        comment = _resolve(target)
+                        if comment:
+                            break
+
+        # Generic absolute VA immediate (x86 push/mov/call 0x40xxxx, ARM bl 0x..., etc.)
+        if not comment:
+            for m_hex in _HEX_RE.finditer(op):
+                try:
+                    val = int(m_hex.group(0), 0)
+                except Exception:
+                    continue
+                if val >= 0x1000:
+                    comment = _resolve(val)
+                    if comment:
+                        break
+
+        if comment:
+            ins["comment"] = comment
+
+
 def _detect_magic(blob: bytes) -> str:
     if len(blob) < 4:
         return "Raw"
@@ -2019,5 +2234,12 @@ def inspect_binary(path: str) -> dict[str, Any]:
             pass
     else:
         result["heuristics"] = result["memory_forensics"].get("heuristics", {})
+
+    # Multi-architecture inline String / API / Constant Propagation for disassembly
+    if result.get("disassembly"):
+        try:
+            _annotate_disassembly(result["disassembly"], data, result)
+        except Exception:
+            pass
 
     return result
