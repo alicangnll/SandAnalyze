@@ -301,6 +301,31 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "analyze_memory_image",
+        "description": "Volatility-style RAM / memory image forensics (Windows crash dump PAGEDUMP/PAGEDU64, Linux LiME, ELF core, VMware .vmem, .raw/.mem). Runs psscan, malfind (in-memory PE/ELF carving), netscan (sockets, URLs, IPs, domains, TcpE/TcpL/UdpA pool tags), cmdline, hivescan (regf), and secret/alert extraction.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded RAM dump filename (e.g. 'memory.raw', 'crash.dmp', 'ram.vmem', 'dump.lime')"},
+                "max_scan_mb": {"type": "integer", "description": "Maximum megabytes to scan (default 64)"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "extract_memory_module",
+        "description": "Carve and extract an in-memory PE or ELF module discovered by analyze_memory_image(malfind) into uploads/ so it can be inspected, disassembled, or decompiled.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded RAM dump filename"},
+                "index": {"type": "integer", "description": "Module index from analyze_memory_image().modules (default 0)"},
+                "save_to_uploads": {"type": "boolean", "description": "Save carved module into uploads/ (default true)"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
         "name": "decompile_apk_java",
         "description": "Decompile an Android APK/DEX into a Java project structure with decoded AndroidManifest.xml (AXML). Pass `file_path` to read the full Java/XML source of a specific file.",
         "inputSchema": {
@@ -871,6 +896,32 @@ class SandAnalyzeMCP:
                 "saved_to_uploads": saved_as,
                 "preview_hex": data[:256].hex(),
                 "preview_ascii": "".join(chr(b) if 32 <= b < 127 else "." for b in data[:256]),
+            }
+
+        if name == "analyze_memory_image":
+            from sandanalyze.memory_forensics import analyze_memory_image
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            max_mb = int(args.get("max_scan_mb") or 64)
+            return analyze_memory_image(path, max_scan_mb=max(1, min(max_mb, 256)))
+
+        if name == "extract_memory_module":
+            from sandanalyze.memory_forensics import extract_memory_module
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            idx = int(args.get("index") or 0)
+            out_name, raw = extract_memory_module(path, index=idx)
+            saved_as = None
+            if args.get("save_to_uploads", True):
+                safe = os.path.basename(out_name)
+                dst = os.path.join(self.sandbox.uploads_dir, safe)
+                with open(dst, "wb") as f:
+                    f.write(raw)
+                saved_as = safe
+            return {
+                "artifact_name": out_name,
+                "size": len(raw),
+                "saved_to_uploads": saved_as,
             }
 
         if name == "decompile_apk_java":

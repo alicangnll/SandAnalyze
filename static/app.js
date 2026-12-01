@@ -1102,6 +1102,7 @@ function renderInspection(r) {
   renderElfMachoViews(r);
   renderDotnet(r);
   renderGoRust(r);
+  renderMemForensics(r.memory_forensics || null);
   populateDiffSelect();
   loadAnnotations(r.filename);
 
@@ -1587,6 +1588,144 @@ function renderGoRust(r) {
       if (!state.selectedSample) return;
       openWindow("decompiler");
       loadDecompiler(state.selectedSample, btn.dataset.addr, false);
+    })
+  );
+}
+
+async function loadMemForensics(filename) {
+  if (!filename) return;
+  const host = $("#insp-memforensics-body");
+  if (host) host.innerHTML = `<div class="empty-line">Running Volatility-style RAM Forensics (psscan, malfind, netscan, cmdline, hivescan)...</div>`;
+  try {
+    const data = await api(`/api/memforensics/${encodeURIComponent(filename)}`);
+    renderMemForensics(data);
+  } catch (err) {
+    if (host) host.innerHTML = `<div class="empty-line">RAM Forensics failed: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function renderMemForensics(mf) {
+  const host = $("#insp-memforensics-body");
+  if (!host) return;
+  if (!mf) {
+    host.innerHTML = `
+      <div class="activity-block">
+        <div class="pane-head">RAM / Memory Forensics (Volatility-Style)</div>
+        <div style="padding:12px;">
+          <p class="muted" style="margin:0 0 10px;">Supports Windows Crash Dumps (<code>PAGEDUMP</code>/<code>PAGEDU64</code>), Linux LiME (<code>EMiL</code>), ELF Core Dumps, VMware <code>.vmem</code>, and raw <code>.raw</code>/<code>.mem</code> images.</p>
+          <button type="button" class="btn btn-primary btn-sm" id="mf-run-btn">Run RAM Forensics on Selected File</button>
+        </div>
+      </div>`;
+    $("#mf-run-btn")?.addEventListener("click", () => state.selectedSample && loadMemForensics(state.selectedSample));
+    return;
+  }
+
+  const s = mf.summary || {};
+  const hdr = mf.header || {};
+  const net = mf.network || {};
+  const blocks = [];
+
+  blocks.push(`
+    <div class="activity-block">
+      <div class="pane-head">Memory Image Overview — ${escapeHtml(mf.format || "RAM")}</div>
+      <div class="entropy-stats-row">
+        <div class="entropy-stat"><span class="k">OS / Arch</span><span class="v">${escapeHtml(mf.os_hint || "Unknown")} (${mf.bits || 64}-bit)</span></div>
+        <div class="entropy-stat"><span class="k">Processes</span><span class="v">${s.process_count || 0}</span></div>
+        <div class="entropy-stat"><span class="k">In-Mem PE/ELF</span><span class="v">${s.module_count || 0}</span></div>
+        <div class="entropy-stat"><span class="k">Hives (regf)</span><span class="v">${s.hive_count || 0}</span></div>
+        <div class="entropy-stat"><span class="k">Cmdlines</span><span class="v">${s.cmdline_count || 0}</span></div>
+        <div class="entropy-stat"><span class="k">URLs / IPs</span><span class="v">${s.url_count || 0} / ${s.ip_count || 0}</span></div>
+      </div>
+      ${Object.keys(hdr).length ? `<pre style="margin:0;padding:8px 12px;border-top:1px solid var(--border);">${escapeHtml(JSON.stringify(hdr, null, 2))}</pre>` : ""}
+      ${mf.kernel_banners?.length ? `<pre style="margin:0;padding:8px 12px;border-top:1px solid var(--border);color:#93c5fd;">${escapeHtml(mf.kernel_banners.join("\n"))}</pre>` : ""}
+    </div>`);
+
+  if (mf.alerts?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">Forensic Alerts (${mf.alerts.length})</div>
+        <pre>${escapeHtml(mf.alerts.map((a) => `[${String(a.severity || "info").toUpperCase()}] ${a.type}: ${a.detail}`).join("\n"))}</pre>
+      </div>`);
+  }
+
+  if (mf.modules?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">malfind / dlldump — In-Memory PE &amp; ELF Modules (${mf.modules.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Offset</th><th>Type</th><th>Arch</th><th>Size</th><th>Action</th></tr></thead>
+          <tbody>
+            ${mf.modules.map((m) => `
+              <tr>
+                <td class="asm-addr">${escapeHtml(m.offset)}</td>
+                <td>${escapeHtml(m.kind)}${m.suspicious ? ' <span class="status-tag">SUSPICIOUS</span>' : ""}</td>
+                <td>${escapeHtml(m.arch)}</td>
+                <td class="muted">${m.size_of_image ? formatBytes(m.size_of_image) : "—"}</td>
+                <td><button type="button" class="btn-xs mf-extract-btn" data-idx="${m.index}">Extract &amp; Load</button></td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+
+  if (mf.processes?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">psscan — Discovered Processes (${mf.processes.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Offset</th><th>Process</th><th>Source</th></tr></thead>
+          <tbody>
+            ${mf.processes.map((p) => `
+              <tr>
+                <td class="asm-addr">${escapeHtml(p.offset)}</td>
+                <td class="mono">${escapeHtml(p.name)}</td>
+                <td class="muted">${escapeHtml(p.source)}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+
+  if (mf.cmdlines?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">cmdline — Recovered Command Lines (${mf.cmdlines.length})</div>
+        <pre>${escapeHtml(mf.cmdlines.map((c) => `${c.offset}  ${c.command}`).join("\n"))}</pre>
+      </div>`);
+  }
+
+  if (mf.hives?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">hivescan — Registry Hives (${mf.hives.length})</div>
+        <pre>${escapeHtml(mf.hives.map((h) => `${h.offset}  ${h.name}`).join("\n"))}</pre>
+      </div>`);
+  }
+
+  if (net.urls?.length || net.ips?.length || net.sockets?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">netscan — Network Artifacts &amp; IOCs (TcpE=${net.pool_tags?.TcpE || 0}, TcpL=${net.pool_tags?.TcpL || 0}, UdpA=${net.pool_tags?.UdpA || 0})</div>
+        <pre>${escapeHtml(JSON.stringify({ sockets: net.sockets || [], urls: net.urls || [], ips: net.ips || [], domains: net.domains || [] }, null, 2))}</pre>
+      </div>`);
+  }
+
+  host.innerHTML = blocks.join("");
+  $$(".mf-extract-btn").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      if (!state.selectedSample) return;
+      try {
+        const res = await api(`/api/inspect/${encodeURIComponent(state.selectedSample)}/extract`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ kind: "mem_module", index: Number(btn.dataset.idx) }),
+        });
+        showToast(res.message || `Extracted ${res.filename}`);
+        await loadSamples();
+        if (res.filename) selectSample(res.filename);
+      } catch (err) {
+        showToast(`Extract failed: ${err.message}`);
+      }
     })
   );
 }

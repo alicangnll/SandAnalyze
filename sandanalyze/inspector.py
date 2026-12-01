@@ -1648,6 +1648,11 @@ def extract_artifact(path: str, kind: str, index: int = 0) -> tuple[str, bytes]:
 
     base = os.path.splitext(os.path.basename(path))[0]
 
+    if kind == "mem_module":
+        from sandanalyze.memory_forensics import extract_memory_module
+
+        return extract_memory_module(path, index=index)
+
     if kind == "apk_entry":
         with zipfile.ZipFile(path, "r") as zf:
             entries = [zi for zi in zf.infolist() if zi.filename.endswith(".dex") or (zi.filename.startswith("lib/") and zi.filename.endswith(".so"))]
@@ -1774,7 +1779,50 @@ def inspect_binary(path: str) -> dict[str, Any]:
         except Exception as exc:
             result["parse_warning"] = f"APK/ZIP parse warning: {exc}"
     else:
-        result["disassembly"] = disassemble_bytes(data[:1024], arch="x86", base_addr=0x0)
+        from sandanalyze.memory_forensics import analyze_memory_image, detect_memory_image
+
+        mem_det = detect_memory_image(path, head=data[:4096])
+        if mem_det["is_memory_image"]:
+            mf = analyze_memory_image(path)
+            result["memory_forensics"] = mf
+            result["format"] = mf["format"]
+            result["arch"] = f"{mf['os_hint']} RAM ({mf['bits']}-bit)"
+            result["bits"] = mf["bits"]
+            result["platform_hint"] = mf["os_hint"].lower() if mf["os_hint"] != "Unknown" else "raw"
+            result.setdefault("signatures", []).append(
+                {
+                    "category": "Memory Image",
+                    "name": mf["format"],
+                    "detail": (
+                        f"OS={mf['os_hint']} | Procs={mf['summary']['process_count']} | "
+                        f"Modules={mf['summary']['module_count']} | Hives={mf['summary']['hive_count']} | "
+                        f"URLs={mf['summary']['url_count']} | IPs={mf['summary']['ip_count']}"
+                    ),
+                }
+            )
+            for mod in mf.get("modules", [])[:30]:
+                result.setdefault("extractables", []).append(
+                    {
+                        "kind": "mem_module",
+                        "index": mod["index"],
+                        "name": f"mem_{mod['offset']}_{mod['kind'].replace(' ', '_')}",
+                        "size": mod.get("size_of_image") or 0,
+                        "detail": f"{mod['kind']} ({mod['arch']}) @ {mod['offset']}",
+                    }
+                )
+        else:
+            result["disassembly"] = disassemble_bytes(data[:1024], arch="x86", base_addr=0x0)
+
+    # Also detect ELF Core Dump (ET_CORE) for Volatility-style RAM analysis
+    if data[:4] == b"\x7fELF" and len(data) >= 20 and struct.unpack_from("<H", data, 16)[0] == 4:
+        try:
+            from sandanalyze.memory_forensics import analyze_memory_image
+
+            mf = analyze_memory_image(path)
+            result["memory_forensics"] = mf
+            result["format"] = mf["format"]
+        except Exception:
+            pass
 
     # Pure-Python .NET (CLR/CIL) & Go/Rust enrichment
     if data[:2] == b"MZ":

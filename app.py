@@ -345,6 +345,21 @@ def api_unpack_sample(filename: str):
         return jsonify({"error": f"Unpack/carve failed: {exc}"}), 500
 
 
+@app.route("/api/memforensics/<path:filename>", methods=["GET"])
+def api_memforensics(filename: str):
+    try:
+        from sandanalyze.memory_forensics import analyze_memory_image
+
+        path = manager.resolve_sample_path(filename)
+        fp = file_fingerprint(path)
+        res = API_ANALYSIS_CACHE.get_or_compute(("memforensics", fp), lambda: analyze_memory_image(path))
+        return jsonify(res)
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Memory forensics failed: {exc}"}), 500
+
+
 @app.route("/api/apk/java/<path:filename>", methods=["GET"])
 def api_apk_java(filename: str):
     try:
