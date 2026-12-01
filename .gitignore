@@ -16,7 +16,6 @@ uploads/
 reports/
 sessions/
 yara/
-exefiles/
 
 # Local config & logs
 .env
