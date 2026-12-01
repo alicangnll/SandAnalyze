@@ -2697,7 +2697,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   position: fixed;
   right: 12px;
   bottom: 30px;
-  z-index: 950;
+  z-index: 9950;
   display: flex;
   flex-wrap: wrap-reverse;
   justify-content: flex-end;
