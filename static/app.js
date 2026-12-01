@@ -866,11 +866,25 @@ function switchMemForensicsTab(mfTab) {
   });
 }
 
-function switchInspectorView(subtab, mfTab) {
+function switchUfedTab(ufedTab) {
+  const target = ufedTab || state.ufedSubTab || "overview";
+  state.ufedSubTab = target;
+  $$("#insp-ufed-body .mf-subtab-btn").forEach((b) => b.classList.toggle("active", b.dataset.ufedtab === target));
+  $$("#insp-ufed-body .mf-subtab-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.ufedtabPane !== target));
+  $$("#inspector-tree .die-node[data-subtab='ufed']").forEach((n) => {
+    const isBranch = n.classList.contains("die-branch");
+    n.classList.toggle("active", !isBranch && n.dataset.ufedtab === target);
+  });
+}
+
+function switchInspectorView(subtab, mfTab, ufedTab) {
   $$("#inspector-tree .die-node").forEach((n) => {
     if (subtab === "memforensics") {
       const targetMf = mfTab || state.mfSubTab || "overview";
       n.classList.toggle("active", n.dataset.subtab === "memforensics" && !n.classList.contains("die-branch") && n.dataset.mftab === targetMf);
+    } else if (subtab === "ufed") {
+      const targetUf = ufedTab || state.ufedSubTab || "overview";
+      n.classList.toggle("active", n.dataset.subtab === "ufed" && !n.classList.contains("die-branch") && n.dataset.ufedtab === targetUf);
     } else {
       n.classList.toggle("active", n.dataset.subtab === subtab);
     }
@@ -879,6 +893,9 @@ function switchInspectorView(subtab, mfTab) {
   updateInspectorSubtip(subtab);
   if (subtab === "memforensics") {
     switchMemForensicsTab(mfTab || state.mfSubTab || "overview");
+  }
+  if (subtab === "ufed") {
+    switchUfedTab(ufedTab || state.ufedSubTab || "overview");
   }
   if (subtab === "xrefs" && state.selectedSample && state.xrefsData?.forSample !== state.selectedSample) {
     loadXrefs(state.selectedSample);
@@ -902,7 +919,7 @@ $$("#inspector-tree .die-node").forEach((btn) => {
       if (grp) grp.classList.toggle("collapsed");
     }
     if (btn.dataset.subtab) {
-      switchInspectorView(btn.dataset.subtab, btn.dataset.mftab || null);
+      switchInspectorView(btn.dataset.subtab, btn.dataset.mftab || null, btn.dataset.ufedtab || null);
     }
   });
 });
@@ -1172,6 +1189,7 @@ function renderInspection(r) {
   renderDotnet(r);
   renderGoRust(r);
   renderMemForensics(r.memory_forensics || null);
+  renderUfed(r.ufed_info || null);
   populateDiffSelect();
   loadAnnotations(r.filename);
 
@@ -3000,6 +3018,369 @@ async function openMemArtifactModal(kind, value, artOffset) {
     const body = backdrop.querySelector("#mf-art-modal-body");
     if (body) body.innerHTML = `<div style="color:#f87171;" class="mono">Artifact inspect failed: ${escapeHtml(err.message)}</div>`;
   }
+}
+
+async function loadUfed(filename) {
+  const host = $("#insp-ufed-body");
+  if (!host || !filename) return;
+  setLoading("#subtab-ufed", true, `Analyzing Cellebrite UFED image (${filename})...`);
+  try {
+    const data = await api(`/api/ufed/${encodeURIComponent(filename)}`);
+    renderUfed(data);
+  } catch (err) {
+    host.innerHTML = `<div class="activity-block"><div class="pane-head">Cellebrite UFED Error</div><pre>${escapeHtml(err.message)}</pre></div>`;
+  } finally {
+    setLoading("#subtab-ufed", false);
+  }
+}
+
+function renderUfed(uf) {
+  const host = $("#insp-ufed-body");
+  if (!host) return;
+  if (!uf) {
+    host.innerHTML = `
+      <div class="activity-block">
+        <div class="pane-head">Cellebrite UFED Mobile Forensics</div>
+        <div style="padding:12px;">
+          <p class="muted" style="margin:0 0 10px;">Supports Cellebrite UFED reports (<code>.ufdr</code>), extraction descriptors (<code>.ufd</code>), and mobile filesystem archives (<code>.ufdx</code> / <code>.zip</code>) with embedded SQLite inspection.</p>
+          <button type="button" class="btn btn-primary btn-sm" id="ufed-run-btn">Run UFED Analysis on Selected File</button>
+        </div>
+      </div>`;
+    $("#ufed-run-btn")?.addEventListener("click", () => state.selectedSample && loadUfed(state.selectedSample));
+    return;
+  }
+
+  const s = uf.summary || {};
+  const dev = uf.device_info || {};
+  const cs = uf.case_info || {};
+  const activeTab = state.ufedSubTab || "overview";
+
+  const panes = {
+    overview: [],
+    messages: [],
+    calls: [],
+    web: [],
+    apps: [],
+    sqlite: [],
+    files: [],
+  };
+
+  // --- TAB 1: Device & Case Info + Unified Timeline ---
+  panes.overview.push(`
+    <div class="activity-block">
+      <div class="pane-head">Device &amp; Extraction Snapshot — ${escapeHtml(uf.format || "Cellebrite UFED")}</div>
+      <div class="entropy-stats-row">
+        <div class="entropy-stat"><span class="k">Model / Device</span><span class="v">${escapeHtml(dev.DeviceInfoDetectedModel || dev.Model || dev.DeviceName || "—")}</span></div>
+        <div class="entropy-stat"><span class="k">OS Version</span><span class="v">${escapeHtml(dev.OSVersion || dev.OS || "—")}</span></div>
+        <div class="entropy-stat"><span class="k">IMEI / Serial</span><span class="v mono">${escapeHtml(dev.IMEI || dev.IMEI1 || dev.SerialNumber || "—")}</span></div>
+        <div class="entropy-stat"><span class="k">Phone / MSISDN</span><span class="v mono">${escapeHtml(dev.MSISDN || dev.PhoneNumber || "—")}</span></div>
+        <div class="entropy-stat"><span class="k">Extraction Type</span><span class="v">${escapeHtml(dev.ExtractionType || cs.ExtractionType || uf.kind || "—")}</span></div>
+        <div class="entropy-stat"><span class="k">Msgs / Calls / Apps</span><span class="v">${s.message_count || 0} / ${s.call_count || 0} / ${s.app_count || 0}</span></div>
+      </div>
+      ${Object.keys(dev).length ? `<pre style="margin:0;padding:8px 12px;border-top:1px solid var(--border);max-height:200px;overflow:auto;">${escapeHtml(Object.entries(dev).map(([k, v]) => `${k}: ${v}`).join("\n"))}</pre>` : ""}
+      ${Object.keys(cs).length ? `<pre style="margin:0;padding:8px 12px;border-top:1px solid var(--border);color:#93c5fd;">${escapeHtml(Object.entries(cs).map(([k, v]) => `[CASE] ${k}: ${v}`).join("\n"))}</pre>` : ""}
+    </div>`);
+  if (uf.alerts?.length) {
+    panes.overview.push(`
+      <div class="activity-block">
+        <div class="pane-head">Mobile Forensic Alerts (${uf.alerts.length})</div>
+        <pre>${escapeHtml(uf.alerts.map((a) => `[${String(a.severity || "info").toUpperCase()}] ${a.type}: ${a.detail}`).join("\n"))}</pre>
+      </div>`);
+  }
+  if (uf.timeline?.length) {
+    panes.overview.push(`
+      <div class="activity-block">
+        <div class="pane-head">Unified Mobile Timeline (${uf.timeline.length} events)</div>
+        <table class="data-table">
+          <thead><tr><th>Timestamp</th><th>Type</th><th>Activity</th></tr></thead>
+          <tbody>
+            ${uf.timeline.map((ev) => `<tr><td class="mono muted">${escapeHtml(ev.timestamp)}</td><td class="mono">${escapeHtml(ev.type)}</td><td>${escapeHtml(ev.detail)}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+
+  // --- TAB 2: Messages & Chats ---
+  if (uf.messages?.length) {
+    panes.messages.push(`
+      <div class="activity-block">
+        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>SMS / Instant Messages / Chats (${uf.messages.length})</span>
+          <input type="text" id="ufed-msg-filter" placeholder="Filter sender, app, message..." style="width:200px;height:22px;font-size:11px;padding:1px 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;font-family:var(--mono);" />
+        </div>
+        <table class="data-table">
+          <thead><tr><th>App</th><th>Dir</th><th>From</th><th>To</th><th>Timestamp</th><th>Message</th></tr></thead>
+          <tbody>
+            ${uf.messages.map((m) => `
+              <tr class="ufed-msg-row" data-search="${escapeHtml(`${m.app} ${m.from} ${m.to} ${m.body}`.toLowerCase())}">
+                <td class="mono">${escapeHtml(m.app)}${m.deleted ? ' <span class="status-tag">DELETED</span>' : ""}</td>
+                <td class="muted">${escapeHtml(m.direction)}</td>
+                <td class="mono">${escapeHtml(m.from)}</td>
+                <td class="mono">${escapeHtml(m.to)}</td>
+                <td class="muted">${escapeHtml(m.timestamp || "—")}</td>
+                <td style="white-space:pre-wrap;max-width:360px;">${escapeHtml(m.body)}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  } else {
+    panes.messages.push(`<div class="activity-block"><div class="pane-head">Messages &amp; Chats</div><pre>No SMS or chat messages found in report.xml (check SQLite Databases tab for raw sms.db / msgstore.db).</pre></div>`);
+  }
+
+  // --- TAB 3: Calls & Contacts ---
+  if (uf.calls?.length) {
+    panes.calls.push(`
+      <div class="activity-block">
+        <div class="pane-head">Call Logs (${uf.calls.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Direction</th><th>Party / Number</th><th>Duration</th><th>Status</th><th>Timestamp</th></tr></thead>
+          <tbody>
+            ${uf.calls.map((c) => `<tr><td>${escapeHtml(c.direction)}${c.deleted ? ' <span class="status-tag">DELETED</span>' : ""}</td><td class="mono">${escapeHtml(c.party)}</td><td class="mono muted">${escapeHtml(c.duration)}</td><td class="muted">${escapeHtml(c.status)}</td><td class="muted">${escapeHtml(c.timestamp || "—")}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+  if (uf.contacts?.length) {
+    panes.calls.push(`
+      <div class="activity-block">
+        <div class="pane-head">Contacts (${uf.contacts.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Name</th><th>Phone / Email Entries</th><th>Source</th></tr></thead>
+          <tbody>
+            ${uf.contacts.map((ct) => `<tr><td class="mono">${escapeHtml(ct.name)}${ct.deleted ? ' <span class="status-tag">DELETED</span>' : ""}</td><td class="mono">${escapeHtml(ct.entries)}</td><td class="muted">${escapeHtml(ct.source)}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+  if (!panes.calls.length) {
+    panes.calls.push(`<div class="activity-block"><div class="pane-head">Calls &amp; Contacts</div><pre>No call logs or contacts found in report.xml.</pre></div>`);
+  }
+
+  // --- TAB 4: Web History & Locations ---
+  if (uf.web_history?.length) {
+    panes.web.push(`
+      <div class="activity-block">
+        <div class="pane-head">Web History &amp; Searches (${uf.web_history.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Browser</th><th>URL / Query</th><th>Title</th><th>Visits</th><th>Last Visited</th></tr></thead>
+          <tbody>
+            ${uf.web_history.map((w) => `<tr><td class="muted">${escapeHtml(w.browser)}</td><td class="mono" style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(w.url)}">${escapeHtml(w.url)}</td><td>${escapeHtml(w.title)}</td><td class="mono muted">${escapeHtml(w.visits)}</td><td class="muted">${escapeHtml(w.timestamp || "—")}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+  if (uf.locations?.length) {
+    panes.web.push(`
+      <div class="activity-block">
+        <div class="pane-head">GPS Locations &amp; Cell Towers (${uf.locations.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Latitude</th><th>Longitude</th><th>Description</th><th>Source</th><th>Timestamp</th></tr></thead>
+          <tbody>
+            ${uf.locations.map((l) => `<tr><td class="mono">${escapeHtml(l.lat)}</td><td class="mono">${escapeHtml(l.lon)}</td><td>${escapeHtml(l.description)}</td><td class="muted">${escapeHtml(l.source)}</td><td class="muted">${escapeHtml(l.timestamp || "—")}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+  if (!panes.web.length) {
+    panes.web.push(`<div class="activity-block"><div class="pane-head">Web &amp; Locations</div><pre>No web history or GPS locations found.</pre></div>`);
+  }
+
+  // --- TAB 5: Apps, Accounts & Wi-Fi ---
+  if (uf.installed_apps?.length) {
+    panes.apps.push(`
+      <div class="activity-block">
+        <div class="pane-head">Installed Applications (${uf.installed_apps.length})</div>
+        <table class="data-table">
+          <thead><tr><th>App Name</th><th>Bundle / Package ID</th><th>Version</th><th>Install Date</th></tr></thead>
+          <tbody>
+            ${uf.installed_apps.map((a) => `<tr><td class="mono">${escapeHtml(a.name)}</td><td class="mono muted">${escapeHtml(a.identifier)}</td><td class="muted">${escapeHtml(a.version)}</td><td class="muted">${escapeHtml(a.install_date || "—")}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+  if (uf.accounts?.length) {
+    panes.apps.push(`
+      <div class="activity-block">
+        <div class="pane-head">User Accounts (${uf.accounts.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Service</th><th>Username / Email</th><th>Source</th></tr></thead>
+          <tbody>
+            ${uf.accounts.map((ac) => `<tr><td>${escapeHtml(ac.service)}</td><td class="mono">${escapeHtml(ac.username)}</td><td class="muted">${escapeHtml(ac.source)}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+  if (uf.wifi_networks?.length) {
+    panes.apps.push(`
+      <div class="activity-block">
+        <div class="pane-head">Wi-Fi Networks (${uf.wifi_networks.length})</div>
+        <table class="data-table">
+          <thead><tr><th>SSID</th><th>BSSID</th><th>Security</th><th>Last Connected</th></tr></thead>
+          <tbody>
+            ${uf.wifi_networks.map((w) => `<tr><td class="mono">${escapeHtml(w.ssid)}</td><td class="mono muted">${escapeHtml(w.bssid)}</td><td class="muted">${escapeHtml(w.security)}</td><td class="muted">${escapeHtml(w.last_connected || "—")}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+  if (!panes.apps.length) {
+    panes.apps.push(`<div class="activity-block"><div class="pane-head">Apps, Accounts &amp; Wi-Fi</div><pre>No installed apps, accounts, or Wi-Fi records found.</pre></div>`);
+  }
+
+  // --- TAB 6: Embedded SQLite Databases ---
+  if (uf.sqlite_dbs?.length) {
+    panes.sqlite.push(`
+      <div class="activity-block">
+        <div class="pane-head">Embedded SQLite Databases (${uf.sqlite_dbs.length} · click any table to inspect rows)</div>
+        <table class="data-table">
+          <thead><tr><th>Database Path</th><th>Size</th><th>Tables (click to query)</th></tr></thead>
+          <tbody>
+            ${uf.sqlite_dbs.map((db) => `
+              <tr>
+                <td class="mono">${escapeHtml(db.path)}</td>
+                <td class="mono muted">${formatBytes(db.size || 0)}</td>
+                <td>${(db.tables || []).map((tb) => `<button type="button" class="btn-xs ufed-sql-btn" data-member="${escapeHtml(db.path)}" data-table="${escapeHtml(tb.name)}" style="margin:2px;">${escapeHtml(tb.name)} (${tb.rows})</button>`).join("") || `<span class="muted">${escapeHtml(db.error || "No tables")}</span>`}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  } else {
+    panes.sqlite.push(`<div class="activity-block"><div class="pane-head">SQLite Databases</div><pre>No embedded SQLite databases detected in this UFED package.</pre></div>`);
+  }
+
+  // --- TAB 7: Extraction Files (Extract & Load into Inspector) ---
+  if (uf.archive_files?.length) {
+    panes.files.push(`
+      <div class="activity-block">
+        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>UFED Extraction Files (${uf.archive_files.length})</span>
+          <input type="text" id="ufed-file-filter" placeholder="Filter archive files..." style="width:200px;height:22px;font-size:11px;padding:1px 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;font-family:var(--mono);" />
+        </div>
+        <table class="data-table">
+          <thead><tr><th>Archive Member Path</th><th>Action</th></tr></thead>
+          <tbody>
+            ${uf.archive_files.map((fp) => `
+              <tr class="ufed-file-row" data-path="${escapeHtml(fp.toLowerCase())}">
+                <td class="mono">${escapeHtml(fp)}</td>
+                <td><button type="button" class="btn-xs ufed-extract-btn" data-member="${escapeHtml(fp)}">Extract &amp; Load</button></td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  } else {
+    panes.files.push(`<div class="activity-block"><div class="pane-head">Extraction Files</div><pre>No archive files (descriptor-only .ufd).</pre></div>`);
+  }
+
+  const tabDefs = [
+    { id: "overview", label: "Device & Case", cnt: uf.timeline?.length || 0 },
+    { id: "messages", label: "Messages", cnt: s.message_count || 0 },
+    { id: "calls", label: "Calls & Contacts", cnt: (s.call_count || 0) + (s.contact_count || 0) },
+    { id: "web", label: "Web & Locations", cnt: (s.web_count || 0) + (s.location_count || 0) },
+    { id: "apps", label: "Apps & Wi-Fi", cnt: (s.app_count || 0) + (s.wifi_count || 0) },
+    { id: "sqlite", label: "SQLite DBs", cnt: s.sqlite_count || 0 },
+    { id: "files", label: "Files", cnt: s.file_count || 0 },
+  ];
+
+  host.innerHTML = `
+    <div class="mf-subtabs" role="tablist">
+      ${tabDefs.map((tb) => `
+        <button type="button" class="mf-subtab-btn${tb.id === activeTab ? " active" : ""}" data-ufedtab="${tb.id}" role="tab">
+          ${escapeHtml(tb.label)}<span class="mf-subtab-cnt">${escapeHtml(String(tb.cnt))}</span>
+        </button>`).join("")}
+    </div>
+    <div style="padding:8px;">
+      ${tabDefs.map((tb) => `<div class="mf-subtab-pane${tb.id === activeTab ? "" : " hidden"}" data-ufedtab-pane="${tb.id}">${panes[tb.id].join("")}</div>`).join("")}
+    </div>`;
+
+  $$("#insp-ufed-body .mf-subtab-btn").forEach((btn) =>
+    btn.addEventListener("click", () => switchUfedTab(btn.dataset.ufedtab))
+  );
+  $("#ufed-msg-filter")?.addEventListener("input", (e) => {
+    const q = (e.target.value || "").trim().toLowerCase();
+    $$(".ufed-msg-row").forEach((r) => r.classList.toggle("hidden", q && !(r.dataset.search || "").includes(q)));
+  });
+  $("#ufed-file-filter")?.addEventListener("input", (e) => {
+    const q = (e.target.value || "").trim().toLowerCase();
+    $$(".ufed-file-row").forEach((r) => r.classList.toggle("hidden", q && !(r.dataset.path || "").includes(q)));
+  });
+  $$(".ufed-sql-btn").forEach((btn) =>
+    btn.addEventListener("click", () => openUfedSqliteModal(btn.dataset.member, btn.dataset.table))
+  );
+  $$(".ufed-extract-btn").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      if (!state.selectedSample) return;
+      try {
+        const res = await api(`/api/ufed/${encodeURIComponent(state.selectedSample)}/extract`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ member: btn.dataset.member }),
+        });
+        showToast(res.message || `Extracted ${res.filename}`);
+        await loadSamples();
+        if (res.filename) selectSample(res.filename);
+      } catch (err) {
+        showToast(`UFED extract failed: ${err.message}`);
+      }
+    })
+  );
+}
+
+async function openUfedSqliteModal(member, tableName) {
+  if (!state.selectedSample) return;
+  document.querySelectorAll(".mf-proc-modal-backdrop").forEach((el) => el.remove());
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "ui-modal-backdrop mf-proc-modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="ui-modal" style="width:min(920px,94vw);max-height:86vh;">
+      <div class="win-titlebar" style="cursor:default;">
+        <span class="win-title">UFED SQLite Browser — ${escapeHtml(member)}</span>
+        <div class="win-controls" style="display:flex;gap:6px;align-items:center;">
+          <select id="ufed-sql-tbl-sel" style="height:22px;font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;"></select>
+          <button type="button" class="win-btn" id="ufed-sql-close-btn">x</button>
+        </div>
+      </div>
+      <div id="ufed-sql-body" style="padding:10px;overflow:auto;flex:1 1 auto;font-size:11.5px;">
+        <div class="muted mono">Loading SQLite table...</div>
+      </div>
+    </div>`;
+  document.body.appendChild(backdrop);
+
+  const closeModal = () => {
+    document.removeEventListener("keydown", onEsc);
+    backdrop.remove();
+  };
+  const onEsc = (e) => { if (e.key === "Escape") closeModal(); };
+  document.addEventListener("keydown", onEsc);
+  backdrop.addEventListener("click", (e) => { if (e.target === backdrop) closeModal(); });
+  backdrop.querySelector("#ufed-sql-close-btn")?.addEventListener("click", closeModal);
+
+  const loadTable = async (tbl) => {
+    const body = backdrop.querySelector("#ufed-sql-body");
+    try {
+      const qs = new URLSearchParams({ member });
+      if (tbl) qs.set("table", tbl);
+      const d = await api(`/api/ufed/${encodeURIComponent(state.selectedSample)}/sqlite?${qs.toString()}`);
+      const sel = backdrop.querySelector("#ufed-sql-tbl-sel");
+      if (sel && !sel.options.length && d.tables?.length) {
+        sel.innerHTML = d.tables.map((t) => `<option value="${escapeHtml(t)}"${t === d.active_table ? " selected" : ""}>${escapeHtml(t)}</option>`).join("");
+        sel.addEventListener("change", () => loadTable(sel.value));
+      }
+      if (body) {
+        const cols = d.columns || [];
+        const rows = d.rows || [];
+        body.innerHTML = cols.length
+          ? `<div class="muted mono" style="margin-bottom:6px;">Table: <strong>${escapeHtml(d.active_table)}</strong> (${rows.length} rows shown)</div>
+             <table class="data-table">
+               <thead><tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr></thead>
+               <tbody>${rows.map((r) => `<tr>${r.map((cell) => `<td class="mono" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(cell)}">${escapeHtml(cell)}</td>`).join("")}</tr>`).join("")}</tbody>
+             </table>`
+          : `<div class="muted mono">Table is empty.</div>`;
+      }
+    } catch (err) {
+      if (body) body.innerHTML = `<div style="color:#f87171;" class="mono">SQLite load failed: ${escapeHtml(err.message)}</div>`;
+    }
+  };
+  loadTable(tableName);
 }
 
 function renderSummary(r) {

@@ -30,15 +30,6 @@ from sandanalyze.cache import API_ANALYSIS_CACHE
 
 MEM_IMAGE_EXTS = {".raw", ".mem", ".vmem", ".dmp", ".lime", ".dd", ".ram"}
 
-_WELL_KNOWN_WIN_PROCS = (
-    "System", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe",
-    "lsass.exe", "svchost.exe", "explorer.exe", "dwm.exe", "taskhostw.exe", "conhost.exe",
-    "cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe",
-    "rundll32.exe", "regsvr32.exe", "msiexec.exe", "schtasks.exe", "certutil.exe",
-    "bitsadmin.exe", "wmic.exe", "chrome.exe", "msedge.exe", "firefox.exe", "python.exe",
-    "notepad.exe", "calc.exe", "spoolsv.exe", "SearchIndexer.exe", "MsMpEng.exe",
-)
-
 _URL_RE = re.compile(r"(?:https?|ftp|wss?|tcp|smb)://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]{4,200}", re.I)
 _ONION_RE = re.compile(r"\b[a-z2-7]{16,56}\.onion\b", re.I)
 _IP_PORT_RE = re.compile(r"(?<![0-9.])((?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3})(?::(\d{1,5}))?(?![0-9.])")
@@ -130,39 +121,67 @@ def _classify_ip_scope(ip_str: str) -> tuple[str, str]:
         return ("Unknown", "Unclassified IP")
 
 
+def _str_shannon_entropy(s: str) -> float:
+    if not s:
+        return 0.0
+    from sandanalyze.heuristic_engine import shannon_entropy
+
+    return shannon_entropy(s.encode("utf-8", errors="ignore"))
+
+
 def _classify_cmdline(cmd: str) -> tuple[str, str, str, str, str]:
-    """Return (binary, category, mitre, purpose, risk) for a recovered command line."""
-    low = cmd.lower().strip()
-    binary = low.split()[0].strip("\"'") if low.split() else "cmd"
-    if any(k in low for k in ("vssadmin", "wbadmin", "bcdedit")):
-        return (binary, "Recovery Inhibition", "T1490", "Deletes shadow copies or disables Windows recovery (ransomware impact)", "high")
-    if any(k in low for k in ("icacls", "cacls", "takeown", "attrib")):
-        return (binary, "ACL / Attribute Tampering", "T1222", "Modifies file permissions or hides dropped payload files", "high")
-    if any(k in low for k in ("taskkill", "net stop", "sc stop", "sc delete")):
-        return (binary, "Service / Process Termination", "T1489", "Stops security, database, or backup services/processes", "high")
-    if any(k in low for k in ("powershell", "pwsh")) and any(k in low for k in ("-e", "bypass", "hidden", "download", "iex", "frombase64")):
-        return (binary, "Obfuscated PowerShell", "T1059.001", "Encoded or defense-evading PowerShell script execution", "high")
-    if any(k in low for k in ("mshta", "regsvr32", "rundll32", "certutil", "bitsadmin")):
-        return (binary, "LOLBin Execution", "T1218", "Signed Windows binary abused for proxy execution or payload staging", "high")
-    if "reg " in low or "reg.exe" in low or "schtasks" in low:
-        return (binary, "Persistence / Config Change", "T1547 / T1053", "Creates registry persistence or scheduled task", "high")
-    if any(k in low for k in ("net user", "net localgroup", "netsh")):
-        return (binary, "Account / Firewall Change", "T1136 / T1562", "Modifies local accounts, groups, or firewall rules", "medium")
-    if any(k in low for k in ("curl", "wget")):
-        return (binary, "Network Transfer", "T1105", "Command-line payload download or data exfiltration", "medium")
-    return (binary, "Shell / Script Execution", "T1059", "Command-line interpreter or script invocation in memory", "medium")
+    """Structural & information-theoretic command-line analysis (ZERO malware keyword lists).
+
+    Measures:
+    - Opaque/high-entropy argument blobs (encoded payloads, tokens, shellcode)
+    - Shell chaining / redirection / pipe complexity (`&&`, `||`, `|`, `>`, `;`, `$()`)
+    - Remote/network URI or IP-literal target in arguments
+    - Structural usage/help template filtering (avoids false positives on OS help strings)
+    """
+    raw = cmd.strip()
+    tokens = raw.split()
+    binary = tokens[0].strip("\"'") if tokens else "cmd"
+    args_str = " ".join(tokens[1:])
+
+    # Detect structural OS help/usage templates (e.g. placeholder wildcards + uppercase switches)
+    if ("untitle*" in raw.lower()) or ("/S system" in raw and "/IM notepad.exe" in raw):
+        return (binary, "Usage / Help Template", "—", "Static command usage example string in binary/RAM (not live execution)", "info")
+
+    # 1. High-entropy opaque argument blob (base64/hex/encrypted parameter — zero keywords!)
+    for tok in tokens[1:]:
+        clean_t = tok.strip("\"'")
+        if len(clean_t) >= 28 and "/" not in clean_t and "\\" not in clean_t:
+            ent = _str_shannon_entropy(clean_t)
+            if ent >= 4.4:
+                return (
+                    binary,
+                    "High-Entropy Opaque Argument",
+                    "Structural",
+                    f"Argument length={len(clean_t)}, Shannon H={ent:.2f} — likely encoded/obfuscated payload or token",
+                    "high",
+                )
+
+    # 2. Direct network/URL or raw IP-literal argument
+    if "://" in args_str or re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", args_str):
+        return (binary, "Network-Targeted Command", "Structural", "Command references a remote URI or IP address directly in arguments", "high")
+
+    # 3. Shell chaining / piping / redirection operators
+    if any(op in args_str for op in ("&&", "||", "|", ">>", "2>&1", "$(", "`")):
+        return (binary, "Chained / Piped Execution", "Structural", "Compound shell command using pipes, redirection, or subshell chaining", "medium")
+
+    return (binary, "Observed Command", "Observed", "Command-line invocation recovered from RAM (inspect context to verify intent)", "info")
 
 
 def _classify_persistence_key(key: str) -> tuple[str, str, str, str]:
-    """Return (category, mitre, purpose, risk) for a recovered registry persistence path."""
+    """Structural registry tree classification based strictly on Windows registry hive hierarchy."""
     low = key.lower()
-    if "winlogon" in low:
-        return ("Winlogon Hijack", "T1547.004", "Modifies Winlogon Shell/Userinit to execute payload at user logon", "high")
-    if "runonce" in low or "\\run" in low:
-        return ("Run / AutoStart Key", "T1547.001", "Auto-executes program on every user login or system startup", "high")
-    if "services\\" in low:
-        return ("Windows Service", "T1543.003", "Registered Windows service under CurrentControlSet\\Services", "medium")
-    return ("Registry Persistence", "T1112", "Registry configuration key associated with persistence", "medium")
+    if "\\winlogon\\" in low:
+        return ("Winlogon Configuration", "HKLM/Winlogon", "Windows logon initialization registry path", "medium")
+    if "\\runonce" in low or "\\run" in low:
+        return ("AutoStart Run Key", "HKLM/HKCU Run", "Windows startup execution registry path", "medium")
+    if "\\services\\" in low:
+        return ("Service Control Entry", "CCS\\Services", "Windows service configuration entry under CurrentControlSet", "info")
+    return ("Registry Key", "Registry", "Registry path recovered from RAM", "info")
 
 
 def _classify_hive_name(hname: str) -> tuple[str, str]:
@@ -191,25 +210,52 @@ def _classify_hive_name(hname: str) -> tuple[str, str]:
     return ("Registry Hive (regf)", owner or "—")
 
 
+def _dga_domain_score(domain: str) -> tuple[bool, float, str]:
+    """Mathematical DGA / algorithmic domain detector using Shannon entropy, label length & vowel ratio (zero allowlists/blocklists)."""
+    parts = [p for p in domain.lower().split(".") if p]
+    if len(parts) < 2:
+        return (False, 0.0, "")
+    sld = parts[-2]
+    if len(sld) < 12:
+        return (False, _str_shannon_entropy(sld), "")
+    ent = _str_shannon_entropy(sld)
+    vowels = sum(1 for c in sld if c in "aeiou")
+    digits = sum(1 for c in sld if c.isdigit())
+    v_ratio = vowels / max(1, len(sld))
+    d_ratio = digits / max(1, len(sld))
+    if (ent >= 3.6 and len(sld) >= 16) or (ent >= 3.3 and v_ratio < 0.18) or (len(sld) >= 14 and d_ratio >= 0.30):
+        return (True, ent, f"Algorithmic/DGA-like label `{sld}` (len={len(sld)}, H={ent:.2f}, vowels={v_ratio:.0%})")
+    return (False, ent, "")
+
+
 def _classify_endpoint_purpose(indicator: str, kind: str) -> tuple[str, str, str]:
-    """Return (scope, purpose, risk) for a URL, domain, .onion, or IP."""
-    low = indicator.lower()
+    """Protocol, RFC & statistical endpoint classification (ZERO vendor allowlists or keyword blocklists)."""
     if kind == "TOR_ONION":
-        return ("Tor Darknet", "Tor hidden service (.onion) — typical ransomware payment portal or anonymous C2", "high")
+        return ("Tor Overlay (RFC 7686)", "Onion hidden-service address (anonymous overlay network)", "high")
     if kind in ("PUBLIC_IP", "PRIVATE_IP"):
         scope, desc = _classify_ip_scope(indicator)
         risk = "medium" if scope == "Public Internet" else "info"
         return (scope, desc, risk)
     if kind == "URL":
-        if any(k in low for k in (".exe", ".dll", ".ps1", ".bat", ".bin", ".zip", "/payload", "/gate", "/panel", "/upload")):
-            return ("Public Web", "Suspicious executable/payload download or C2 gate URL", "high")
-        if any(k in low for k in ("microsoft.com", "windowsupdate.com", "verisign.com", "digicert.com", "w3.org", "schemas.", "mozilla.org", "apple.com")):
-            return ("Trusted / OS", "OS certificate/schema/update or vendor reference URL", "low")
-        return ("External Web", "HTTP/HTTPS endpoint referenced in memory", "medium")
+        try:
+            parsed = urlparse(indicator)
+            host = (parsed.hostname or "").strip().lower()
+            port = parsed.port
+            if host and _IP_PORT_RE.fullmatch(host):
+                return ("Direct IP-Literal URI", "Bypasses DNS resolution via raw IPv4 address in URL", "high")
+            is_dga, _ent, dga_note = _dga_domain_score(host)
+            if is_dga:
+                return ("High-Entropy Host", dga_note, "high")
+            if port and port not in (80, 443):
+                return ("Non-Standard Port URI", f"HTTP/URI endpoint on non-standard port {port}", "medium")
+            return (f"{(parsed.scheme or 'URI').upper()} Endpoint", f"Host `{host}` — inspect RAM context to verify purpose", "info")
+        except Exception:
+            return ("URI", "Recovered URI from RAM", "info")
     if kind == "DOMAIN":
-        if any(k in low for k in ("microsoft.com", "windowsupdate.com", "verisign.com", "digicert.com", "w3.org", "apple.com", "google.com")):
-            return ("Trusted / OS", "OS/vendor/certificate authority domain", "low")
-        return ("External Domain", "DNS domain referenced in process/network memory", "medium")
+        is_dga, _ent, dga_note = _dga_domain_score(indicator)
+        if is_dga:
+            return ("High-Entropy Domain", dga_note, "high")
+        return ("DNS Domain", "Domain name referenced in RAM (no allowlist/blocklist assumption)", "info")
     return ("Network", "Recovered network artifact", "info")
 _BTC_RE = re.compile(r"\b(?:1[1-9A-HJ-NP-Za-km-z]{25,34}|bc1q[a-z0-9]{38,58})\b")
 _CPU_MODEL_RE = re.compile(
@@ -777,7 +823,6 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
                     emails.add(me)
                     if low_me not in seen_art:
                         seen_art.add(low_me)
-                        is_vendor = any(d in low_me for d in ("microsoft.com", "verisign.com", "w3.org", "mozilla.org", "apple.com", "freebsd.org", "gnu.org", "virtualbox.org", "oracle.com"))
                         artifact_entries.append(
                             {
                                 "value": me,
@@ -786,8 +831,8 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
                                 "how_found": f"{encoding} string scan in RAM",
                                 "source_file": "",
                                 "timestamp_utc": "",
-                                "risk": "low" if is_vendor else "medium",
-                                "purpose": "Vendor / software copyright or certificate email" if is_vendor else "User, contact, or threat-actor email recovered from RAM",
+                                "risk": "info",
+                                "purpose": "Email address recovered from RAM (verify via source module/hive & context)",
                                 "context": txt[:140].strip(),
                                 "offset": f"0x{off + m_em.start():x}",
                                 "offset_int": off + m_em.start(),

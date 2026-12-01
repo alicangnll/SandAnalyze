@@ -363,6 +363,31 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "analyze_ufed_image",
+        "description": "Analyze a Cellebrite UFED mobile forensics report or extraction (.ufdr, .ufd, .ufdx, .zip): device IMEI/ICCID/OS/case metadata, SMS/WhatsApp/chat messages, call logs, contacts, GPS locations, web history, installed apps, accounts, Wi-Fi networks, embedded SQLite databases, and unified timeline.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded Cellebrite UFED filename (.ufdr, .ufd, .ufdx, .zip)"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "inspect_ufed_sqlite",
+        "description": "Inspect tables and query rows from an embedded SQLite database inside a Cellebrite UFED (.ufdr/.zip) extraction.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded UFED archive filename"},
+                "member": {"type": "string", "description": "Path of the SQLite database inside the UFED archive"},
+                "table": {"type": "string", "description": "Optional table name to query (defaults to first table)"},
+                "limit": {"type": "integer", "description": "Maximum rows to return (default 100, max 300)"},
+            },
+            "required": ["filename", "member"],
+        },
+    },
+    {
         "name": "extract_memory_module",
         "description": "Carve and extract an in-memory PE or ELF module discovered by analyze_memory_image(malfind) into uploads/ so it can be inspected, disassembled, or decompiled.",
         "inputSchema": {
@@ -989,6 +1014,23 @@ class SandAnalyzeMCP:
             off = int(off_s, 0) if off_s else None
             idx = int(args["index"]) if args.get("index") is not None else None
             return inspect_memory_module(path, offset=off, name=args.get("name"), index=idx)
+
+        if name == "analyze_ufed_image":
+            from sandanalyze.ufed_analyzer import analyze_ufed_image
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return analyze_ufed_image(path)
+
+        if name == "inspect_ufed_sqlite":
+            from sandanalyze.ufed_analyzer import inspect_ufed_sqlite
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return inspect_ufed_sqlite(
+                path,
+                member_path=args["member"],
+                table=args.get("table"),
+                limit=int(args.get("limit") or 100),
+            )
 
         if name == "extract_memory_module":
             from sandanalyze.memory_forensics import extract_memory_module

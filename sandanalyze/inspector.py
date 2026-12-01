@@ -1799,46 +1799,76 @@ def inspect_binary(path: str) -> dict[str, Any]:
             result["parse_warning"] = f"DEX parse warning: {exc}"
     elif data[:4] == b"PK\x03\x04":
         try:
-            with zipfile.ZipFile(path, "r") as zf:
-                names = set(zf.namelist())
-            if "AndroidManifest.xml" in names or "classes.dex" in names or path.lower().endswith(".apk"):
-                result.update(_parse_apk(path, data))
-        except Exception as exc:
-            result["parse_warning"] = f"APK/ZIP parse warning: {exc}"
-    else:
-        from sandanalyze.memory_forensics import analyze_memory_image, detect_memory_image
+            from sandanalyze.ufed_analyzer import analyze_ufed_image, detect_ufed_image
 
-        mem_det = detect_memory_image(path, head=data[:4096])
-        if mem_det["is_memory_image"]:
-            mf = analyze_memory_image(path)
-            result["memory_forensics"] = mf
-            result["format"] = mf["format"]
-            result["arch"] = f"{mf['os_hint']} RAM ({mf['bits']}-bit)"
-            result["bits"] = mf["bits"]
-            result["platform_hint"] = mf["os_hint"].lower() if mf["os_hint"] != "Unknown" else "raw"
-            result.setdefault("signatures", []).append(
-                {
-                    "category": "Memory Image",
-                    "name": mf["format"],
-                    "detail": (
-                        f"OS={mf['os_hint']} | Procs={mf['summary']['process_count']} | "
-                        f"Modules={mf['summary']['module_count']} | Hives={mf['summary']['hive_count']} | "
-                        f"URLs={mf['summary']['url_count']} | IPs={mf['summary']['ip_count']}"
-                    ),
-                }
-            )
-            for mod in mf.get("modules", [])[:30]:
-                result.setdefault("extractables", []).append(
+            ufed_det = detect_ufed_image(path, head=data[:4096])
+            if ufed_det["is_ufed"]:
+                uf = analyze_ufed_image(path)
+                result["ufed_info"] = uf
+                result["format"] = uf["format"]
+                result["arch"] = "Mobile Forensics (UFED)"
+                result["platform_hint"] = "mobile"
+                result.setdefault("signatures", []).append(
                     {
-                        "kind": "mem_module",
-                        "index": mod["index"],
-                        "name": f"mem_{mod['offset']}_{mod['kind'].replace(' ', '_')}",
-                        "size": mod.get("size_of_image") or 0,
-                        "detail": f"{mod['kind']} ({mod['arch']}) @ {mod['offset']}",
+                        "category": "Mobile Forensics",
+                        "name": uf["format"],
+                        "detail": (
+                            f"Msgs={uf['summary']['message_count']} | Calls={uf['summary']['call_count']} | "
+                            f"Contacts={uf['summary']['contact_count']} | Apps={uf['summary']['app_count']} | "
+                            f"SQLite={uf['summary']['sqlite_count']} | Files={uf['summary']['file_count']}"
+                        ),
                     }
                 )
+            else:
+                with zipfile.ZipFile(path, "r") as zf:
+                    names = set(zf.namelist())
+                if "AndroidManifest.xml" in names or "classes.dex" in names or path.lower().endswith(".apk"):
+                    result.update(_parse_apk(path, data))
+        except Exception as exc:
+            result["parse_warning"] = f"APK/ZIP/UFED parse warning: {exc}"
+    else:
+        from sandanalyze.memory_forensics import analyze_memory_image, detect_memory_image
+        from sandanalyze.ufed_analyzer import analyze_ufed_image, detect_ufed_image
+
+        ufed_det = detect_ufed_image(path, head=data[:4096])
+        if ufed_det["is_ufed"]:
+            uf = analyze_ufed_image(path)
+            result["ufed_info"] = uf
+            result["format"] = uf["format"]
+            result["arch"] = "Mobile Forensics (UFED)"
+            result["platform_hint"] = "mobile"
         else:
-            result["disassembly"] = disassemble_bytes(data[:1024], arch="x86", base_addr=0x0)
+            mem_det = detect_memory_image(path, head=data[:4096])
+            if mem_det["is_memory_image"]:
+                mf = analyze_memory_image(path)
+                result["memory_forensics"] = mf
+                result["format"] = mf["format"]
+                result["arch"] = f"{mf['os_hint']} RAM ({mf['bits']}-bit)"
+                result["bits"] = mf["bits"]
+                result["platform_hint"] = mf["os_hint"].lower() if mf["os_hint"] != "Unknown" else "raw"
+                result.setdefault("signatures", []).append(
+                    {
+                        "category": "Memory Image",
+                        "name": mf["format"],
+                        "detail": (
+                            f"OS={mf['os_hint']} | Procs={mf['summary']['process_count']} | "
+                            f"Modules={mf['summary']['module_count']} | Hives={mf['summary']['hive_count']} | "
+                            f"URLs={mf['summary']['url_count']} | IPs={mf['summary']['ip_count']}"
+                        ),
+                    }
+                )
+                for mod in mf.get("modules", [])[:30]:
+                    result.setdefault("extractables", []).append(
+                        {
+                            "kind": "mem_module",
+                            "index": mod["index"],
+                            "name": f"mem_{mod['offset']}_{mod['kind'].replace(' ', '_')}",
+                            "size": mod.get("size_of_image") or 0,
+                            "detail": f"{mod['kind']} ({mod['arch']}) @ {mod['offset']}",
+                        }
+                    )
+            else:
+                result["disassembly"] = disassemble_bytes(data[:1024], arch="x86", base_addr=0x0)
 
     # Also detect ELF Core Dump (ET_CORE) for Volatility-style RAM analysis
     if data[:4] == b"\x7fELF" and len(data) >= 20 and struct.unpack_from("<H", data, 16)[0] == 4:

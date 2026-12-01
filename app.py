@@ -430,6 +430,66 @@ def api_memforensics_artifact(filename: str):
         return jsonify({"error": f"Artifact inspection failed: {exc}"}), 500
 
 
+@app.route("/api/ufed/<path:filename>", methods=["GET"])
+def api_ufed(filename: str):
+    """Analyze a Cellebrite UFED report/extraction (.ufdr, .ufd, .ufdx, .zip)."""
+    try:
+        from sandanalyze.ufed_analyzer import analyze_ufed_image
+
+        path = manager.resolve_sample_path(filename)
+        return jsonify(analyze_ufed_image(path))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"UFED analysis failed: {exc}"}), 500
+
+
+@app.route("/api/ufed/<path:filename>/sqlite", methods=["GET"])
+def api_ufed_sqlite(filename: str):
+    """Query tables and rows of an embedded SQLite database inside a UFED archive."""
+    try:
+        from sandanalyze.ufed_analyzer import inspect_ufed_sqlite
+
+        path = manager.resolve_sample_path(filename)
+        member = (request.args.get("member") or "").strip()
+        table = (request.args.get("table") or "").strip() or None
+        limit = int(request.args.get("limit") or 100)
+        if not member:
+            return jsonify({"error": "Missing member parameter"}), 400
+        return jsonify(inspect_ufed_sqlite(path, member, table=table, limit=limit))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"UFED SQLite inspect failed: {exc}"}), 500
+
+
+@app.route("/api/ufed/<path:filename>/extract", methods=["POST"])
+def api_ufed_extract(filename: str):
+    """Extract a member file from a Cellebrite UFED archive into uploads/ for deep inspection."""
+    try:
+        from sandanalyze.ufed_analyzer import extract_ufed_file
+
+        path = manager.resolve_sample_path(filename)
+        payload = request.get_json(silent=True) or {}
+        member = (payload.get("member") or "").strip()
+        if not member:
+            return jsonify({"error": "Missing member path"}), 400
+        out_name, raw = extract_ufed_file(path, member)
+        safe = os.path.basename(out_name)
+        dst = os.path.join(manager.uploads_dir, safe)
+        with open(dst, "wb") as f:
+            f.write(raw)
+        return jsonify({"ok": True, "filename": safe, "size": len(raw), "message": f"Extracted {safe} ({len(raw)} bytes)"})
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"UFED extract failed: {exc}"}), 500
+
+
 @app.route("/api/memforensics/<path:filename>", methods=["GET"])
 def api_memforensics(filename: str):
     try:

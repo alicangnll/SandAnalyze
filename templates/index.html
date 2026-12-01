@@ -251,6 +251,21 @@
                   <button class="die-node" data-subtab="memforensics" data-mftab="registry"><span class="die-tag">REG</span><span>Cmdlines &amp; Registry</span></button>
                 </div>
               </div>
+              <div class="die-sep"></div>
+              <div class="die-group" data-group="ufed">
+                <button class="die-node die-branch" data-subtab="ufed" data-ufedtab="overview" data-toggle-group="ufed">
+                  <span class="die-caret">▾</span><span class="die-tag">UFD</span><span>Cellebrite UFED</span>
+                </button>
+                <div class="die-children">
+                  <button class="die-node" data-subtab="ufed" data-ufedtab="overview"><span class="die-tag">DEV</span><span>Device &amp; Case Info</span></button>
+                  <button class="die-node" data-subtab="ufed" data-ufedtab="messages"><span class="die-tag">MSG</span><span>Messages &amp; Chats</span></button>
+                  <button class="die-node" data-subtab="ufed" data-ufedtab="calls"><span class="die-tag">CAL</span><span>Calls &amp; Contacts</span></button>
+                  <button class="die-node" data-subtab="ufed" data-ufedtab="web"><span class="die-tag">WEB</span><span>Web &amp; Locations</span></button>
+                  <button class="die-node" data-subtab="ufed" data-ufedtab="apps"><span class="die-tag">APP</span><span>Apps, Accounts &amp; Wi-Fi</span></button>
+                  <button class="die-node" data-subtab="ufed" data-ufedtab="sqlite"><span class="die-tag">SQL</span><span>SQLite Databases</span></button>
+                  <button class="die-node" data-subtab="ufed" data-ufedtab="files"><span class="die-tag">FIL</span><span>Extraction Files</span></button>
+                </div>
+              </div>
             </nav>
 
             <!-- Right Detail Pane -->
@@ -768,6 +783,11 @@
               <!-- VOLATILITY-STYLE RAM / MEMORY FORENSICS -->
               <div class="subview" id="subtab-memforensics">
                 <div class="activity-scroll" id="insp-memforensics-body"></div>
+              </div>
+
+              <!-- CELLEBRITE UFED MOBILE FORENSICS -->
+              <div class="subview" id="subtab-ufed">
+                <div class="activity-scroll" id="insp-ufed-body"></div>
               </div>
             </div>
           </div>
