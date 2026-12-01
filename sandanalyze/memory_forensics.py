@@ -821,6 +821,59 @@ def _walk_windows_pebs(path: str, processes: list[dict[str, Any]], bits: int) ->
     return peb_cmdlines, peb_envars
 
 
+def _walk_process_dlllist(path: str, cr3: int, peb: int, mode: str, max_dlls: int = 80) -> list[dict[str, Any]]:
+    """Walk real PEB.Ldr -> InLoadOrderModuleList linked list via CR3 page tables (Volatility `dlllist`)."""
+    dlls: list[dict[str, Any]] = []
+    if not cr3 or not peb:
+        return dlls
+    file_size = os.path.getsize(path)
+    is64 = mode.lower() == "x64"
+    m_low = mode.lower()
+
+    with open(path, "rb") as f:
+        peb_b = _read_vmem(f, file_size, cr3, peb, 0x28, m_low)
+        if not peb_b:
+            return dlls
+        ldr_va = struct.unpack_from("<Q" if is64 else "<I", peb_b, 0x18 if is64 else 0x0C)[0]
+        if ldr_va < 0x10000:
+            return dlls
+        ldr_b = _read_vmem(f, file_size, cr3, ldr_va, 0x20, m_low)
+        if not ldr_b:
+            return dlls
+        head_va = ldr_va + (0x10 if is64 else 0x0C)
+        cur_va = struct.unpack_from("<Q" if is64 else "<I", ldr_b, 0x10 if is64 else 0x0C)[0]
+        seen: set[int] = {head_va}
+
+        while cur_va and cur_va not in seen and len(dlls) < max_dlls:
+            seen.add(cur_va)
+            ent_b = _read_vmem(f, file_size, cr3, cur_va, 0x60 if is64 else 0x38, m_low)
+            if not ent_b:
+                break
+            nxt_va = struct.unpack_from("<Q" if is64 else "<I", ent_b, 0)[0]
+            if is64:
+                dll_base = struct.unpack_from("<Q", ent_b, 0x30)[0]
+                img_sz = struct.unpack_from("<I", ent_b, 0x40)[0]
+                fn_len, _fn_mx, _pad, fn_buf = struct.unpack_from("<HHIQ", ent_b, 0x48)
+            else:
+                dll_base = struct.unpack_from("<I", ent_b, 0x18)[0]
+                img_sz = struct.unpack_from("<I", ent_b, 0x20)[0]
+                fn_len, _fn_mx, fn_buf = struct.unpack_from("<HHI", ent_b, 0x24)
+
+            if dll_base and 0 < fn_len <= 520 and fn_buf >= 0x10000:
+                raw_n = _read_vmem(f, file_size, cr3, fn_buf, fn_len, m_low)
+                if raw_n:
+                    full_name = raw_n.decode("utf-16le", errors="ignore").rstrip("\x00")
+                    if full_name:
+                        dlls.append({
+                            "base": f"0x{dll_base:x}",
+                            "size": img_sz,
+                            "path": full_name,
+                            "name": full_name.replace("/", "\\").rsplit("\\", 1)[-1],
+                        })
+            cur_va = nxt_va
+    return dlls
+
+
 def analyze_memory_image(path: str, max_scan_mb: int = 64) -> dict[str, Any]:
     """Run Volatility-style memory forensics plugins across the full RAM dump via fast chunked scanning."""
     if not os.path.isfile(path):
@@ -1746,10 +1799,24 @@ def inspect_memory_process(path: str, offset: int | None = None, name: str | Non
     parent = next((p for p in mf.get("processes", []) if ppid is not None and p.get("pid") == ppid), None)
     children = [p for p in mf.get("processes", []) if pid is not None and p.get("ppid") == pid]
 
+    # Walk real PEB.Ldr -> InLoadOrderModuleList (Volatility `dlllist`) when CR3 & PEB are known!
+    loaded_dlls: list[dict[str, Any]] = []
+    if target and target.get("cr3") and target.get("peb"):
+        try:
+            loaded_dlls = _walk_process_dlllist(
+                path,
+                int(target["cr3"], 16),
+                int(target["peb"], 16),
+                target.get("paging_mode") or ("x64" if mf.get("bits") == 64 else "x86"),
+            )
+        except Exception:
+            loaded_dlls = []
+
     return {
         "process": target or {"name": pname, "offset": f"0x{off:x}", "pid": pid, "ppid": ppid},
         "parent": {"name": parent["name"], "pid": parent.get("pid"), "offset": parent["offset"]} if parent else None,
         "children": [{"name": c["name"], "pid": c.get("pid"), "offset": c["offset"]} for c in children[:20]],
+        "loaded_dlls": loaded_dlls,
         "related_files": related_files,
         "related_cmdlines": related_cmds,
         "local_strings": local_strings,

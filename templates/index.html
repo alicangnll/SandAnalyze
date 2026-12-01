@@ -306,6 +306,8 @@
               </div>
               <div class="die-sep"></div>
               <button class="die-node" data-subtab="winartifact"><span class="die-tag">WIN</span><span>Windows Artifacts &amp; regf</span></button>
+              <button class="die-node" data-subtab="doc"><span class="die-tag">PDF</span><span>Documents &amp; Email</span></button>
+              <button class="die-node" data-subtab="firmware"><span class="die-tag">FW</span><span>Firmware / IoT</span></button>
               <button class="die-node" data-subtab="timeline"><span class="die-tag">TML</span><span>Super Timeline</span></button>
             </nav>
 
@@ -849,6 +851,16 @@
               <!-- STANDALONE WINDOWS ARTIFACTS & REGISTRY HIVE (regf, $MFT, .pf, .lnk, .evtx) -->
               <div class="subview" id="subtab-winartifact">
                 <div class="activity-scroll" id="insp-winartifact-body"></div>
+              </div>
+
+              <!-- DOCUMENT & EMAIL FORENSICS (PDF, OOXML/OLE2, EML) -->
+              <div class="subview" id="subtab-doc">
+                <div class="activity-scroll" id="insp-doc-body"></div>
+              </div>
+
+              <!-- FIRMWARE / IOT IMAGE ANALYZER -->
+              <div class="subview" id="subtab-firmware">
+                <div class="activity-scroll" id="insp-firmware-body"></div>
               </div>
 
               <!-- UNIFIED SUPER TIMELINE -->

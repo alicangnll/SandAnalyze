@@ -1238,6 +1238,8 @@ function renderInspection(r) {
   renderDocker(r.docker_info || null);
   renderMbr(r.mbr_info || null);
   renderWinArtifact(r.win_artifact_info || null);
+  renderDoc(r.doc_info || null);
+  renderFirmware(null);
   populateDiffSelect();
   loadAnnotations(r.filename);
 
@@ -2704,6 +2706,18 @@ async function openMemProcessModal(procName, procOffset) {
             <div><span class="muted">Children (${(d.children || []).length}):</span> ${childrenHtml}</div>
           </div>
         </div>
+        ${d.loaded_dlls?.length ? `
+          <div class="activity-block" style="margin-bottom:8px;">
+            <div class="pane-head">Loaded DLLs — PEB.Ldr / InLoadOrderModuleList (${d.loaded_dlls.length} modules · CR3 Page-Table Walk)</div>
+            <div style="max-height:190px;overflow:auto;">
+              <table class="data-table">
+                <thead><tr><th>Base</th><th>Size</th><th>Module</th><th>Full Path</th></tr></thead>
+                <tbody>
+                  ${d.loaded_dlls.map((dl) => `<tr><td class="mono muted">${escapeHtml(dl.base)}</td><td class="mono muted">${formatBytes(dl.size || 0)}</td><td class="mono">${escapeHtml(dl.name)}</td><td class="mono muted">${escapeHtml(dl.path)}</td></tr>`).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>` : ""}
         ${d.related_cmdlines?.length ? `
           <div class="activity-block" style="margin-bottom:8px;">
             <div class="pane-head">Related Command Lines (${d.related_cmdlines.length})</div>
@@ -4423,6 +4437,220 @@ function renderSuperTimeline(tl, scopeFilename) {
   $("#tml-src-filter")?.addEventListener("change", applyTmlFilter);
 }
 
+async function loadDoc(filename) {
+  const host = $("#insp-doc-body");
+  if (!host || !filename) return;
+  setLoading("#subtab-doc", true, `Analyzing Document / Email (${filename})...`);
+  try {
+    renderDoc(await api(`/api/doc/${encodeURIComponent(filename)}`));
+  } catch (err) {
+    host.innerHTML = `<div class="activity-block"><div class="pane-head">Document Analysis Error</div><pre>${escapeHtml(err.message)}</pre></div>`;
+  } finally {
+    setLoading("#subtab-doc", false);
+  }
+}
+
+function renderDoc(dc) {
+  const host = $("#insp-doc-body");
+  if (!host) return;
+  if (!dc) {
+    host.innerHTML = `
+      <div class="activity-block">
+        <div class="pane-head">Document &amp; Email Forensics (PDF, Office OOXML/OLE2, EML)</div>
+        <div style="padding:12px;">
+          <p class="muted" style="margin:0 0 10px;">Inspects PDF object/stream graphs (FlateDecode, <code>/JavaScript</code>, <code>/OpenAction</code>, embedded files), Office OOXML/OLE2 (<code>vbaProject.bin</code> macros, external template injection, embedded OLE objects), and RFC 5322 <code>.eml</code> (Received hops, SPF/DKIM/DMARC, attachments).</p>
+          <button type="button" class="btn btn-primary btn-sm" id="doc-run-btn">Analyze Selected File as Document / Email</button>
+        </div>
+      </div>`;
+    $("#doc-run-btn")?.addEventListener("click", () => state.selectedSample && loadDoc(state.selectedSample));
+    return;
+  }
+
+  const blocks = [];
+  blocks.push(`
+    <div class="activity-block">
+      <div class="pane-head">${escapeHtml(dc.format || "Document")} — ${escapeHtml(dc.filename || "")}</div>
+      <div class="env-grid">
+        ${Object.entries(dc.meta || {}).map(([k, v]) => `
+          <div class="env-item"><span class="env-key">${escapeHtml(k)}</span><span class="env-val">${escapeHtml(typeof v === "object" ? JSON.stringify(v) : String(v))}</span></div>`).join("")}
+      </div>
+    </div>`);
+
+  if (dc.anomalies?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">Structural Document &amp; Email Anomalies (${dc.anomalies.length})</div>
+        <div class="fa-list">
+          ${dc.anomalies.map((a) => {
+            const sev = a.severity === "high" ? "high" : (a.severity === "medium" ? "medium" : "info");
+            return `<div class="fa-card sev-${sev}"><div class="fa-head"><span class="fa-badge sev-${sev}">${sev.toUpperCase()}</span><span class="fa-type">${escapeHtml(a.title)}</span></div><div class="fa-detail">${escapeHtml(a.detail)}</div></div>`;
+          }).join("")}
+        </div>
+      </div>`);
+  }
+
+  if (dc.extractables?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">Embedded Files / Macros / Attachments (${dc.extractables.length})</div>
+        <table class="data-table">
+          <thead><tr><th>#</th><th>Name</th><th>Size</th><th>SHA-256</th><th>Action</th></tr></thead>
+          <tbody>
+            ${dc.extractables.map((ex) => `
+              <tr>
+                <td class="mono muted">${ex.index}</td>
+                <td class="mono">${escapeHtml(ex.name)}</td>
+                <td class="mono muted">${formatBytes(ex.size || 0)}</td>
+                <td class="mono muted" style="font-size:10.5px;">${escapeHtml((ex.sha256 || "").slice(0, 24))}...</td>
+                <td><button type="button" class="btn-xs doc-extract-btn" data-idx="${ex.index}">Extract &amp; Load</button></td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+
+  if (dc.external_rels?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">OOXML External Relationships (${dc.external_rels.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Source</th><th>Type</th><th>External Target</th></tr></thead>
+          <tbody>${dc.external_rels.map((r) => `<tr><td class="mono muted">${escapeHtml(r.source)}</td><td>${escapeHtml(r.type)}</td><td class="mono" style="color:#f87171;">${escapeHtml(r.target)}</td></tr>`).join("")}</tbody>
+        </table>
+      </div>`);
+  }
+  if (dc.objects?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">PDF Objects &amp; Streams (${dc.objects.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Obj</th><th>Tags</th><th>Stream</th><th>Preview</th></tr></thead>
+          <tbody>${dc.objects.map((o) => `<tr><td class="mono muted">#${o.obj_id}</td><td class="mono">${escapeHtml((o.tags || []).join(" ") || "—")}</td><td class="mono muted">${o.stream_size ? formatBytes(o.stream_size) : "—"}</td><td class="mono muted" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(o.preview || "—")}</td></tr>`).join("")}</tbody>
+        </table>
+      </div>`);
+  }
+  if (dc.received_hops?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">Email Received Hop Chain (${dc.received_hops.length})</div>
+        <div class="fa-list">${dc.received_hops.map((h, i) => `<div class="fa-card sev-info"><div class="fa-head"><span class="fa-badge sev-info">HOP ${i + 1}</span></div><div class="fa-detail">${escapeHtml(h)}</div></div>`).join("")}</div>
+      </div>`);
+  }
+  if (dc.uris?.length || dc.urls?.length) {
+    const ulist = dc.uris || dc.urls || [];
+    blocks.push(`<div class="activity-block"><div class="pane-head">Extracted URIs (${ulist.length})</div><pre style="margin:0;padding:8px 10px;">${escapeHtml(ulist.join("\n"))}</pre></div>`);
+  }
+  if (dc.streams?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">OLE2 Directory Streams (${dc.streams.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Name</th><th>Type</th><th>Size</th></tr></thead>
+          <tbody>${dc.streams.map((st) => `<tr><td class="mono">${escapeHtml(st.name)}</td><td class="muted">${escapeHtml(st.type)}</td><td class="mono muted">${formatBytes(st.size || 0)}</td></tr>`).join("")}</tbody>
+        </table>
+      </div>`);
+  }
+
+  host.innerHTML = `<div style="padding:8px;">${blocks.join("")}</div>`;
+  host.querySelectorAll(".doc-extract-btn").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      if (!state.selectedSample) return;
+      try {
+        const res = await api(`/api/doc/${encodeURIComponent(state.selectedSample)}/extract`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ index: Number(btn.dataset.idx) }),
+        });
+        showToast(res.message || `Extracted ${res.filename}`);
+        await loadSamples();
+        if (res.filename) selectSample(res.filename);
+      } catch (err) {
+        showToast(`Document extract failed: ${err.message}`);
+      }
+    })
+  );
+}
+
+async function loadFirmware(filename) {
+  const host = $("#insp-firmware-body");
+  if (!host || !filename) return;
+  setLoading("#subtab-firmware", true, `Scanning Firmware / IoT image (${filename})...`);
+  try {
+    renderFirmware(await api(`/api/firmware/${encodeURIComponent(filename)}`));
+  } catch (err) {
+    host.innerHTML = `<div class="activity-block"><div class="pane-head">Firmware Scan Error</div><pre>${escapeHtml(err.message)}</pre></div>`;
+  } finally {
+    setLoading("#subtab-firmware", false);
+  }
+}
+
+function renderFirmware(fw) {
+  const host = $("#insp-firmware-body");
+  if (!host) return;
+  if (!fw) {
+    host.innerHTML = `
+      <div class="activity-block">
+        <div class="pane-head">Firmware / IoT Binary Image Scanner (Binwalk-Style)</div>
+        <div style="padding:12px;">
+          <p class="muted" style="margin:0 0 10px;">Scans raw firmware blobs for embedded <strong>SquashFS</strong>, <strong>U-Boot uImage</strong>, <strong>DTB</strong>, <strong>CPIO</strong>, <strong>Gzip/XZ/Zstd/Bzip2</strong>, and <strong>ELF</strong> binaries with 1-click carving into <code>uploads/</code> for Qiling ARM/MIPS emulation.</p>
+          <button type="button" class="btn btn-primary btn-sm" id="fw-run-btn">Scan Selected File as Firmware / IoT Image</button>
+        </div>
+      </div>`;
+    $("#fw-run-btn")?.addEventListener("click", () => state.selectedSample && loadFirmware(state.selectedSample));
+    return;
+  }
+
+  const s = fw.summary || {};
+  host.innerHTML = `
+    <div style="padding:8px;">
+      <div class="activity-block">
+        <div class="pane-head">Firmware Scan Snapshot — ${escapeHtml(fw.filename || "")}</div>
+        <div class="entropy-stats-row">
+          <div class="entropy-stat"><span class="k">Image Size</span><span class="v mono">${formatBytes(fw.file_size || 0)}</span></div>
+          <div class="entropy-stat"><span class="k">Overall Entropy</span><span class="v mono">${fw.overall_entropy}</span></div>
+          <div class="entropy-stat"><span class="k">Sections Found</span><span class="v">${s.section_count || 0}</span></div>
+          <div class="entropy-stat"><span class="k">SquashFS / U-Boot</span><span class="v">${s.has_squashfs ? "YES" : "NO"} / ${s.has_uboot ? "YES" : "NO"}</span></div>
+          <div class="entropy-stat"><span class="k">Embedded ELFs</span><span class="v">${s.elf_count || 0}</span></div>
+        </div>
+      </div>
+      <div class="activity-block">
+        <div class="pane-head">Discovered Firmware Sections (${(fw.sections || []).length})</div>
+        ${fw.sections?.length ? `
+          <table class="data-table">
+            <thead><tr><th>Offset</th><th>Type</th><th>Span</th><th>Details</th><th>Action</th></tr></thead>
+            <tbody>
+              ${fw.sections.map((sec) => `
+                <tr>
+                  <td class="asm-addr">${escapeHtml(sec.offset)}</td>
+                  <td><strong>${escapeHtml(sec.kind)}</strong></td>
+                  <td class="mono muted">${formatBytes(sec.span_bytes || 0)}</td>
+                  <td class="mono muted">${escapeHtml(sec.detail || "—")}</td>
+                  <td><button type="button" class="btn-xs fw-extract-btn" data-idx="${sec.index}">Carve &amp; Load</button></td>
+                </tr>`).join("")}
+            </tbody>
+          </table>` : `<pre style="margin:0;padding:10px 12px;">No embedded filesystems, bootloaders, or compressed streams found.</pre>`}
+      </div>
+    </div>`;
+
+  host.querySelectorAll(".fw-extract-btn").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      if (!state.selectedSample) return;
+      try {
+        const res = await api(`/api/firmware/${encodeURIComponent(state.selectedSample)}/extract`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ index: Number(btn.dataset.idx) }),
+        });
+        showToast(res.message || `Extracted ${res.filename}`);
+        await loadSamples();
+        if (res.filename) selectSample(res.filename);
+      } catch (err) {
+        showToast(`Firmware carve failed: ${err.message}`);
+      }
+    })
+  );
+}
+
 function renderSummary(r) {
   const hashes = r.hashes || {};
   const entVal = Number(r.entropy || 0);
@@ -4436,9 +4664,16 @@ function renderSummary(r) {
     ["Imphash", r.imphash || "—"],
   ];
 
+  const encFn = encodeURIComponent(r.filename || "");
   const blocks = [
     `<div class="activity-block">
-      <div class="pane-head">${escapeHtml(t("dyn.summary_hashes", "File Summary & Cryptographic Hashes"))}</div>
+      <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span>${escapeHtml(t("dyn.summary_hashes", "File Summary & Cryptographic Hashes"))}</span>
+        <div style="display:flex;gap:6px;">
+          <a class="btn-xs" href="/api/export/${encFn}?format=html" download style="text-decoration:none;">Export HTML Report</a>
+          <a class="btn-xs" href="/api/export/${encFn}?format=stix" download style="text-decoration:none;">Export STIX 2.1</a>
+        </div>
+      </div>
       <div class="entropy-stats-row">
         <div class="entropy-stat"><span class="k">${escapeHtml(t("sum.filename", "Filename"))}</span><span class="v mono">${escapeHtml(r.filename || "—")}</span></div>
         <div class="entropy-stat"><span class="k">${escapeHtml(t("sum.size", "Size"))}</span><span class="v mono">${formatBytes(r.size)} <span class="muted">(${(r.size || 0).toLocaleString()} B)</span></span></div>
@@ -4513,45 +4748,82 @@ function renderSignatures(r) {
   if (h && (h.findings?.length || h.metrics || h.xor_discoveries?.length)) {
     const score = h.risk_score ?? 0;
     const verdict = h.verdict || "LOW_ANOMALY";
-    const hColor = score >= 55 ? "#f87171" : score >= 25 ? "#fbbf24" : "#34d399";
+    const sevCls = score >= 55 ? "sev-high" : score >= 25 ? "sev-medium" : "sev-info";
     const m = h.metrics || {};
     const cs = h.code_semantics || {};
-    const lines = [];
-    if (m.overall_entropy != null) {
-      lines.push(`Entropy=${m.overall_entropy} (peak=${m.max_block_entropy}) | zlib_ratio=${m.compression_ratio} | encrypted_blocks=${m.encrypted_blocks || 0} | decode=${Math.round((cs.valid_decode_ratio || 0) * 100)}% | cf=${Math.round((cs.cf_ratio || 0) * 100)}%`);
-    }
-    for (const f of h.findings || []) {
-      lines.push(`[${String(f.severity || "info").toUpperCase()}] (${f.category}) ${f.title}: ${f.detail}`);
-    }
-    if (!h.findings?.length) {
-      lines.push("No structural, statistical, or behavioral anomalies detected.");
-    }
-    blocks.push(`<div class="activity-block"><div class="pane-head">Pattern-Free Structural &amp; Behavioral Heuristics — <span style="color:${hColor};">${escapeHtml(verdict)} (${score}/100)</span></div><pre>${escapeHtml(lines.join("\n"))}</pre></div>`);
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>Pattern-Free Structural &amp; Behavioral Heuristics</span>
+          <span class="fa-badge ${sevCls}">${escapeHtml(verdict)} (${score}/100)</span>
+        </div>
+        ${m.overall_entropy != null ? `
+          <div class="entropy-stats-row">
+            <div class="entropy-stat"><span class="k">Entropy / Peak</span><span class="v mono">${m.overall_entropy} / ${m.max_block_entropy}</span></div>
+            <div class="entropy-stat"><span class="k">zlib Ratio</span><span class="v mono">${m.compression_ratio}</span></div>
+            <div class="entropy-stat"><span class="k">Encrypted Blocks</span><span class="v mono">${m.encrypted_blocks || 0}</span></div>
+            <div class="entropy-stat"><span class="k">Decode / CF Ratio</span><span class="v mono">${Math.round((cs.valid_decode_ratio || 0) * 100)}% / ${Math.round((cs.cf_ratio || 0) * 100)}%</span></div>
+          </div>` : ""}
+        <div class="fa-list">
+          ${(h.findings || []).length
+            ? h.findings.map((f) => {
+                const sv = f.severity === "high" ? "high" : (f.severity === "medium" ? "medium" : "info");
+                return `<div class="fa-card sev-${sv}"><div class="fa-head"><span class="fa-badge sev-${sv}">${sv.toUpperCase()}</span><span class="fa-type">${escapeHtml(f.title)}</span><span class="muted mono" style="font-size:10px;">${escapeHtml(f.category)}</span></div><div class="fa-detail">${escapeHtml(f.detail)}</div></div>`;
+              }).join("")
+            : `<div class="fa-card sev-info"><div class="fa-detail">No structural, statistical, or behavioral anomalies detected.</div></div>`}
+        </div>
+      </div>`);
   }
 
   const sigs = r.signatures || [];
-  if (sigs.length) {
-    const rows = sigs.map((s) => `${s.category.padEnd(22)} | ${s.name.padEnd(24)} | ${s.detail}`).join("\n");
-    blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.detected_sigs", "Detected Compilers / Packers / Linkers"))} (${sigs.length})</div><pre>${escapeHtml(rows)}</pre></div>`);
-  } else {
-    blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.detected_sigs", "Detected Compilers / Packers / Linkers"))}</div><pre>${escapeHtml(t("sig.none_matched", "No known packer or compiler signature matched."))}</pre></div>`);
-  }
+  blocks.push(`
+    <div class="activity-block">
+      <div class="pane-head">${escapeHtml(t("dyn.detected_sigs", "Detected Compilers / Packers / Formats"))} (${sigs.length})</div>
+      ${sigs.length ? `
+        <table class="data-table">
+          <thead><tr><th>Category</th><th>Name</th><th>Detail</th></tr></thead>
+          <tbody>
+            ${sigs.map((s) => `<tr><td class="muted">${escapeHtml(s.category)}</td><td class="mono"><strong>${escapeHtml(s.name)}</strong></td><td class="mono muted">${escapeHtml(s.detail)}</td></tr>`).join("")}
+          </tbody>
+        </table>` : `<div class="fa-list"><div class="fa-card sev-info"><div class="fa-detail">${escapeHtml(t("sig.none_matched", "No known packer or compiler signature matched."))}</div></div></div>`}
+    </div>`);
 
   if (r.rich_header && r.rich_header.length) {
-    const richRows = r.rich_header
-      .map((e) => `${e.prod_id}  build=${String(e.build).padEnd(6)}  count=${String(e.count).padEnd(4)}  ${e.tool}`)
-      .join("\n");
-    blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.rich_header", "Rich Header Entries"))} (${r.rich_header.length})</div><pre>${escapeHtml(richRows)}</pre></div>`);
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">${escapeHtml(t("dyn.rich_header", "Rich Header Entries"))} (${r.rich_header.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Prod ID</th><th>Build</th><th>Count</th><th>Toolchain</th></tr></thead>
+          <tbody>
+            ${r.rich_header.map((e) => `<tr><td class="mono muted">${escapeHtml(e.prod_id)}</td><td class="mono">${escapeHtml(String(e.build))}</td><td class="mono muted">${escapeHtml(String(e.count))}</td><td class="mono">${escapeHtml(e.tool)}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
   }
 
   const sig = r.signature || { signed: false, certificates: [] };
-  let sigBody = sig.signed
-    ? `${t("sig.signed", "SIGNED")} (${sig.cert_type || "Authenticode"}, ${t("tbl.offset", "Offset")}=${sig.offset}, ${t("tbl.size", "Size")}=${formatBytes(sig.size)})`
-    : t("sig.unsigned", "UNSIGNED (no Authenticode certificate directory present)");
-  if (sig.certificates && sig.certificates.length) {
-    sigBody += "\n\n" + JSON.stringify(sig.certificates, null, 2);
-  }
-  blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(t("dyn.digital_sig", "Digital Signature (Authenticode)"))}</div><pre>${escapeHtml(sigBody)}</pre></div>`);
+  blocks.push(`
+    <div class="activity-block">
+      <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
+        <span>${escapeHtml(t("dyn.digital_sig", "Digital Signature (Authenticode)"))}</span>
+        <span class="mit-pill ${sig.signed ? "on" : "off"}">${escapeHtml(sig.signed ? t("sig.signed", "SIGNED") : t("sig.unsigned", "UNSIGNED"))}</span>
+      </div>
+      ${sig.signed ? `
+        <div class="entropy-stats-row">
+          <div class="entropy-stat"><span class="k">Type</span><span class="v">${escapeHtml(sig.cert_type || "Authenticode")}</span></div>
+          <div class="entropy-stat"><span class="k">Offset</span><span class="v mono">${escapeHtml(sig.offset || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">Size</span><span class="v mono">${formatBytes(sig.size || 0)}</span></div>
+          <div class="entropy-stat"><span class="k">Certificates</span><span class="v">${(sig.certificates || []).length}</span></div>
+        </div>
+        ${(sig.certificates || []).length ? `
+          <div class="fa-list">
+            ${sig.certificates.map((c) => `
+              <div class="fa-card sev-info">
+                <div class="fa-head"><span class="fa-badge sev-info">X.509</span><span class="fa-type">${escapeHtml(c.subject || "Certificate")}</span></div>
+                <div class="fa-detail">Issuer: ${escapeHtml(c.issuer || "—")}\nValid: ${escapeHtml(c.not_before || "—")} .. ${escapeHtml(c.not_after || "—")}\nSHA-256: ${escapeHtml(c.sha256 || "—")}</div>
+              </div>`).join("")}
+          </div>` : ""}` : `<div class="fa-list"><div class="fa-card sev-info"><div class="fa-detail">${escapeHtml(t("sig.unsigned", "UNSIGNED (no Authenticode certificate directory present)"))}</div></div></div>`}
+    </div>`);
 
   $("#insp-signatures-body").innerHTML = blocks.join("");
 }

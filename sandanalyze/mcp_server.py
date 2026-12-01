@@ -363,6 +363,53 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "analyze_document_file",
+        "description": "Analyze PDF (object/stream graph, FlateDecode, /JavaScript, /OpenAction, embedded files), Office OOXML/OLE2 (VBA macros, external template injection, embedded OLE objects), and RFC 5322 Email (.eml Received hops, SPF/DKIM/DMARC, attachments).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded PDF, DOCX/XLSX/PPTX, OLE2, or EML filename"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "analyze_firmware_image",
+        "description": "Binwalk-style pure-Python firmware/IoT image scanner: discovers embedded SquashFS, U-Boot uImage, DTB, CPIO, Gzip/XZ/Zstd/Bzip2 streams, and ELF binaries with entropy windows.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded firmware/IoT binary filename"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "extract_firmware_section",
+        "description": "Carve and extract a discovered firmware section (SquashFS, ELF, Gzip, U-Boot, etc.) into uploads/ for inspection or Qiling ARM/MIPS emulation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded firmware filename"},
+                "index": {"type": "integer", "description": "Section index from analyze_firmware_image().sections"},
+                "save_to_uploads": {"type": "boolean", "description": "Save into uploads/ (default true)"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "export_case_report",
+        "description": "Export a DFIR Case Report as a STIX 2.1 JSON CTI Bundle or standalone HTML report metadata.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded sample filename"},
+                "format": {"type": "string", "enum": ["stix", "html"], "description": "Export format ('stix' or 'html', default 'stix')"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
         "name": "analyze_windows_artifact",
         "description": "Parse standalone Windows DFIR artifacts: Registry Hive (`regf` nk/vk key-value tree), NTFS `$MFT` (deleted files, ADS, mathematical timestomping detection), Windows Prefetch (`.pf`), Shortcut (`.lnk`), and Event Log (`.evtx`).",
         "inputSchema": {
@@ -1107,6 +1154,45 @@ class SandAnalyzeMCP:
             off = int(off_s, 0) if off_s else None
             idx = int(args["index"]) if args.get("index") is not None else None
             return inspect_memory_module(path, offset=off, name=args.get("name"), index=idx)
+
+        if name == "analyze_document_file":
+            from sandanalyze.doc_analyzer import analyze_document_file
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return analyze_document_file(path)
+
+        if name == "analyze_firmware_image":
+            from sandanalyze.firmware_analyzer import analyze_firmware_image
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return analyze_firmware_image(path)
+
+        if name == "extract_firmware_section":
+            from sandanalyze.firmware_analyzer import extract_firmware_section
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            out_name, raw = extract_firmware_section(path, index=int(args.get("index") or 0))
+            saved_as = None
+            if args.get("save_to_uploads", True):
+                safe = os.path.basename(out_name)
+                dst = os.path.join(self.sandbox.uploads_dir, safe)
+                with open(dst, "wb") as f:
+                    f.write(raw)
+                saved_as = safe
+            return {"filename": out_name, "saved_as": saved_as, "size": len(raw)}
+
+        if name == "export_case_report":
+            from sandanalyze.report_exporter import export_html_report, export_stix21_bundle
+            from sandanalyze.timeline_engine import build_super_timeline
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            insp = inspect_binary(path)
+            fmt = (args.get("format") or "stix").lower()
+            if fmt == "html":
+                tl = build_super_timeline([(args["filename"], path)], limit=100)
+                html_str = export_html_report(args["filename"], insp, timeline=tl)
+                return {"format": "html", "size": len(html_str), "download_url": f"/api/export/{args['filename']}?format=html"}
+            return export_stix21_bundle(args["filename"], insp)
 
         if name == "analyze_windows_artifact":
             from sandanalyze.win_artifacts import analyze_windows_artifact

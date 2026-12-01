@@ -430,6 +430,114 @@ def api_memforensics_artifact(filename: str):
         return jsonify({"error": f"Artifact inspection failed: {exc}"}), 500
 
 
+@app.route("/api/doc/<path:filename>", methods=["GET"])
+def api_doc(filename: str):
+    """Analyze a PDF, Office OOXML/OLE2, or EML document."""
+    try:
+        from sandanalyze.doc_analyzer import analyze_document_file
+
+        path = manager.resolve_sample_path(filename)
+        return jsonify(analyze_document_file(path))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Document analysis failed: {exc}"}), 500
+
+
+@app.route("/api/doc/<path:filename>/extract", methods=["POST"])
+def api_doc_extract(filename: str):
+    """Extract an embedded PDF stream, Office macro/OLE object, or email attachment into uploads/."""
+    try:
+        from sandanalyze.doc_analyzer import extract_document_artifact
+
+        path = manager.resolve_sample_path(filename)
+        payload = request.get_json(silent=True) or {}
+        idx = int(payload.get("index") or 0)
+        out_name, raw = extract_document_artifact(path, index=idx)
+        safe = os.path.basename(out_name)
+        dst = os.path.join(manager.uploads_dir, safe)
+        with open(dst, "wb") as f:
+            f.write(raw)
+        return jsonify({"ok": True, "filename": safe, "size": len(raw), "message": f"Extracted {safe} ({len(raw)} bytes)"})
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Document extract failed: {exc}"}), 500
+
+
+@app.route("/api/firmware/<path:filename>", methods=["GET"])
+def api_firmware(filename: str):
+    """Binwalk-style firmware/IoT image scan (SquashFS, U-Boot, DTB, CPIO, Gzip/XZ/ELF)."""
+    try:
+        from sandanalyze.firmware_analyzer import analyze_firmware_image
+
+        path = manager.resolve_sample_path(filename)
+        return jsonify(analyze_firmware_image(path))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Firmware scan failed: {exc}"}), 500
+
+
+@app.route("/api/firmware/<path:filename>/extract", methods=["POST"])
+def api_firmware_extract(filename: str):
+    """Carve and extract a discovered firmware section into uploads/."""
+    try:
+        from sandanalyze.firmware_analyzer import extract_firmware_section
+
+        path = manager.resolve_sample_path(filename)
+        payload = request.get_json(silent=True) or {}
+        idx = int(payload.get("index") or 0)
+        out_name, raw = extract_firmware_section(path, index=idx)
+        safe = os.path.basename(out_name)
+        dst = os.path.join(manager.uploads_dir, safe)
+        with open(dst, "wb") as f:
+            f.write(raw)
+        return jsonify({"ok": True, "filename": safe, "size": len(raw), "message": f"Extracted {safe} ({len(raw)} bytes)"})
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Firmware extract failed: {exc}"}), 500
+
+
+@app.route("/api/export/<path:filename>", methods=["GET"])
+def api_export_report(filename: str):
+    """Export a standalone HTML DFIR Case Report or STIX 2.1 JSON CTI Bundle."""
+    try:
+        from sandanalyze.report_exporter import export_html_report, export_stix21_bundle
+        from sandanalyze.timeline_engine import build_super_timeline
+
+        path = manager.resolve_sample_path(filename)
+        fmt = (request.args.get("format") or "html").strip().lower()
+        insp = inspect_binary(path)
+        if fmt == "stix":
+            bundle = export_stix21_bundle(filename, insp)
+            resp = app.response_class(
+                response=json.dumps(bundle, indent=2),
+                status=200,
+                mimetype="application/json",
+            )
+            resp.headers["Content-Disposition"] = f'attachment; filename="{os.path.basename(filename)}.stix.json"'
+            return resp
+        tl = build_super_timeline([(filename, path)], limit=100)
+        ann = annotations_store.get(filename) if "annotations_store" in globals() else {}
+        notes = (ann or {}).get("notes", "") if isinstance(ann, dict) else ""
+        html_doc = export_html_report(filename, insp, timeline=tl, notes=notes)
+        resp = app.response_class(response=html_doc, status=200, mimetype="text/html; charset=utf-8")
+        resp.headers["Content-Disposition"] = f'attachment; filename="{os.path.basename(filename)}_report.html"'
+        return resp
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Report export failed: {exc}"}), 500
+
+
 @app.route("/api/winartifact/<path:filename>", methods=["GET"])
 def api_winartifact(filename: str):
     """Parse a standalone Windows DFIR artifact (regf Hive, $MFT, Prefetch .pf, .lnk, .evtx)."""

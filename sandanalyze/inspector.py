@@ -1799,10 +1799,18 @@ def inspect_binary(path: str) -> dict[str, Any]:
             result["parse_warning"] = f"DEX parse warning: {exc}"
     elif data[:4] == b"PK\x03\x04":
         try:
+            from sandanalyze.doc_analyzer import analyze_document_file, detect_document_file
             from sandanalyze.ufed_analyzer import analyze_ufed_image, detect_ufed_image
 
-            ufed_det = detect_ufed_image(path, head=data[:4096])
-            if ufed_det["is_ufed"]:
+            doc_det = detect_document_file(path, head=data[:2048])
+            ufed_det = detect_ufed_image(path, head=data[:4096]) if not doc_det["is_doc"] else {"is_ufed": False}
+            if doc_det["is_doc"]:
+                dc = analyze_document_file(path)
+                result["doc_info"] = dc
+                result["format"] = dc["format"]
+                result["arch"] = "Document (OOXML)"
+                result["platform_hint"] = "document"
+            elif ufed_det["is_ufed"]:
                 uf = analyze_ufed_image(path)
                 result["ufed_info"] = uf
                 result["format"] = uf["format"]
@@ -1827,6 +1835,7 @@ def inspect_binary(path: str) -> dict[str, Any]:
         except Exception as exc:
             result["parse_warning"] = f"APK/ZIP/UFED parse warning: {exc}"
     else:
+        from sandanalyze.doc_analyzer import analyze_document_file, detect_document_file
         from sandanalyze.docker_analyzer import analyze_docker_image, detect_docker_image
         from sandanalyze.mbr_analyzer import analyze_mbr_image, detect_mbr_image
         from sandanalyze.memory_forensics import analyze_memory_image, detect_memory_image
@@ -1834,12 +1843,19 @@ def inspect_binary(path: str) -> dict[str, Any]:
         from sandanalyze.ufed_analyzer import analyze_ufed_image, detect_ufed_image
         from sandanalyze.win_artifacts import analyze_windows_artifact, detect_windows_artifact
 
-        pcap_det = detect_pcap_file(path, head=data[:16])
-        docker_det = detect_docker_image(path, head=data[:512]) if not pcap_det["is_pcap"] else {"is_docker": False}
-        ufed_det = detect_ufed_image(path, head=data[:4096]) if not (pcap_det["is_pcap"] or docker_det["is_docker"]) else {"is_ufed": False}
-        winart_det = detect_windows_artifact(path, head=data[:64]) if not (pcap_det["is_pcap"] or docker_det["is_docker"] or ufed_det["is_ufed"]) else {"is_win_artifact": False}
-        mbr_det = detect_mbr_image(path, head=data[:1024]) if not (pcap_det["is_pcap"] or docker_det["is_docker"] or ufed_det["is_ufed"] or winart_det["is_win_artifact"]) else {"is_mbr": False}
-        if pcap_det["is_pcap"]:
+        doc_det = detect_document_file(path, head=data[:2048])
+        pcap_det = detect_pcap_file(path, head=data[:16]) if not doc_det["is_doc"] else {"is_pcap": False}
+        docker_det = detect_docker_image(path, head=data[:512]) if not (doc_det["is_doc"] or pcap_det["is_pcap"]) else {"is_docker": False}
+        ufed_det = detect_ufed_image(path, head=data[:4096]) if not (doc_det["is_doc"] or pcap_det["is_pcap"] or docker_det["is_docker"]) else {"is_ufed": False}
+        winart_det = detect_windows_artifact(path, head=data[:64]) if not (doc_det["is_doc"] or pcap_det["is_pcap"] or docker_det["is_docker"] or ufed_det["is_ufed"]) else {"is_win_artifact": False}
+        mbr_det = detect_mbr_image(path, head=data[:1024]) if not (doc_det["is_doc"] or pcap_det["is_pcap"] or docker_det["is_docker"] or ufed_det["is_ufed"] or winart_det["is_win_artifact"]) else {"is_mbr": False}
+        if doc_det["is_doc"]:
+            dc = analyze_document_file(path)
+            result["doc_info"] = dc
+            result["format"] = dc["format"]
+            result["arch"] = f"Document ({dc['kind'].upper()})"
+            result["platform_hint"] = "document"
+        elif pcap_det["is_pcap"]:
             pc = analyze_pcap_file(path)
             result["pcap_info"] = pc
             result["format"] = pc["format"]
