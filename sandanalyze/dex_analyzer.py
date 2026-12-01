@@ -662,20 +662,27 @@ class DexFile:
 # Public Entry Points (used by inspector.py, cfg.py, decompiler.py)
 # ---------------------------------------------------------------------------
 def _load_multi_dex(path: str) -> list[tuple[int, str, DexFile]]:
-    out: list[tuple[int, str, DexFile]] = []
-    for idx, (dname, raw) in enumerate(load_all_dex_bytes(path)):
-        try:
-            dex = DexFile(raw)
-            for m in dex.defined_methods:
-                uid = (idx << 28) | m["insns_off"]
-                m["dex_index"] = idx
-                m["dex_name"] = dname
-                m["addr_int"] = uid
-                m["address"] = f"0x{uid:x}"
-            out.append((idx, dname, dex))
-        except Exception:
-            continue
-    return out
+    from sandanalyze.cache import DEX_PARSE_CACHE, file_fingerprint
+
+    fp = file_fingerprint(path)
+
+    def _build() -> list[tuple[int, str, DexFile]]:
+        out: list[tuple[int, str, DexFile]] = []
+        for idx, (dname, raw) in enumerate(load_all_dex_bytes(path)):
+            try:
+                dex = DexFile(raw)
+                for m in dex.defined_methods:
+                    uid = (idx << 28) | m["insns_off"]
+                    m["dex_index"] = idx
+                    m["dex_name"] = dname
+                    m["addr_int"] = uid
+                    m["address"] = f"0x{uid:x}"
+                out.append((idx, dname, dex))
+            except Exception:
+                continue
+        return out
+
+    return DEX_PARSE_CACHE.get_or_compute(("multi_dex", fp), _build)
 
 
 def disassemble_dex_preview(path: str, max_instructions: int = 80) -> list[dict[str, str]]:

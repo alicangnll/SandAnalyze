@@ -272,6 +272,14 @@ class SandboxManager:
         return full
 
     def start_job(self, config: dict[str, Any]) -> SandboxJob:
+        max_jobs = max(1, int(os.environ.get("SANDANALYZE_MAX_JOBS", "4")))
+        with self._lock:
+            active_running = sum(1 for j in self._jobs.values() if j.status in ("queued", "running"))
+        if active_running >= max_jobs:
+            raise RuntimeError(
+                f"Concurrent sandbox limit reached ({active_running}/{max_jobs} running). "
+                f"Wait for a job to finish or raise SANDANALYZE_MAX_JOBS."
+            )
         job_id = uuid.uuid4().hex[:10]
         mode = config.get("mode", "reverseeasy_pe")
         engine = "reverseeasy" if mode.startswith("reverseeasy_") else "qiling"

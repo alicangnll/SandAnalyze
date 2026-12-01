@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import io
 import os
 from flask import Flask, jsonify, render_template, request, send_file
@@ -11,6 +12,7 @@ from werkzeug.utils import secure_filename
 from sandanalyze import __version__
 from sandanalyze.ai_agent import get_providers_status, list_provider_models, load_dotenv, run_ai_chat
 from sandanalyze.apk_decompiler import decompile_apk_project, export_apk_java_zip
+from sandanalyze.cache import API_ANALYSIS_CACHE, DEX_PARSE_CACHE, file_fingerprint
 from sandanalyze.cfg import analyze_cfg
 from sandanalyze.decompiler import decompile_all_functions, decompile_function, search_decompiler_strings
 from sandanalyze.engine import SandboxManager
@@ -92,11 +94,37 @@ def api_delete_sample(filename: str):
         return jsonify({"error": str(exc)}), 400
 
 
+@app.after_request
+def _compress_large_responses(response):
+    """Gzip-compress large JSON/text responses (>2 KB) for fast multi-user team usage."""
+    if (
+        response.status_code < 200
+        or response.status_code >= 300
+        or response.direct_passthrough
+        or "Content-Encoding" in response.headers
+        or "gzip" not in request.headers.get("Accept-Encoding", "").lower()
+    ):
+        return response
+    ct = response.content_type or ""
+    if not any(t in ct for t in ("application/json", "text/", "javascript", "xml")):
+        return response
+    data = response.get_data()
+    if len(data) < 2048:
+        return response
+    compressed = gzip.compress(data, compresslevel=5)
+    response.set_data(compressed)
+    response.headers["Content-Encoding"] = "gzip"
+    response.headers["Content-Length"] = str(len(compressed))
+    response.headers["Vary"] = "Accept-Encoding"
+    return response
+
+
 @app.route("/api/inspect/<path:filename>", methods=["GET"])
 def api_inspect_sample(filename: str):
     try:
         path = manager.resolve_sample_path(filename)
-        report = inspect_binary(path)
+        fp = file_fingerprint(path)
+        report = API_ANALYSIS_CACHE.get_or_compute(("inspect", fp), lambda: inspect_binary(path))
         return jsonify(report)
     except FileNotFoundError:
         return jsonify({"error": "Sample not found"}), 404
@@ -169,14 +197,21 @@ def api_cfg_sample(filename: str):
         path = manager.resolve_sample_path(filename)
         addr_param = request.args.get("addr")
         target_addr = int(addr_param, 0) if addr_param else None
-        data = analyze_cfg(path, target_addr=target_addr)
-        renames = {k.lower(): v for k, v in annotations_store.get(filename).get("renames", {}).items()}
-        for f in data.get("functions", []):
-            if f["address"].lower() in renames:
-                f["name"] = renames[f["address"].lower()]
-        if data.get("active_function") and data["active_function"]["address"].lower() in renames:
-            data["active_function"]["name"] = renames[data["active_function"]["address"].lower()]
-        return jsonify(data)
+        fp = file_fingerprint(path)
+        renames_raw = annotations_store.get(filename).get("renames", {})
+        renames_key = tuple(sorted(renames_raw.items()))
+
+        def _compute_cfg():
+            data = analyze_cfg(path, target_addr=target_addr)
+            renames = {k.lower(): v for k, v in renames_raw.items()}
+            for f in data.get("functions", []):
+                if f["address"].lower() in renames:
+                    f["name"] = renames[f["address"].lower()]
+            if data.get("active_function") and data["active_function"]["address"].lower() in renames:
+                data["active_function"]["name"] = renames[data["active_function"]["address"].lower()]
+            return data
+
+        return jsonify(API_ANALYSIS_CACHE.get_or_compute(("cfg", fp, target_addr, renames_key), _compute_cfg))
     except FileNotFoundError:
         return jsonify({"error": "Sample not found"}), 404
     except ValueError as exc:
@@ -192,7 +227,9 @@ def api_decompile_search(filename: str):
         q = request.args.get("q", "").strip()
         if not q:
             return jsonify({"query": "", "count": 0, "matches": []})
-        return jsonify(search_decompiler_strings(path, q))
+        fp = file_fingerprint(path)
+        res = API_ANALYSIS_CACHE.get_or_compute(("dec_search", fp, q.lower()), lambda: search_decompiler_strings(path, q))
+        return jsonify(res)
     except FileNotFoundError:
         return jsonify({"error": "Sample not found"}), 404
     except Exception as exc:
@@ -205,10 +242,20 @@ def api_decompile_sample(filename: str):
         path = manager.resolve_sample_path(filename)
         addr_param = request.args.get("addr")
         renames = annotations_store.get(filename).get("renames", {})
+        renames_key = tuple(sorted(renames.items()))
+        fp = file_fingerprint(path)
         if request.args.get("all") in ("1", "true", "yes"):
-            return jsonify(decompile_all_functions(path, custom_names=renames))
+            res = API_ANALYSIS_CACHE.get_or_compute(
+                ("dec_all", fp, renames_key),
+                lambda: decompile_all_functions(path, custom_names=renames),
+            )
+            return jsonify(res)
         target_addr = int(addr_param, 0) if addr_param else None
-        return jsonify(decompile_function(path, target_addr=target_addr, custom_names=renames))
+        res = API_ANALYSIS_CACHE.get_or_compute(
+            ("dec", fp, target_addr, renames_key),
+            lambda: decompile_function(path, target_addr=target_addr, custom_names=renames),
+        )
+        return jsonify(res)
     except FileNotFoundError:
         return jsonify({"error": "Sample not found"}), 404
     except ValueError as exc:
@@ -222,7 +269,10 @@ def api_xrefs_sample(filename: str):
     try:
         path = manager.resolve_sample_path(filename)
         renames = annotations_store.get(filename).get("renames", {})
-        return jsonify(analyze_xrefs(path, renames=renames))
+        fp = file_fingerprint(path)
+        renames_key = tuple(sorted(renames.items()))
+        res = API_ANALYSIS_CACHE.get_or_compute(("xrefs", fp, renames_key), lambda: analyze_xrefs(path, renames=renames))
+        return jsonify(res)
     except FileNotFoundError:
         return jsonify({"error": "Sample not found"}), 404
     except Exception as exc:
@@ -294,7 +344,12 @@ def api_apk_java(filename: str):
     try:
         path = manager.resolve_sample_path(filename)
         selected_file = request.args.get("file")
-        return jsonify(decompile_apk_project(path, selected_file=selected_file))
+        fp = file_fingerprint(path)
+        res = API_ANALYSIS_CACHE.get_or_compute(
+            ("apk_java", fp, selected_file or ""),
+            lambda: decompile_apk_project(path, selected_file=selected_file),
+        )
+        return jsonify(res)
     except FileNotFoundError:
         return jsonify({"error": "Sample not found"}), 404
     except ValueError as exc:

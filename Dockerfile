@@ -3,7 +3,9 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOST=0.0.0.0 \
-    PORT=5050
+    PORT=5050 \
+    SANDANALYZE_THREADS=16 \
+    SANDANALYZE_MAX_JOBS=4
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
@@ -39,4 +41,4 @@ EXPOSE 5050
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -fsS http://127.0.0.1:5050/api/status >/dev/null || exit 1
 
-CMD ["python3", "app.py", "--host", "0.0.0.0", "--port", "5050"]
+CMD ["sh", "-c", "gunicorn --worker-class gthread --workers 1 --threads ${SANDANALYZE_THREADS:-16} --timeout 180 --keep-alive 5 --bind ${HOST:-0.0.0.0}:${PORT:-5050} app:app"]
