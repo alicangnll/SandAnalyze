@@ -1241,6 +1241,7 @@ function renderInspection(r) {
   renderDoc(r.doc_info || null);
   renderFirmware(null);
   renderUnixArtifact(null);
+  renderCarver(null);
   populateDiffSelect();
   loadAnnotations(r.filename);
 
@@ -4826,6 +4827,7 @@ function renderSummary(r) {
   const hashes = r.hashes || {};
   const entVal = Number(r.entropy || 0);
   const entColor = entVal >= 7.2 ? "#f87171" : entVal >= 6.5 ? "#fbbf24" : "#34d399";
+  const fp = r.fingerprint || {};
   const hashRows = [
     ["CRC32", hashes.crc32 || "—"],
     ["MD5", hashes.md5 || "—"],
@@ -4833,6 +4835,8 @@ function renderSummary(r) {
     ["SHA256", hashes.sha256 || "—"],
     ["SHA512", hashes.sha512 || "—"],
     ["Imphash", r.imphash || "—"],
+    ["CTPH Fuzzy", fp.fuzzy_hash || "—"],
+    ...(fp.rich_header?.rich_md5 ? [["Rich MD5", fp.rich_header.rich_md5]] : []),
   ];
 
   const encFn = encodeURIComponent(r.filename || "");
@@ -4901,6 +4905,68 @@ function renderSummary(r) {
       </div>`);
   }
 
+  // PE Rich Header (DanS), Pure-Python ASN.1 Authenticode & Fuzzy Similarity
+  if (fp.rich_header) {
+    const rh = fp.rich_header;
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>PE Rich Header (DanS Toolchain Fingerprint · ${rh.entry_count || 0} entries)</span>
+          <span class="fa-badge ${rh.checksum_valid ? "sev-info" : "sev-high"}">${rh.checksum_valid ? "CHECKSUM VALID" : "TAMPERED / MISMATCH"}</span>
+        </div>
+        <div class="entropy-stats-row">
+          <div class="entropy-stat"><span class="k">XOR Key</span><span class="v mono">${escapeHtml(rh.xor_key)}</span></div>
+          <div class="entropy-stat"><span class="k">Computed ROL32</span><span class="v mono">${escapeHtml(rh.computed_checksum)}</span></div>
+          <div class="entropy-stat"><span class="k">Rich MD5</span><span class="v mono">${escapeHtml(rh.rich_md5)}</span></div>
+          <div class="entropy-stat"><span class="k">Offset</span><span class="v mono">${escapeHtml(rh.offset)}</span></div>
+        </div>
+        ${rh.entries?.length ? `
+          <table class="data-table">
+            <thead><tr><th>Prod ID</th><th>Toolchain</th><th>Build</th><th>Count</th></tr></thead>
+            <tbody>
+              ${rh.entries.slice(0, 20).map((e) => `<tr><td class="mono muted">${escapeHtml(e.prod_id)}</td><td>${escapeHtml(e.tool)}</td><td class="mono">${e.build_id}</td><td class="mono">${e.count}</td></tr>`).join("")}
+            </tbody>
+          </table>` : ""}
+      </div>`);
+  }
+
+  if (fp.authenticode) {
+    const au = fp.authenticode;
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>Authenticode Digital Signature (Pure-Python ASN.1 DER / X.509)</span>
+          <span class="fa-badge ${au.signed ? "sev-info" : "sev-medium"}">${au.signed ? `SIGNED (${au.certificate_count || 0} certs)` : "UNSIGNED"}</span>
+        </div>
+        ${au.anomalies?.length ? `<div class="fa-list" style="padding:8px;">${au.anomalies.map((a) => `<div class="fa-card sev-${a.severity === "high" ? "high" : "medium"}"><div class="fa-head"><span class="fa-badge sev-${a.severity === "high" ? "high" : "medium"}">${escapeHtml(a.severity.toUpperCase())}</span><span class="fa-type">${escapeHtml(a.title)}</span></div><div class="fa-detail">${escapeHtml(a.detail)}</div></div>`).join("")}</div>` : ""}
+        ${au.certificates?.length ? `
+          <table class="data-table">
+            <thead><tr><th>Subject</th><th>Issuer</th><th>Valid Until</th><th>Flags</th><th>SHA-256</th></tr></thead>
+            <tbody>
+              ${au.certificates.map((c) => `
+                <tr>
+                  <td class="mono">${escapeHtml(c.subject)}</td>
+                  <td class="mono muted">${escapeHtml(c.issuer)}</td>
+                  <td class="mono muted">${escapeHtml(c.not_after || "—")}</td>
+                  <td>${c.self_signed ? `<span class="fa-badge sev-high">SELF-SIGNED</span>` : ""}${c.expired ? ` <span class="fa-badge sev-medium">EXPIRED</span>` : ""}${!c.self_signed && !c.expired ? `<span class="fa-badge sev-info">OK</span>` : ""}</td>
+                  <td class="mono muted" style="font-size:10px;">${escapeHtml((c.sha256 || "").slice(0, 16))}…</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>` : `<div class="muted" style="padding:8px 12px;font-size:12px;">${au.signed ? "WIN_CERTIFICATE present (no X.509 leaf decoded)." : "No IMAGE_DIRECTORY_ENTRY_SECURITY Authenticode signature."}</div>`}
+      </div>`);
+  }
+
+  if (fp.fuzzy_hash) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>Fuzzy Hash (CTPH) &amp; Workspace Variant Similarity</span>
+          <button type="button" class="btn-xs" id="fp-similar-btn">Compare Against All Samples</button>
+        </div>
+        <div id="fp-similar-box" style="padding:8px 12px;" class="muted mono">Click "Compare Against All Samples" to match CTPH fuzzy hash &amp; Rich Header across uploads/ and exefiles/.</div>
+      </div>`);
+  }
+
   const host = $("#insp-summary-body");
   host.innerHTML = blocks.join("");
   host.querySelectorAll(".hash-copy-row").forEach((row) =>
@@ -4909,6 +4975,117 @@ function renderSummary(r) {
       if (!val || val === "—") return;
       if (navigator.clipboard) navigator.clipboard.writeText(val).catch(() => {});
       showToast(`Copied ${row.dataset.label}: ${val.slice(0, 32)}${val.length > 32 ? "..." : ""}`);
+    })
+  );
+  host.querySelector("#fp-similar-btn")?.addEventListener("click", async (ev) => {
+    const b = ev.currentTarget;
+    const box = host.querySelector("#fp-similar-box");
+    if (!state.selectedSample || !box) return;
+    b.disabled = true;
+    box.textContent = "Computing CTPH & Rich Header similarity across workspace...";
+    try {
+      const res = await api(`/api/fingerprint/${encodeURIComponent(state.selectedSample)}`);
+      const sims = res.similar_samples || [];
+      if (!sims.length) {
+        box.textContent = "No similar variants (>=25% CTPH or matching Rich Hash) found in workspace.";
+      } else {
+        box.innerHTML = `<table class="data-table"><thead><tr><th>Sample</th><th>CTPH Similarity</th><th>Rich Match</th><th>Size</th></tr></thead><tbody>${sims.map((s) => `<tr><td class="mono">${escapeHtml(s.filename)}</td><td class="mono" style="color:${s.similarity >= 70 ? "#f87171" : "#fbbf24"};">${s.similarity}%</td><td>${s.rich_match ? `<span class="fa-badge sev-high">MATCH</span>` : `<span class="muted">—</span>`}</td><td class="mono muted">${formatBytes(s.size)}</td></tr>`).join("")}</tbody></table>`;
+      }
+    } catch (err) {
+      box.textContent = `Similarity scan failed: ${err.message}`;
+    } finally {
+      b.disabled = false;
+    }
+  });
+}
+
+async function loadCarver(filename, maxMb = 128) {
+  const host = $("#insp-carver-body");
+  if (!host || !filename) return;
+  setLoading("#subtab-carver", true, `Carving embedded files from ${filename} (up to ${maxMb} MB)...`);
+  try {
+    renderCarver(await api(`/api/carve/${encodeURIComponent(filename)}?max_mb=${maxMb}`));
+  } catch (err) {
+    host.innerHTML = `<div class="activity-block"><div class="pane-head">Raw File Carver Error</div><pre>${escapeHtml(err.message)}</pre></div>`;
+  } finally {
+    setLoading("#subtab-carver", false);
+  }
+}
+
+function renderCarver(cv) {
+  const host = $("#insp-carver-body");
+  if (!host) return;
+  if (!cv) {
+    host.innerHTML = `
+      <div class="activity-block">
+        <div class="pane-head">Raw Disk / RAM File Carver (PhotoRec-Style Structural Carving)</div>
+        <div style="padding:12px;">
+          <p class="muted" style="margin:0 0 10px;">Carves structurally validated <strong>PE, ELF, PDF, ZIP/OOXML, SQLite, Windows Registry (regf), EVTX, PNG, and JPEG</strong> files directly from raw disk sectors, formatted media, or RAM dumps without needing a filesystem table.</p>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button type="button" class="btn btn-primary btn-sm" id="carve-run-btn">Run Raw File Carver (128 MB)</button>
+            <button type="button" class="btn btn-sm" id="carve-run-512-btn">Deep Carve (512 MB)</button>
+          </div>
+        </div>
+      </div>`;
+    $("#carve-run-btn")?.addEventListener("click", () => state.selectedSample && loadCarver(state.selectedSample, 128));
+    $("#carve-run-512-btn")?.addEventListener("click", () => state.selectedSample && loadCarver(state.selectedSample, 512));
+    return;
+  }
+
+  const s = cv.summary || {};
+  const hits = cv.hits || [];
+  const kindsHtml = Object.entries(cv.by_kind || {})
+    .map(([k, v]) => `<span class="fa-badge sev-info" style="margin-right:4px;">${escapeHtml(k)}: ${v}</span>`)
+    .join("");
+
+  host.innerHTML = `
+    <div style="padding:8px;">
+      <div class="activity-block">
+        <div class="pane-head">Raw File Carver Snapshot — ${escapeHtml(cv.filename || "")}</div>
+        <div class="entropy-stats-row">
+          <div class="entropy-stat"><span class="k">Total Carved</span><span class="v">${s.total_carved || 0}</span></div>
+          <div class="entropy-stat"><span class="k">File Types</span><span class="v">${s.distinct_types || 0}</span></div>
+          <div class="entropy-stat"><span class="k">Scanned</span><span class="v mono">${s.scanned_mb || 0} MB / ${formatBytes(cv.file_size || 0)}</span></div>
+        </div>
+        ${kindsHtml ? `<div style="padding:8px 10px;display:flex;flex-wrap:wrap;gap:4px;">${kindsHtml}</div>` : ""}
+      </div>
+      <div class="activity-block">
+        <div class="pane-head">Structurally Validated Carved Files (${hits.length})</div>
+        ${hits.length ? `
+          <table class="data-table">
+            <thead><tr><th>Offset</th><th>Type</th><th>Size</th><th>Details</th><th>SHA-256</th><th>Action</th></tr></thead>
+            <tbody>
+              ${hits.map((h) => `
+                <tr>
+                  <td class="asm-addr">${escapeHtml(h.offset)}</td>
+                  <td><strong>${escapeHtml(h.kind)}</strong></td>
+                  <td class="mono muted">${formatBytes(h.size || 0)}</td>
+                  <td class="mono muted">${escapeHtml(h.detail || "—")}</td>
+                  <td class="mono muted" style="font-size:10px;">${escapeHtml((h.sha256 || "").slice(0, 16))}…</td>
+                  <td><button type="button" class="btn-xs carve-ext-btn" data-off="${h.offset_int}" data-sz="${h.size}" data-name="${escapeHtml(h.suggested_name)}">Carve &amp; Load</button></td>
+                </tr>`).join("")}
+            </tbody>
+          </table>` : `<pre style="margin:0;padding:10px 12px;">No embedded files carved in scanned range.</pre>`}
+      </div>
+    </div>`;
+
+  host.querySelectorAll(".carve-ext-btn").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      if (!state.selectedSample) return;
+      btn.disabled = true;
+      try {
+        const res = await api(`/api/carve/${encodeURIComponent(state.selectedSample)}/extract`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ offset: Number(btn.dataset.off), size: Number(btn.dataset.sz), suggested_name: btn.dataset.name }),
+        });
+        showToast(res.message || `Carved ${res.filename}`);
+        await loadSamples();
+        if (res.filename) selectSample(res.filename);
+      } catch (err) {
+        showToast(`Carve extract failed: ${err.message}`);
+        btn.disabled = false;
+      }
     })
   );
 }

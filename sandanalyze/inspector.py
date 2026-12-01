@@ -2235,6 +2235,15 @@ def inspect_binary(path: str) -> dict[str, Any]:
     else:
         result["heuristics"] = result["memory_forensics"].get("heuristics", {})
 
+    # PE Rich Header, ASN.1 Authenticode & CTPH Fuzzy Hash (fast, pure Python)
+    if "memory_forensics" not in result:
+        try:
+            from sandanalyze.pe_fingerprint import analyze_pe_fingerprint
+
+            result["fingerprint"] = analyze_pe_fingerprint(path, data=data[:16 * 1024 * 1024])
+        except Exception:
+            pass
+
     # Multi-architecture inline String / API / Constant Propagation for disassembly
     if result.get("disassembly"):
         try:

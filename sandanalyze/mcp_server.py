@@ -719,6 +719,43 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["filename"],
         },
     },
+    {
+        "name": "analyze_pe_fingerprint",
+        "description": "Compute PE Rich Header (DanS XOR decryption & ROL32 checksum validation), pure-Python ASN.1 DER Authenticode X.509 certificate chain, CTPH Fuzzy Hash, and workspace similarity matches.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Binary filename"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "carve_raw_files",
+        "description": "PhotoRec-style structural raw file carving (PE, ELF, PDF, ZIP, SQLite, regf, EVTX, PNG, JPEG) on raw disk images, RAM dumps, or firmware blobs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Disk/RAM/binary filename"},
+                "max_mb": {"type": "integer", "description": "Max MB to scan (default 128)"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "extract_carved_file",
+        "description": "Extract a carved file at (offset, size) from a raw disk/RAM image into uploads/ for deep inspection.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Source image filename"},
+                "offset": {"type": "string", "description": "Start byte offset (hex or int)"},
+                "size": {"type": "integer", "description": "Carved file size in bytes"},
+                "suggested_name": {"type": "string", "description": "Output filename"},
+            },
+            "required": ["filename", "offset", "size"],
+        },
+    },
 ]
 
 
@@ -1500,6 +1537,33 @@ class SandAnalyzeMCP:
 
             path = self.sandbox.resolve_sample_path(args["filename"])
             return analyze_unix_artifact(path)
+
+        if name == "analyze_pe_fingerprint":
+            from sandanalyze.pe_fingerprint import analyze_pe_fingerprint
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            dirs = [self.sandbox.uploads_dir, os.path.join(self.sandbox.project_root, "exefiles")]
+            return analyze_pe_fingerprint(path, sample_dirs=dirs)
+
+        if name == "carve_raw_files":
+            from sandanalyze.file_carver import carve_raw_files
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            max_mb = max(4, min(512, int(args.get("max_mb", 128))))
+            return carve_raw_files(path, max_scan_mb=max_mb)
+
+        if name == "extract_carved_file":
+            from sandanalyze.file_carver import extract_carved_file
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            off = _parse_int(args.get("offset"), 0)
+            sz = int(args["size"])
+            out_name, raw = extract_carved_file(path, offset=off, size=sz, suggested_name=str(args.get("suggested_name", "")))
+            safe = os.path.basename(out_name)
+            dst = os.path.join(self.sandbox.uploads_dir, safe)
+            with open(dst, "wb") as f:
+                f.write(raw)
+            return {"saved_as": safe, "size": len(raw)}
 
         raise ValueError(f"Unknown MCP tool: {name}")
 

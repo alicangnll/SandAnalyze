@@ -890,6 +890,65 @@ def api_unix_artifact(filename: str):
         return jsonify({"error": f"Linux/macOS artifact analysis failed: {exc}"}), 500
 
 
+@app.route("/api/fingerprint/<path:filename>", methods=["GET"])
+def api_fingerprint(filename: str):
+    """PE Rich Header, pure-Python ASN.1 Authenticode, CTPH Fuzzy Hash & workspace similarity matches."""
+    try:
+        from sandanalyze.pe_fingerprint import analyze_pe_fingerprint
+
+        path = manager.resolve_sample_path(filename)
+        sample_dirs = [manager.uploads_dir, os.path.join(BASE_DIR, "exefiles")]
+        return jsonify(analyze_pe_fingerprint(path, sample_dirs=sample_dirs))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Fingerprint analysis failed: {exc}"}), 500
+
+
+@app.route("/api/carve/<path:filename>", methods=["GET"])
+def api_carve(filename: str):
+    """PhotoRec-style structural raw file carving on disk/RAM/firmware images."""
+    try:
+        from sandanalyze.file_carver import carve_raw_files
+
+        path = manager.resolve_sample_path(filename)
+        max_mb = max(4, min(512, int(request.args.get("max_mb") or 128)))
+        fp = file_fingerprint(path)
+        res = API_ANALYSIS_CACHE.get_or_compute(("carve", fp, max_mb), lambda: carve_raw_files(path, max_scan_mb=max_mb))
+        return jsonify(res)
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Raw file carving failed: {exc}"}), 500
+
+
+@app.route("/api/carve/<path:filename>/extract", methods=["POST"])
+def api_carve_extract(filename: str):
+    """Extract a carved file from a raw disk/RAM image into uploads/."""
+    try:
+        from sandanalyze.file_carver import extract_carved_file
+
+        path = manager.resolve_sample_path(filename)
+        payload = request.get_json(silent=True) or {}
+        off = int(str(payload.get("offset") or "0"), 0)
+        sz = int(payload.get("size") or 0)
+        sname = (payload.get("suggested_name") or "").strip()
+        if sz <= 0:
+            return jsonify({"error": "Invalid size"}), 400
+        out_name, raw = extract_carved_file(path, offset=off, size=sz, suggested_name=sname)
+        safe = os.path.basename(out_name)
+        dst = os.path.join(manager.uploads_dir, safe)
+        with open(dst, "wb") as f:
+            f.write(raw)
+        return jsonify({"ok": True, "filename": safe, "size": len(raw), "message": f"Carved {safe} ({len(raw)} bytes)"})
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Carve extract failed: {exc}"}), 500
+
+
 @app.route("/api/heuristics/<path:filename>", methods=["GET"])
 def api_heuristics(filename: str):
     """Pattern-free structural, information-theoretic, Capstone semantic & behavioral heuristics."""
