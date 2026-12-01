@@ -237,7 +237,20 @@
               <div class="die-sep gorust-only-tree hidden"></div>
               <button class="die-node gorust-only-tree hidden" data-subtab="gorust"><span class="die-tag">G/R</span><span data-i18n="tree.gorust">Go / Rust</span></button>
               <div class="die-sep"></div>
-              <button class="die-node" data-subtab="memforensics"><span class="die-tag">RAM</span><span data-i18n="tree.ram_forensics">RAM Forensics</span></button>
+              <div class="die-group" data-group="memforensics">
+                <button class="die-node die-branch" data-subtab="memforensics" data-mftab="overview" data-toggle-group="memforensics">
+                  <span class="die-caret">▾</span><span class="die-tag">RAM</span><span data-i18n="tree.ram_forensics">RAM Forensics</span>
+                </button>
+                <div class="die-children">
+                  <button class="die-node" data-subtab="memforensics" data-mftab="overview"><span class="die-tag">SYS</span><span>Overview &amp; System</span></button>
+                  <button class="die-node" data-subtab="memforensics" data-mftab="processes"><span class="die-tag">PST</span><span>Processes (pstree)</span></button>
+                  <button class="die-node" data-subtab="memforensics" data-mftab="files"><span class="die-tag">FIL</span><span>In-Memory Files</span></button>
+                  <button class="die-node" data-subtab="memforensics" data-mftab="heuristics"><span class="die-tag">HEU</span><span>Heuristics</span></button>
+                  <button class="die-node" data-subtab="memforensics" data-mftab="modules"><span class="die-tag">MOD</span><span>Modules &amp; Drivers</span></button>
+                  <button class="die-node" data-subtab="memforensics" data-mftab="network"><span class="die-tag">NET</span><span>Network &amp; IOCs</span></button>
+                  <button class="die-node" data-subtab="memforensics" data-mftab="registry"><span class="die-tag">REG</span><span>Cmdlines &amp; Registry</span></button>
+                </div>
+              </div>
             </nav>
 
             <!-- Right Detail Pane -->

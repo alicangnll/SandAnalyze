@@ -2199,15 +2199,53 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
 
 .ui-loading-box {
   display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 14px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  min-width: 220px;
+  max-width: min(380px, 90%);
+  padding: 10px 14px;
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: 3px;
   font-family: var(--mono);
   font-size: 11.5px;
   color: var(--text);
+}
+
+.ui-loading-top {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.ui-loading-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ui-loading-bar-track {
+  flex: 1 1 auto;
+  height: 5px;
+  background: #27272f;
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.ui-loading-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: #e4e4e7;
+  transition: width 0.14s linear;
+}
+
+.ui-loading-pct {
+  flex: 0 0 34px;
+  text-align: right;
+  font-size: 11px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Workbench Modal Dialog (Confirm / Prompt / Alert) */

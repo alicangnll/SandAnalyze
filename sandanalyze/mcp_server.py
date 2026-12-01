@@ -349,6 +349,20 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "inspect_memory_module",
+        "description": "Deeply inspect a single carved in-memory PE/ELF/Mach-O module or kernel driver (name, PDB, PE sections, subsystem, entry point, local memory strings, raw header hex) by index, offset, or name.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded RAM dump filename"},
+                "index": {"type": "integer", "description": "Optional module index from analyze_memory_image().modules"},
+                "offset": {"type": "string", "description": "Optional hex RAM offset (e.g. '0x4d7000')"},
+                "name": {"type": "string", "description": "Optional module or driver name (e.g. 'ntoskrnl.exe', 'tcpip.sys')"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
         "name": "extract_memory_module",
         "description": "Carve and extract an in-memory PE or ELF module discovered by analyze_memory_image(malfind) into uploads/ so it can be inspected, disassembled, or decompiled.",
         "inputSchema": {
@@ -966,6 +980,15 @@ class SandAnalyzeMCP:
                 return {"mode": "memory_image", "filename": args["filename"], **(mf.get("heuristics") or {})}
             insp = inspect_binary(path)
             return {"mode": "binary", "filename": args["filename"], **(insp.get("heuristics") or analyze_binary_heuristics(path, insp))}
+
+        if name == "inspect_memory_module":
+            from sandanalyze.memory_forensics import inspect_memory_module
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            off_s = (args.get("offset") or "").strip()
+            off = int(off_s, 0) if off_s else None
+            idx = int(args["index"]) if args.get("index") is not None else None
+            return inspect_memory_module(path, offset=off, name=args.get("name"), index=idx)
 
         if name == "extract_memory_module":
             from sandanalyze.memory_forensics import extract_memory_module

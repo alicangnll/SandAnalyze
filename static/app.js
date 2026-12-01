@@ -257,8 +257,25 @@ function uiAlert(message, { title = t("modal.notice", "Notice"), danger = false 
   return openUiModal({ title, message, mode: "alert", confirmText: t("modal.ok", "OK"), danger });
 }
 
-/* Per-Window / Pane Matte Loading Overlay */
-function setLoading(target, active, label = "Loading...") {
+/* Per-Window / Pane Matte Loading Overlay with Progress Bar + Right-Side Percentage */
+function setLoadingProgress(target, pct, label = null) {
+  const el = typeof target === "string" ? $(target) : target;
+  const ov = el?.querySelector(":scope > .ui-loading-overlay");
+  if (!ov) return;
+  if (ov._autoTimer) {
+    clearInterval(ov._autoTimer);
+    ov._autoTimer = null;
+  }
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  const fill = ov.querySelector(".ui-loading-bar-fill");
+  const pctEl = ov.querySelector(".ui-loading-pct");
+  const lbl = ov.querySelector(".ui-loading-label");
+  if (fill) fill.style.width = `${clamped}%`;
+  if (pctEl) pctEl.textContent = `${clamped}%`;
+  if (label !== null && lbl) lbl.textContent = label;
+}
+
+function setLoading(target, active, label = "Loading...", { manualProgress = false } = {}) {
   const el = typeof target === "string" ? $(target) : target;
   if (!el) return;
   let ov = el.querySelector(":scope > .ui-loading-overlay");
@@ -267,12 +284,43 @@ function setLoading(target, active, label = "Loading...") {
     if (!ov) {
       ov = document.createElement("div");
       ov.className = "ui-loading-overlay";
-      ov.innerHTML = `<div class="ui-loading-box"><span class="ui-spinner"></span><span class="ui-loading-label"></span></div>`;
+      ov.innerHTML = `
+        <div class="ui-loading-box">
+          <div class="ui-loading-top"><span class="ui-spinner"></span><span class="ui-loading-label"></span></div>
+          <div class="ui-loading-bar-row">
+            <div class="ui-loading-bar-track"><div class="ui-loading-bar-fill"></div></div>
+            <span class="ui-loading-pct">0%</span>
+          </div>
+        </div>`;
       el.appendChild(ov);
     }
     const lbl = ov.querySelector(".ui-loading-label");
     if (lbl) lbl.textContent = label;
+    if (ov._autoTimer) {
+      clearInterval(ov._autoTimer);
+      ov._autoTimer = null;
+    }
+    if (!manualProgress) {
+      let cur = 6;
+      const fill = ov.querySelector(".ui-loading-bar-fill");
+      const pctEl = ov.querySelector(".ui-loading-pct");
+      if (fill) fill.style.width = `${cur}%`;
+      if (pctEl) pctEl.textContent = `${cur}%`;
+      ov._autoTimer = setInterval(() => {
+        cur = Math.min(95, cur + Math.max(1, Math.round((96 - cur) * 0.14)));
+        if (fill) fill.style.width = `${cur}%`;
+        if (pctEl) pctEl.textContent = `${cur}%`;
+        if (cur >= 95 && ov._autoTimer) {
+          clearInterval(ov._autoTimer);
+          ov._autoTimer = null;
+        }
+      }, 220);
+    }
   } else if (ov) {
+    if (ov._autoTimer) {
+      clearInterval(ov._autoTimer);
+      ov._autoTimer = null;
+    }
     ov.remove();
   }
 }
@@ -807,10 +855,31 @@ function initWindowManager() {
   syncNavTabs();
 }
 
-function switchInspectorView(subtab) {
-  $$("#inspector-tree .die-node").forEach((n) => n.classList.toggle("active", n.dataset.subtab === subtab));
+function switchMemForensicsTab(mfTab) {
+  const target = mfTab || state.mfSubTab || "overview";
+  state.mfSubTab = target;
+  $$("#insp-memforensics-body .mf-subtab-btn").forEach((b) => b.classList.toggle("active", b.dataset.mftab === target));
+  $$("#insp-memforensics-body .mf-subtab-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.mftabPane !== target));
+  $$("#inspector-tree .die-node[data-subtab='memforensics']").forEach((n) => {
+    const isBranch = n.classList.contains("die-branch");
+    n.classList.toggle("active", !isBranch && n.dataset.mftab === target);
+  });
+}
+
+function switchInspectorView(subtab, mfTab) {
+  $$("#inspector-tree .die-node").forEach((n) => {
+    if (subtab === "memforensics") {
+      const targetMf = mfTab || state.mfSubTab || "overview";
+      n.classList.toggle("active", n.dataset.subtab === "memforensics" && !n.classList.contains("die-branch") && n.dataset.mftab === targetMf);
+    } else {
+      n.classList.toggle("active", n.dataset.subtab === subtab);
+    }
+  });
   $$("#win-inspector .subview").forEach((v) => v.classList.toggle("active", v.id === `subtab-${subtab}`));
   updateInspectorSubtip(subtab);
+  if (subtab === "memforensics") {
+    switchMemForensicsTab(mfTab || state.mfSubTab || "overview");
+  }
   if (subtab === "xrefs" && state.selectedSample && state.xrefsData?.forSample !== state.selectedSample) {
     loadXrefs(state.selectedSample);
   }
@@ -833,7 +902,7 @@ $$("#inspector-tree .die-node").forEach((btn) => {
       if (grp) grp.classList.toggle("collapsed");
     }
     if (btn.dataset.subtab) {
-      switchInspectorView(btn.dataset.subtab);
+      switchInspectorView(btn.dataset.subtab, btn.dataset.mftab || null);
     }
   });
 });
@@ -1792,27 +1861,42 @@ function renderMemForensics(mf) {
   if (mf.modules?.length) {
     panes.modules.push(`
       <div class="activity-block">
-        <div class="pane-head">malfind / dlldump — In-Memory PE / ELF / Mach-O Modules (${mf.modules.length})</div>
+        <div class="pane-head">malfind / dlldump — In-Memory PE / ELF / Mach-O Modules (${mf.modules.length} · double-click any row to inspect)</div>
         <table class="data-table">
-          <thead><tr><th>Offset</th><th>Type</th><th>Arch</th><th>Size</th><th>Action</th></tr></thead>
+          <thead><tr><th>Name</th><th>Type</th><th>Arch</th><th>Size</th><th>Offset</th><th>Action</th></tr></thead>
           <tbody>
             ${mf.modules.map((m) => `
-              <tr>
-                <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(m.offset)}" style="cursor:pointer;text-decoration:underline dotted;" title="Jump to Hex">${escapeHtml(m.offset)}</td>
+              <tr class="mf-mod-row" data-name="${escapeHtml(m.name || "")}" data-off="${escapeHtml(m.offset)}" data-idx="${m.index}" title="Double-click to inspect module/driver details" style="cursor:pointer;">
+                <td class="mono">${escapeHtml(m.name || `module_${m.offset}`)}</td>
                 <td>${escapeHtml(m.kind)}${m.suspicious ? ' <span class="status-tag">SUSPICIOUS</span>' : ""}</td>
                 <td>${escapeHtml(m.arch)}</td>
                 <td class="muted">${m.size_of_image ? formatBytes(m.size_of_image) : "—"}</td>
+                <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(m.offset)}" style="cursor:pointer;text-decoration:underline dotted;" title="Jump to Hex">${escapeHtml(m.offset)}</td>
                 <td><button type="button" class="btn-xs mf-extract-btn" data-idx="${m.index}">Extract &amp; Load</button></td>
               </tr>`).join("")}
           </tbody>
         </table>
       </div>`);
   }
-  if (mf.drivers?.length) {
+  const drvList = mf.driver_entries?.length
+    ? mf.driver_entries
+    : (mf.drivers || []).map((dn) => ({ name: dn, path: dn, offset: "", kind: "Kernel Driver" }));
+  if (drvList.length) {
     panes.modules.push(`
       <div class="activity-block">
-        <div class="pane-head">modules / drivers — Kernel Drivers (${mf.drivers.length})</div>
-        <pre>${escapeHtml(mf.drivers.join("\n"))}</pre>
+        <div class="pane-head">modules / drivers — Kernel Drivers (${drvList.length} · double-click any driver to inspect)</div>
+        <table class="data-table">
+          <thead><tr><th>Driver Name</th><th>Type</th><th>Path</th><th>Offset</th></tr></thead>
+          <tbody>
+            ${drvList.map((d) => `
+              <tr class="mf-mod-row" data-name="${escapeHtml(d.name)}" data-off="${escapeHtml(d.offset || "")}" data-idx="" title="Double-click to inspect driver details" style="cursor:pointer;">
+                <td class="mono">${escapeHtml(d.name)}</td>
+                <td class="muted">${escapeHtml(d.kind || "Kernel Driver")}</td>
+                <td class="mono muted" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(d.path || d.name)}">${escapeHtml(d.path || d.name)}</td>
+                <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(d.offset || "")}" style="${d.offset ? "cursor:pointer;text-decoration:underline dotted;" : ""}">${escapeHtml(d.offset || "—")}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
       </div>`);
   }
   if (!panes.modules.length) {
@@ -1885,14 +1969,9 @@ function renderMemForensics(mf) {
       ${tabDefs.map((tb) => `<div class="mf-subtab-pane${tb.id === activeTab ? "" : " hidden"}" data-mftab-pane="${tb.id}">${panes[tb.id].join("")}</div>`).join("")}
     </div>`;
 
-  // Sub-tab switching
+  // Sub-tab switching (syncs with left sidebar tree)
   $$("#insp-memforensics-body .mf-subtab-btn").forEach((btn) =>
-    btn.addEventListener("click", () => {
-      const target = btn.dataset.mftab;
-      state.mfSubTab = target;
-      $$("#insp-memforensics-body .mf-subtab-btn").forEach((b) => b.classList.toggle("active", b.dataset.mftab === target));
-      $$("#insp-memforensics-body .mf-subtab-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.mftabPane !== target));
-    })
+    btn.addEventListener("click", () => switchMemForensicsTab(btn.dataset.mftab))
   );
 
   // Live filter for in-memory file browser
@@ -1909,50 +1988,25 @@ function renderMemForensics(mf) {
     });
   });
 
-  // Double-click any process in pstree to open deep Process Inspector
+  // Double-click any process row in pstree / psscan to open the Process Inspector Modal
   $$(".mf-proc-row").forEach((row) =>
-    row.addEventListener("dblclick", async () => {
+    row.addEventListener("dblclick", () => {
       if (!state.selectedSample) return;
-      const box = $("#mf-proc-detail");
-      if (!box) return;
-      box.classList.remove("hidden");
-      box.innerHTML = `<div class="pane-head">Inspecting process ${escapeHtml(row.dataset.name)} @ ${escapeHtml(row.dataset.off)}...</div>`;
-      box.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      try {
-        const d = await api(
-          `/api/memforensics/${encodeURIComponent(state.selectedSample)}/process?offset=${encodeURIComponent(row.dataset.off)}&name=${encodeURIComponent(row.dataset.name)}`
-        );
-        const pr = d.process || {};
-        box.innerHTML = `
-          <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
-            <span>Process Inspector — ${escapeHtml(pr.name || row.dataset.name)} (PID=${pr.pid ?? "—"}, PPID=${pr.ppid ?? "—"} @ ${escapeHtml(d.offset)})</span>
-            <div style="display:flex;gap:6px;">
-              <button type="button" class="btn-xs" id="mf-proc-hex-btn">Jump to Hex</button>
-              <button type="button" class="btn-xs" id="mf-proc-close-btn">x</button>
-            </div>
-          </div>
-          <pre style="margin:0;padding:8px 12px;max-height:260px;overflow:auto;">${escapeHtml(JSON.stringify({
-            process: pr,
-            parent: d.parent,
-            children: d.children,
-            related_files: d.related_files,
-            related_cmdlines: d.related_cmdlines,
-            local_strings: (d.local_strings || []).slice(0, 40),
-          }, null, 2))}</pre>`;
-        $("#mf-proc-close-btn")?.addEventListener("click", () => box.classList.add("hidden"));
-        $("#mf-proc-hex-btn")?.addEventListener("click", () => {
-          const off = parseInt(d.offset || "0", 16);
-          $$("#inspector-tree [data-subtab='hex']")[0]?.click();
-          if (typeof loadHexSlice === "function") loadHexSlice(state.selectedSample, Math.max(0, off - (off % 16)));
-        });
-      } catch (err) {
-        box.innerHTML = `<div class="pane-head">Process inspect failed: ${escapeHtml(err.message)}</div>`;
-      }
+      openMemProcessModal(row.dataset.name, row.dataset.off);
+    })
+  );
+
+  // Double-click any module / driver row in malfind / drivers to open the Module Inspector Modal
+  $$(".mf-mod-row").forEach((row) =>
+    row.addEventListener("dblclick", () => {
+      if (!state.selectedSample) return;
+      openMemModuleModal(row.dataset.name, row.dataset.off, row.dataset.idx);
     })
   );
 
   $$(".mf-hex-jump").forEach((el) =>
-    el.addEventListener("click", () => {
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
       const off = parseInt(el.dataset.off || "0", 16);
       const hexTab = $$("#inspector-tree [data-subtab='hex']")[0];
       hexTab?.click();
@@ -1979,6 +2033,272 @@ function renderMemForensics(mf) {
       }
     })
   );
+}
+
+async function openMemProcessModal(procName, procOffset) {
+  if (!state.selectedSample) return;
+  document.querySelectorAll(".mf-proc-modal-backdrop").forEach((el) => el.remove());
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "ui-modal-backdrop mf-proc-modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="ui-modal" style="width:min(860px,92vw);max-height:86vh;">
+      <div class="win-titlebar" style="cursor:default;">
+        <span class="win-title" id="mf-modal-title">Process Inspector — ${escapeHtml(procName || "Process")} @ ${escapeHtml(procOffset || "")}</span>
+        <div class="win-controls" style="display:flex;gap:6px;align-items:center;">
+          <button type="button" class="btn-xs" id="mf-modal-hex-btn">Jump to Hex</button>
+          <button type="button" class="win-btn" id="mf-modal-close-btn" title="Close">x</button>
+        </div>
+      </div>
+      <div id="mf-modal-body" style="padding:12px;overflow-y:auto;flex:1 1 auto;font-size:12px;">
+        <div class="muted mono">Loading process artifacts...</div>
+      </div>
+    </div>`;
+  document.body.appendChild(backdrop);
+
+  const closeModal = () => {
+    document.removeEventListener("keydown", onEsc);
+    backdrop.remove();
+  };
+  const onEsc = (e) => {
+    if (e.key === "Escape") closeModal();
+  };
+  document.addEventListener("keydown", onEsc);
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) closeModal();
+  });
+  backdrop.querySelector("#mf-modal-close-btn")?.addEventListener("click", closeModal);
+
+  const formatHexRows = (hexStr, baseHex) => {
+    if (!hexStr) return "—";
+    const base = parseInt(baseHex || "0", 16) || 0;
+    const rows = [];
+    for (let i = 0; i < hexStr.length; i += 32) {
+      const slice = hexStr.slice(i, i + 32);
+      const bytes = [];
+      let ascii = "";
+      for (let j = 0; j < slice.length; j += 2) {
+        const b = parseInt(slice.slice(j, j + 2), 16);
+        bytes.push(slice.slice(j, j + 2));
+        ascii += b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ".";
+      }
+      const addr = `0x${(base + i / 2).toString(16).padStart(8, "0")}`;
+      rows.push(`${addr}  ${bytes.join(" ").padEnd(47)}  ${ascii}`);
+    }
+    return rows.join("\n");
+  };
+
+  try {
+    const d = await api(
+      `/api/memforensics/${encodeURIComponent(state.selectedSample)}/process?offset=${encodeURIComponent(procOffset || "")}&name=${encodeURIComponent(procName || "")}`
+    );
+    const pr = d.process || {};
+    const titleEl = backdrop.querySelector("#mf-modal-title");
+    if (titleEl) {
+      titleEl.textContent = `Process Inspector — ${pr.name || procName} (PID=${pr.pid ?? "—"}, PPID=${pr.ppid ?? "—"} @ ${d.offset || procOffset})`;
+    }
+    backdrop.querySelector("#mf-modal-hex-btn")?.addEventListener("click", () => {
+      const off = parseInt(d.offset || procOffset || "0", 16);
+      closeModal();
+      $$("#inspector-tree [data-subtab='hex']")[0]?.click();
+      if (typeof loadHexSlice === "function") loadHexSlice(state.selectedSample, Math.max(0, off - (off % 16)));
+    });
+
+    const parentHtml = d.parent
+      ? `<button type="button" class="btn-xs mf-modal-drill" data-name="${escapeHtml(d.parent.name)}" data-off="${escapeHtml(d.parent.offset)}">${escapeHtml(d.parent.name)} (PID ${d.parent.pid ?? "—"})</button>`
+      : `<span class="muted">—</span>`;
+    const childrenHtml = d.children?.length
+      ? d.children
+          .map(
+            (c) =>
+              `<button type="button" class="btn-xs mf-modal-drill" data-name="${escapeHtml(c.name)}" data-off="${escapeHtml(c.offset)}">${escapeHtml(c.name)} (PID ${c.pid ?? "—"})</button>`
+          )
+          .join(" ")
+      : `<span class="muted">None</span>`;
+
+    const body = backdrop.querySelector("#mf-modal-body");
+    if (body) {
+      body.innerHTML = `
+        <div class="entropy-stats-row" style="margin-bottom:10px;">
+          <div class="entropy-stat"><span class="k">Process</span><span class="v mono">${escapeHtml(pr.name || procName)}</span></div>
+          <div class="entropy-stat"><span class="k">PID / PPID</span><span class="v mono">${pr.pid ?? "—"} / ${pr.ppid ?? "—"}</span></div>
+          <div class="entropy-stat"><span class="k">Create Time</span><span class="v">${escapeHtml(pr.create_time || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">Offset</span><span class="v mono">${escapeHtml(d.offset || procOffset || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">Source</span><span class="v">${escapeHtml(pr.source || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">Path</span><span class="v mono">${escapeHtml(pr.path || "—")}</span></div>
+        </div>
+        <div class="activity-block" style="margin-bottom:8px;">
+          <div class="pane-head">Process Lineage (click to inspect parent/child)</div>
+          <div style="padding:8px 10px;display:flex;flex-direction:column;gap:6px;">
+            <div><span class="muted">Parent:</span> ${parentHtml}</div>
+            <div><span class="muted">Children (${(d.children || []).length}):</span> ${childrenHtml}</div>
+          </div>
+        </div>
+        ${d.related_cmdlines?.length ? `
+          <div class="activity-block" style="margin-bottom:8px;">
+            <div class="pane-head">Related Command Lines (${d.related_cmdlines.length})</div>
+            <pre style="margin:0;padding:8px 10px;max-height:130px;overflow:auto;">${escapeHtml(d.related_cmdlines.map((c) => `${c.offset}  ${c.command}`).join("\n"))}</pre>
+          </div>` : ""}
+        ${d.related_files?.length ? `
+          <div class="activity-block" style="margin-bottom:8px;">
+            <div class="pane-head">Related In-Memory Files (${d.related_files.length})</div>
+            <pre style="margin:0;padding:8px 10px;max-height:130px;overflow:auto;">${escapeHtml(d.related_files.join("\n"))}</pre>
+          </div>` : ""}
+        <div class="activity-block" style="margin-bottom:8px;">
+          <div class="pane-head">Local Memory Strings Around EPROCESS (${(d.local_strings || []).length})</div>
+          <pre style="margin:0;padding:8px 10px;max-height:160px;overflow:auto;">${escapeHtml((d.local_strings || []).join("\n") || "No local strings recovered.")}</pre>
+        </div>
+        <div class="activity-block">
+          <div class="pane-head">Raw EPROCESS / Structure Hex Dump (256 bytes @ ${escapeHtml(d.offset || procOffset || "")})</div>
+          <pre style="margin:0;padding:8px 10px;max-height:170px;overflow:auto;">${escapeHtml(formatHexRows(d.eprocess_hex, d.offset || procOffset))}</pre>
+        </div>`;
+
+      body.querySelectorAll(".mf-modal-drill").forEach((btn) =>
+        btn.addEventListener("click", () => openMemProcessModal(btn.dataset.name, btn.dataset.off))
+      );
+    }
+  } catch (err) {
+    const body = backdrop.querySelector("#mf-modal-body");
+    if (body) body.innerHTML = `<div style="color:#f87171;" class="mono">Process inspect failed: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function openMemModuleModal(modName, modOffset, modIndex) {
+  if (!state.selectedSample) return;
+  document.querySelectorAll(".mf-proc-modal-backdrop").forEach((el) => el.remove());
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "ui-modal-backdrop mf-proc-modal-backdrop";
+  backdrop.innerHTML = `
+    <div class="ui-modal" style="width:min(860px,92vw);max-height:86vh;">
+      <div class="win-titlebar" style="cursor:default;">
+        <span class="win-title" id="mf-mod-modal-title">Module / Driver Inspector — ${escapeHtml(modName || "Module")} ${modOffset ? `@ ${escapeHtml(modOffset)}` : ""}</span>
+        <div class="win-controls" style="display:flex;gap:6px;align-items:center;">
+          <button type="button" class="btn-xs hidden" id="mf-mod-extract-btn">Extract &amp; Load</button>
+          <button type="button" class="btn-xs" id="mf-mod-hex-btn">Jump to Hex</button>
+          <button type="button" class="win-btn" id="mf-mod-close-btn" title="Close">x</button>
+        </div>
+      </div>
+      <div id="mf-mod-modal-body" style="padding:12px;overflow-y:auto;flex:1 1 auto;font-size:12px;">
+        <div class="muted mono">Loading module / driver artifacts...</div>
+      </div>
+    </div>`;
+  document.body.appendChild(backdrop);
+
+  const closeModal = () => {
+    document.removeEventListener("keydown", onEsc);
+    backdrop.remove();
+  };
+  const onEsc = (e) => {
+    if (e.key === "Escape") closeModal();
+  };
+  document.addEventListener("keydown", onEsc);
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) closeModal();
+  });
+  backdrop.querySelector("#mf-mod-close-btn")?.addEventListener("click", closeModal);
+
+  const formatHexRows = (hexStr, baseHex) => {
+    if (!hexStr) return "—";
+    const base = parseInt(baseHex || "0", 16) || 0;
+    const rows = [];
+    for (let i = 0; i < hexStr.length; i += 32) {
+      const slice = hexStr.slice(i, i + 32);
+      const bytes = [];
+      let ascii = "";
+      for (let j = 0; j < slice.length; j += 2) {
+        const b = parseInt(slice.slice(j, j + 2), 16);
+        bytes.push(slice.slice(j, j + 2));
+        ascii += b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ".";
+      }
+      const addr = `0x${(base + i / 2).toString(16).padStart(8, "0")}`;
+      rows.push(`${addr}  ${bytes.join(" ").padEnd(47)}  ${ascii}`);
+    }
+    return rows.join("\n");
+  };
+
+  try {
+    const qs = new URLSearchParams();
+    if (modOffset) qs.set("offset", modOffset);
+    if (modName) qs.set("name", modName);
+    if (modIndex !== undefined && modIndex !== null && String(modIndex) !== "") qs.set("index", String(modIndex));
+    const d = await api(`/api/memforensics/${encodeURIComponent(state.selectedSample)}/module?${qs.toString()}`);
+    const m = d.module || {};
+    const titleEl = backdrop.querySelector("#mf-mod-modal-title");
+    if (titleEl) {
+      titleEl.textContent = `Module / Driver Inspector — ${m.name || modName} (${m.kind || "Module"} @ ${d.offset || modOffset || "—"})`;
+    }
+    backdrop.querySelector("#mf-mod-hex-btn")?.addEventListener("click", () => {
+      const off = parseInt(d.offset || modOffset || "0", 16);
+      closeModal();
+      $$("#inspector-tree [data-subtab='hex']")[0]?.click();
+      if (typeof loadHexSlice === "function") loadHexSlice(state.selectedSample, Math.max(0, off - (off % 16)));
+    });
+    const extBtn = backdrop.querySelector("#mf-mod-extract-btn");
+    if (extBtn && d.index !== null && d.index !== undefined) {
+      extBtn.classList.remove("hidden");
+      extBtn.addEventListener("click", async () => {
+        try {
+          const res = await api(`/api/inspect/${encodeURIComponent(state.selectedSample)}/extract`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ kind: "mem_module", index: Number(d.index) }),
+          });
+          showToast(res.message || `Extracted ${res.filename}`);
+          closeModal();
+          await loadSamples();
+          if (res.filename) selectSample(res.filename);
+        } catch (err) {
+          showToast(`Extract failed: ${err.message}`);
+        }
+      });
+    }
+
+    const body = backdrop.querySelector("#mf-mod-modal-body");
+    if (body) {
+      const secs = d.sections || [];
+      body.innerHTML = `
+        <div class="entropy-stats-row" style="margin-bottom:10px;">
+          <div class="entropy-stat"><span class="k">Module / Driver</span><span class="v mono">${escapeHtml(m.name || modName)}</span></div>
+          <div class="entropy-stat"><span class="k">Type</span><span class="v">${escapeHtml(m.kind || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">Arch / Subsystem</span><span class="v">${escapeHtml(m.arch || "—")} / ${escapeHtml(d.subsystem || m.subsystem || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">Offset</span><span class="v mono">${escapeHtml(d.offset || modOffset || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">Image Size / Entry</span><span class="v mono">${m.size_of_image ? formatBytes(m.size_of_image) : "—"} / ${escapeHtml(d.entry_point || "—")}</span></div>
+          <div class="entropy-stat"><span class="k">Compile Time</span><span class="v">${escapeHtml(m.compile_time || "—")}</span></div>
+        </div>
+        ${d.pdb || m.path ? `
+          <div class="activity-block" style="margin-bottom:8px;">
+            <div class="pane-head">PDB / Driver Path</div>
+            <pre style="margin:0;padding:8px 10px;">${escapeHtml([d.pdb ? `PDB:  ${d.pdb}` : "", m.path ? `Path: ${m.path}` : ""].filter(Boolean).join("\n"))}</pre>
+          </div>` : ""}
+        ${secs.length ? `
+          <div class="activity-block" style="margin-bottom:8px;">
+            <div class="pane-head">PE Sections (${secs.length})</div>
+            <table class="data-table">
+              <thead><tr><th>Name</th><th>Virtual Addr</th><th>Virtual Size</th><th>Raw Size</th></tr></thead>
+              <tbody>
+                ${secs.map((sc) => `<tr><td class="mono">${escapeHtml(sc.name)}</td><td class="mono">${escapeHtml(sc.va)}</td><td class="mono muted">${formatBytes(sc.vsize || 0)}</td><td class="mono muted">${formatBytes(sc.rsize || 0)}</td></tr>`).join("")}
+              </tbody>
+            </table>
+          </div>` : ""}
+        ${d.related_files?.length ? `
+          <div class="activity-block" style="margin-bottom:8px;">
+            <div class="pane-head">Related In-Memory Files (${d.related_files.length})</div>
+            <pre style="margin:0;padding:8px 10px;max-height:130px;overflow:auto;">${escapeHtml(d.related_files.join("\n"))}</pre>
+          </div>` : ""}
+        <div class="activity-block" style="margin-bottom:8px;">
+          <div class="pane-head">Local Memory Strings (${(d.local_strings || []).length})</div>
+          <pre style="margin:0;padding:8px 10px;max-height:160px;overflow:auto;">${escapeHtml((d.local_strings || []).join("\n") || "No local strings recovered.")}</pre>
+        </div>
+        <div class="activity-block">
+          <div class="pane-head">Raw Header Hex Dump (256 bytes @ ${escapeHtml(d.offset || modOffset || "")})</div>
+          <pre style="margin:0;padding:8px 10px;max-height:170px;overflow:auto;">${escapeHtml(formatHexRows(d.header_hex, d.offset || modOffset))}</pre>
+        </div>`;
+    }
+  } catch (err) {
+    const body = backdrop.querySelector("#mf-mod-modal-body");
+    if (body) body.innerHTML = `<div style="color:#f87171;" class="mono">Module inspect failed: ${escapeHtml(err.message)}</div>`;
+  }
 }
 
 function renderSummary(r) {
@@ -2561,14 +2881,12 @@ function uploadFile(file) {
     const fd = new FormData();
     fd.append("file", file);
     const labelBase = t("loading.upload", "Uploading file...");
-    setLoading("#upload-dropzone", true, `${labelBase} 0% (${file.name})`);
+    setLoading("#upload-dropzone", true, `${labelBase} (${file.name})`, { manualProgress: true });
+    setLoadingProgress("#upload-dropzone", 0);
 
     const updateOverlayPct = (pct, loaded, total) => {
-      const ov = $("#upload-dropzone")?.querySelector(".pane-loader-text");
-      if (ov) {
-        const sizeInfo = total ? ` — ${formatBytes(loaded)} / ${formatBytes(total)}` : "";
-        ov.innerHTML = `${escapeHtml(labelBase)} <strong>${pct}%</strong>${escapeHtml(sizeInfo)}<div style="margin-top:6px;width:180px;height:4px;background:#27272f;border-radius:2px;overflow:hidden;"><div style="width:${pct}%;height:100%;background:#e4e4e7;transition:width .1s linear;"></div></div>`;
-      }
+      const sizeInfo = total ? ` — ${formatBytes(loaded)} / ${formatBytes(total)}` : "";
+      setLoadingProgress("#upload-dropzone", pct, `${labelBase}${sizeInfo}`);
     };
 
     const xhr = new XMLHttpRequest();

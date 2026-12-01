@@ -374,6 +374,27 @@ def api_memforensics_process(filename: str):
         return jsonify({"error": f"Process inspection failed: {exc}"}), 500
 
 
+@app.route("/api/memforensics/<path:filename>/module", methods=["GET"])
+def api_memforensics_module(filename: str):
+    """Deep inspection of a single carved in-memory PE/ELF/Mach-O module or kernel driver."""
+    try:
+        from sandanalyze.memory_forensics import inspect_memory_module
+
+        path = manager.resolve_sample_path(filename)
+        off_s = (request.args.get("offset") or "").strip()
+        name = (request.args.get("name") or "").strip() or None
+        idx_s = (request.args.get("index") or "").strip()
+        off = int(off_s, 0) if off_s else None
+        idx = int(idx_s) if idx_s.isdigit() else None
+        return jsonify(inspect_memory_module(path, offset=off, name=name, index=idx))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Module inspection failed: {exc}"}), 500
+
+
 @app.route("/api/memforensics/<path:filename>", methods=["GET"])
 def api_memforensics(filename: str):
     try:

@@ -200,12 +200,104 @@ def _parse_lime_ranges(data: bytes) -> list[dict[str, Any]]:
     return ranges
 
 
+_MOD_NAME_RE = re.compile(rb"([A-Za-z0-9_.\-@]{2,48}\.(?:sys|dll|exe|ocx|drv|cpl|efi|dylib|so|kext))", re.I)
+_PDB_NAME_RE = re.compile(rb"RSDS.{16}.{4}([A-Za-z0-9_.\-\\/:]{2,140}\.pdb)\x00", re.I | re.S)
+
+
+def _extract_pe_module_meta(data: bytes, off: int, e_lfanew: int) -> dict[str, Any]:
+    """Extract real PE/driver name (Export Name / RSDS PDB / strings), subsystem, entry point, and sections."""
+    n = len(data)
+    opt_off = off + e_lfanew + 24
+    opt_size = struct.unpack_from("<H", data, off + e_lfanew + 20)[0]
+    num_sec = min(struct.unpack_from("<H", data, off + e_lfanew + 6)[0], 24)
+    opt_magic = struct.unpack_from("<H", data, opt_off)[0] if opt_off + 2 <= n else 0
+    is_pe32_plus = opt_magic == 0x20B
+
+    entry_rva = struct.unpack_from("<I", data, opt_off + 16)[0] if opt_off + 20 <= n else 0
+    size_of_image = struct.unpack_from("<I", data, opt_off + 56)[0] if opt_off + 60 <= n else 0
+    subsystem = struct.unpack_from("<H", data, opt_off + 68)[0] if opt_off + 70 <= n else 0
+
+    sec_list: list[dict[str, Any]] = []
+    sec_start = opt_off + opt_size
+    for i in range(num_sec):
+        so = sec_start + i * 40
+        if so + 40 > n:
+            break
+        sname = data[so : so + 8].split(b"\x00", 1)[0].decode("ascii", errors="ignore").strip()
+        vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", data, so + 8)
+        sec_list.append({"name": sname or f"sec{i}", "va": f"0x{vaddr:x}", "vsize": vsize, "rsize": rsize})
+
+    # 1. Try PE Export Directory Name RVA (works directly on memory-mapped PE images!)
+    mod_name = ""
+    pdb_path = ""
+    dd_off = opt_off + (112 if is_pe32_plus else 96)
+    if dd_off + 8 <= n:
+        exp_rva, exp_sz = struct.unpack_from("<II", data, dd_off)
+        if 0x100 <= exp_rva < 0x800000 and exp_sz >= 40 and off + exp_rva + 40 <= n:
+            name_rva = struct.unpack_from("<I", data, off + exp_rva + 12)[0]
+            if 0x100 <= name_rva < 0x800000 and off + name_rva + 64 <= n:
+                raw_n = data[off + name_rva : off + name_rva + 64].split(b"\x00", 1)[0]
+                cand = raw_n.decode("ascii", errors="ignore").strip()
+                if 3 <= len(cand) <= 60 and all(32 <= ord(c) < 127 for c in cand):
+                    mod_name = cand
+
+    # 2. Try RSDS PDB path in first 64 KB of mapped image
+    scan_end = min(n, off + min(max(size_of_image, 0x8000), 0x10000))
+    win = data[off:scan_end]
+    m_pdb = _PDB_NAME_RE.search(win)
+    if m_pdb:
+        pdb_path = m_pdb.group(1).decode("ascii", errors="ignore").strip()
+        if not mod_name:
+            base = pdb_path.replace("/", "\\").rsplit("\\", 1)[-1]
+            stem = os.path.splitext(base)[0]
+            if stem:
+                ext = ".sys" if subsystem == 1 else (".dll" if (struct.unpack_from("<H", data, off + e_lfanew + 22)[0] & 0x2000) else ".exe")
+                mod_name = stem + ext
+
+    # 3. Fallback: scan first 16 KB for embedded .sys / .dll / .exe / .efi string
+    if not mod_name:
+        m_fn = _MOD_NAME_RE.search(win[: min(len(win), 0x4000)])
+        if m_fn:
+            mod_name = m_fn.group(1).decode("ascii", errors="ignore").strip()
+
+    subsys_map = {1: "Native Driver", 2: "Windows GUI", 3: "Windows CUI", 10: "EFI App", 11: "EFI Boot Driver", 12: "EFI Runtime Driver"}
+    return {
+        "name": mod_name,
+        "pdb": pdb_path,
+        "subsystem": subsys_map.get(subsystem, f"0x{subsystem:x}" if subsystem else "Unknown"),
+        "is_driver": subsystem in (1, 11, 12),
+        "entry_point": f"0x{entry_rva:x}",
+        "size_of_image": size_of_image,
+        "section_list": sec_list,
+    }
+
+
+def _extract_macho_name(data: bytes, off: int, ncmds: int) -> str:
+    """Extract LC_ID_DYLIB name from a 64-bit Mach-O header in RAM."""
+    n = len(data)
+    pos = off + 32
+    for _ in range(min(ncmds, 48)):
+        if pos + 8 > n:
+            break
+        cmd, cmdsize = struct.unpack_from("<II", data, pos)
+        if cmdsize < 8 or pos + cmdsize > n:
+            break
+        if cmd == 0xD and cmdsize >= 24:  # LC_ID_DYLIB
+            str_off = struct.unpack_from("<I", data, pos + 8)[0]
+            if 12 <= str_off < cmdsize:
+                raw = data[pos + str_off : pos + cmdsize].split(b"\x00", 1)[0]
+                s = raw.decode("ascii", errors="ignore").strip()
+                if s:
+                    return s.rsplit("/", 1)[-1]
+        pos += cmdsize
+    return ""
+
+
 def _carve_in_memory_modules(data: bytes, max_modules: int = 40) -> list[dict[str, Any]]:
-    """Volatility malfind/dlldump-style scan for page-aligned in-memory PE and ELF modules."""
+    """Volatility malfind/dlldump-style scan for page-aligned in-memory PE, ELF & Mach-O modules with names."""
     modules: list[dict[str, Any]] = []
     n = len(data)
 
-    # Scan on 0x1000 page boundaries first (fast & accurate for mapped images), plus MZ/ELF hits
     for off in range(0, n - 0x100, 0x1000):
         if len(modules) >= max_modules:
             break
@@ -215,41 +307,60 @@ def _carve_in_memory_modules(data: bytes, max_modules: int = 40) -> list[dict[st
             if 0x40 <= e_lfanew <= 0x400 and off + e_lfanew + 24 < n:
                 if data[off + e_lfanew : off + e_lfanew + 4] == b"PE\x00\x00":
                     machine, num_sec, ts = struct.unpack_from("<HHI", data, off + e_lfanew + 4)
-                    opt_magic = struct.unpack_from("<H", data, off + e_lfanew + 24)[0]
-                    size_of_image = 0
-                    if opt_magic in (0x10B, 0x20B) and off + e_lfanew + 84 < n:
-                        size_of_image = struct.unpack_from("<I", data, off + e_lfanew + 80)[0]
+                    meta = _extract_pe_module_meta(data, off, e_lfanew)
                     arch = {0x14C: "x86", 0x8664: "x86_64", 0xAA64: "ARM64", 0x1C0: "ARM"}.get(machine, f"0x{machine:x}")
                     chars = struct.unpack_from("<H", data, off + e_lfanew + 22)[0]
-                    kind = "PE DLL" if (chars & 0x2000) else "PE EXE"
+                    if meta["is_driver"]:
+                        kind = "PE Driver (.sys)"
+                    elif chars & 0x2000:
+                        kind = "PE DLL"
+                    else:
+                        kind = "PE EXE"
+                    try:
+                        cts = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if 946684800 <= ts <= 2000000000 else ""
+                    except Exception:
+                        cts = ""
                     modules.append(
                         {
                             "index": len(modules),
+                            "name": meta["name"] or f"pe_module_0x{off:x}",
                             "kind": kind,
                             "arch": arch,
+                            "subsystem": meta["subsystem"],
+                            "pdb": meta["pdb"],
+                            "entry_point": meta["entry_point"],
                             "offset": f"0x{off:x}",
                             "offset_int": off,
                             "sections": num_sec,
-                            "size_of_image": size_of_image,
+                            "section_list": meta["section_list"],
+                            "size_of_image": meta["size_of_image"],
                             "timestamp": ts,
-                            "suspicious": off > 0 and not (chars & 0x2000),
+                            "compile_time": cts,
+                            "suspicious": off > 0 and not (chars & 0x2000) and not meta["is_driver"],
                         }
                     )
         elif b2 == b"\x7fELF" and off > 0:
-            bits = 64 if data[off + 4] == 2 else 32
             e_type, e_mach = struct.unpack_from("<HH", data, off + 16)
             if e_type in (2, 3):  # ET_EXEC or ET_DYN
                 arch = {0x03: "x86", 0x3E: "x86_64", 0x28: "ARM", 0xB7: "ARM64"}.get(e_mach, f"0x{e_mach:x}")
+                m_el = _MOD_NAME_RE.search(data[off : min(n, off + 0x2000)])
+                ename = m_el.group(1).decode("ascii", errors="ignore").strip() if m_el else f"elf_module_0x{off:x}"
                 modules.append(
                     {
                         "index": len(modules),
+                        "name": ename,
                         "kind": "ELF Shared Object" if e_type == 3 else "ELF Executable",
                         "arch": arch,
+                        "subsystem": "ELF",
+                        "pdb": "",
+                        "entry_point": "",
                         "offset": f"0x{off:x}",
                         "offset_int": off,
                         "sections": 0,
+                        "section_list": [],
                         "size_of_image": 0,
                         "timestamp": 0,
+                        "compile_time": "",
                         "suspicious": e_type == 2,
                     }
                 )
@@ -258,16 +369,23 @@ def _carve_in_memory_modules(data: bytes, max_modules: int = 40) -> list[dict[st
             if cputype in (0x01000007, 0x0100000C) and filetype in (2, 6, 8) and 1 <= ncmds <= 256:
                 arch = "x86_64" if cputype == 0x01000007 else "ARM64"
                 kind = {2: "Mach-O Executable", 6: "Mach-O Dylib", 8: "Mach-O Bundle"}.get(filetype, "Mach-O 64")
+                mname = _extract_macho_name(data, off, ncmds) or f"macho_0x{off:x}"
                 modules.append(
                     {
                         "index": len(modules),
+                        "name": mname,
                         "kind": kind,
                         "arch": arch,
+                        "subsystem": "macOS/Darwin",
+                        "pdb": "",
+                        "entry_point": "",
                         "offset": f"0x{off:x}",
                         "offset_int": off,
                         "sections": ncmds,
+                        "section_list": [],
                         "size_of_image": 0,
                         "timestamp": 0,
+                        "compile_time": "",
                         "suspicious": filetype == 2,
                     }
                 )
@@ -354,6 +472,8 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
     users: set[str] = set()
     envars: dict[str, str] = {}
     drivers: set[str] = set()
+    driver_entries: list[dict[str, Any]] = []
+    seen_driver_names: set[str] = set()
     persistence: set[str] = set()
     emails: set[str] = set()
     wallets: set[str] = set()
@@ -413,8 +533,24 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
                     if mk in ("USERNAME", "USER") and mv.strip().lower() not in _SKIP_USERS:
                         users.add(mv.strip())
         if len(drivers) < 60:
-            for md in _DRIVER_RE.findall(txt):
-                drivers.add(md.strip())
+            for m_dr in _DRIVER_RE.finditer(txt):
+                d_name = m_dr.group(1).strip()
+                d_full = m_dr.group(0).strip()
+                drivers.add(d_name)
+                low_d = d_name.lower()
+                if low_d not in seen_driver_names:
+                    seen_driver_names.add(low_d)
+                    ext_d = os.path.splitext(d_name)[1].lower()
+                    dkind = "Windows Driver (.sys)" if ext_d == ".sys" else ("macOS Kext (.kext)" if ext_d == ".kext" else "Linux Kernel Module (.ko)")
+                    driver_entries.append(
+                        {
+                            "name": d_name,
+                            "path": d_full,
+                            "offset": f"0x{off + m_dr.start():x}",
+                            "offset_int": off + m_dr.start(),
+                            "kind": dkind,
+                        }
+                    )
         if len(persistence) < 40:
             for mp in _PERSIST_RE.findall(txt):
                 persistence.add(mp.strip()[:140])
@@ -797,6 +933,7 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
         "users": sorted(users)[:24],
         "envars": envars,
         "drivers": sorted(drivers)[:60],
+        "driver_entries": sorted(driver_entries, key=lambda d: d["name"].lower())[:60],
         "persistence": sorted(persistence)[:40],
         "emails": sorted(emails)[:40],
         "wallets": sorted(wallets)[:20],
@@ -917,4 +1054,91 @@ def browse_memory_files(path: str, query: str = "") -> dict[str, Any]:
         "folders": len(tree),
         "file_tree": tree,
         "files": matched[:120],
+    }
+
+
+def inspect_memory_module(
+    path: str,
+    offset: int | None = None,
+    name: str | None = None,
+    index: int | None = None,
+) -> dict[str, Any]:
+    """Deep inspection of a single in-memory PE/ELF/Mach-O module or kernel driver (double-click modal & MCP)."""
+    mf = analyze_memory_image(path, max_scan_mb=64)
+    mods = mf.get("modules", [])
+    drvs = mf.get("driver_entries", [])
+
+    target: dict[str, Any] | None = None
+    is_driver_entry = False
+
+    if index is not None and 0 <= index < len(mods):
+        target = mods[index]
+    if target is None and offset is not None:
+        target = next((m for m in mods if m.get("offset_int") == offset), None)
+        if target is None:
+            target = next((d for d in drvs if d.get("offset_int") == offset), None)
+            if target is not None:
+                is_driver_entry = True
+    if target is None and name:
+        low = name.strip().lower()
+        target = next((m for m in mods if m.get("name", "").lower() == low or low in m.get("name", "").lower()), None)
+        if target is None:
+            target = next((d for d in drvs if d.get("name", "").lower() == low or low in d.get("name", "").lower()), None)
+            if target is not None:
+                is_driver_entry = True
+
+    if target is None and offset is None:
+        raise ValueError(f"Module/driver not found in memory image: {name}")
+
+    off = offset if offset is not None else int(target["offset"], 16)
+    mname = target.get("name") if target else (name or f"module_0x{off:x}")
+    file_size = os.path.getsize(path)
+    win_start = max(0, off)
+    win_len = min(0x10000, file_size - win_start)
+    with open(path, "rb") as f:
+        f.seek(win_start)
+        region = f.read(win_len)
+        head_256 = region[:256]
+
+    # Re-parse live PE meta if region begins with MZ/PE
+    pe_meta: dict[str, Any] = {}
+    if len(region) >= 0x44 and region[:2] == b"MZ":
+        e_lfanew = struct.unpack_from("<I", region, 0x3C)[0]
+        if 0x40 <= e_lfanew <= 0x400 and e_lfanew + 24 < len(region) and region[e_lfanew : e_lfanew + 4] == b"PE\x00\x00":
+            pe_meta = _extract_pe_module_meta(region, 0, e_lfanew)
+
+    local_strings: list[str] = []
+    seen_s: set[str] = set()
+    for m in re.finditer(rb"[\x20-\x7e]{5,140}", region[: min(len(region), 0x8000)]):
+        s = m.group(0).decode("ascii", errors="ignore").strip()
+        if s and s not in seen_s:
+            seen_s.add(s)
+            local_strings.append(s)
+        if len(local_strings) >= 60:
+            break
+    for m in re.finditer(rb"(?:[\x20-\x7e]\x00){5,120}", region[: min(len(region), 0x8000)]):
+        s = m.group(0).decode("utf-16le", errors="ignore").strip()
+        if s and s not in seen_s:
+            seen_s.add(s)
+            local_strings.append(s)
+        if len(local_strings) >= 90:
+            break
+
+    base_stem = os.path.splitext(mname)[0].lower()
+    related_files = [fp for fp in mf.get("executable_paths", []) if base_stem and base_stem in fp.lower()][:20]
+    related_drivers = [d for d in drvs if base_stem and base_stem in d["name"].lower()][:10]
+
+    return {
+        "module": target or {"name": mname, "offset": f"0x{off:x}", "kind": "Driver" if is_driver_entry else "Module"},
+        "is_driver_entry": is_driver_entry,
+        "offset": f"0x{off:x}",
+        "index": target.get("index") if (target and not is_driver_entry) else None,
+        "sections": pe_meta.get("section_list") or (target.get("section_list") if target else []) or [],
+        "pdb": pe_meta.get("pdb") or (target.get("pdb") if target else "") or "",
+        "subsystem": pe_meta.get("subsystem") or (target.get("subsystem") if target else "") or "",
+        "entry_point": pe_meta.get("entry_point") or (target.get("entry_point") if target else "") or "",
+        "related_files": related_files,
+        "related_drivers": related_drivers,
+        "local_strings": local_strings,
+        "header_hex": head_256.hex(),
     }
