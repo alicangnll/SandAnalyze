@@ -3344,3 +3344,45 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   font-style: italic;
   margin-left: 8px;
 }
+
+/* Super Timeline Interactive SVG Chart */
+.tml-chart-wrap {
+  padding: 6px 10px 4px;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+.tml-svg {
+  width: 100%;
+  height: 132px;
+  display: block;
+}
+.tml-bar-grp:hover .tml-bar-bg {
+  fill: rgba(255, 255, 255, 0.06);
+}
+.tml-bar-grp.active .tml-bar-bg {
+  fill: rgba(59, 130, 246, 0.16);
+  stroke: rgba(96, 165, 250, 0.65);
+  stroke-width: 1;
+}
+.tml-legend-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.tml-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--mono);
+}
+.tml-leg-item i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
