@@ -363,6 +363,31 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "analyze_docker_image",
+        "description": "Analyze a Docker (`docker save`) or OCI container image archive: config/Env/Entrypoint/Cmd/User, Dockerfile build history, layer-by-layer filesystem diff, deleted/whiteout files still recoverable from earlier layers, SUID/SGID binaries, ELF/PE/Mach-O executables, and high-entropy leaked ENV/history tokens.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded Docker/OCI image archive filename (.tar, .tar.gz, .tgz)"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "extract_docker_file",
+        "description": "Extract any file (including a deleted/whiteout file from an earlier layer) out of a Docker/OCI image archive into uploads/ for deep inspection, disassembly, or decompilation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Uploaded Docker/OCI image archive filename"},
+                "layer_path": {"type": "string", "description": "Layer tar path inside the archive (from analyze_docker_image)"},
+                "member": {"type": "string", "description": "File member path inside that layer tar"},
+                "save_to_uploads": {"type": "boolean", "description": "Save extracted file into uploads/ (default true)"},
+            },
+            "required": ["filename", "layer_path", "member"],
+        },
+    },
+    {
         "name": "analyze_pcap_capture",
         "description": "Analyze a PCAP or PCAPNG network capture: TCP/UDP flows, DNS queries (with mathematical DGA/tunneling scoring), HTTP transactions, TLS ClientHello SNI & JA3 fingerprints, carved transferred PE/ELF/ZIP/PDF objects, and pattern-free behavioral anomalies (periodic C2 beaconing jitter CV, port-scan sweeps, exfiltration asymmetry, high-entropy non-TLS streams).",
         "inputSchema": {
@@ -1037,6 +1062,26 @@ class SandAnalyzeMCP:
             off = int(off_s, 0) if off_s else None
             idx = int(args["index"]) if args.get("index") is not None else None
             return inspect_memory_module(path, offset=off, name=args.get("name"), index=idx)
+
+        if name == "analyze_docker_image":
+            from sandanalyze.docker_analyzer import analyze_docker_image
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return analyze_docker_image(path)
+
+        if name == "extract_docker_file":
+            from sandanalyze.docker_analyzer import extract_docker_file
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            out_name, raw = extract_docker_file(path, args["layer_path"], args["member"])
+            saved_as = None
+            if args.get("save_to_uploads", True):
+                safe = os.path.basename(out_name)
+                dst = os.path.join(self.sandbox.uploads_dir, safe)
+                with open(dst, "wb") as f:
+                    f.write(raw)
+                saved_as = safe
+            return {"filename": out_name, "saved_as": saved_as, "size": len(raw)}
 
         if name == "analyze_pcap_capture":
             from sandanalyze.pcap_analyzer import analyze_pcap_file

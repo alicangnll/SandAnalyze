@@ -263,7 +263,7 @@ _CPU_MODEL_RE = re.compile(
     rb"(?:Intel\(R\)\s+(?:Core|Xeon|Pentium|Celeron)[^\x00\r\n]{2,60}|AMD\s+(?:Ryzen|EPYC|Athlon|FX|Opteron)[^\x00\r\n]{2,60}|QEMU\s+Virtual\s+CPU[^\x00\r\n]{0,40}|Apple\s+M\d[^\x00\r\n]{0,30})"
 )
 _WIN_OS_VER_RE = re.compile(
-    rb"Microsoft Windows (?:XP|Vista|7|8(?:\.1)?|10|11|Server \d{4})[^\x00|\r\n]{0,40}"
+    rb"Microsoft Windows (?:XP|Vista|7|8(?:\.1)?|10|11|Server \d{4})[^\x00|\"\r\n]{0,40}"
 )
 _WIN_OS_UTF16_RE = re.compile(
     rb"W\x00i\x00n\x00d\x00o\x00w\x00s\x00 \x00(?:1\x00[01]\x00|S\x00e\x00r\x00v\x00e\x00r\x00 \x002\x000\x00\d\x00\d\x00)(?:[\x20-\x7e]\x00){0,32}"
@@ -271,9 +271,9 @@ _WIN_OS_UTF16_RE = re.compile(
 _WMI_HOST_RE = re.compile(rb"Win32_ComputerSystem\x00{1,4}([A-Z0-9][A-Z0-9_\-]{3,23})\x00")
 _EPROCESS_NAME_RE = re.compile(rb"^([@A-Za-z0-9_\-. ]{2,15})\x00")
 _HYPERVISOR_MARKERS = [
-    ("VirtualBox", (b"VBOX", b"VirtualBox", b"VBoxGuest", b"VBoxMouse")),
-    ("VMware", (b"VMware", b"VMXh", b"vmmouse")),
-    ("QEMU/KVM", (b"QEMU", b"KVMKVMKVM", b"BOCHS")),
+    ("VMware", (b"VMware", b"VMXh", b"vmtoolsd.exe", b"VMwareUser.exe", b"vmmouse")),
+    ("VirtualBox", (b"VirtualBox", b"VBoxGuest", b"VBoxMouse", b"VBOX HARDDISK", b"VBoxService")),
+    ("QEMU/KVM", (b"QEMU Virtual", b"KVMKVMKVM", b"BOCHS CPU")),
     ("Hyper-V", (b"Microsoft Hv", b"VMBus")),
 ]
 _LINUX_BANNER_RE = re.compile(rb"Linux version \d+\.\d+[^\x00\r\n]{4,160}")

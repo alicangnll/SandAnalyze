@@ -1511,7 +1511,12 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   user-select: none;
 }
 
+.die-tree > * {
+  flex: 0 0 auto;
+}
+
 .die-node {
+  flex: 0 0 auto;
   width: 100%;
   display: flex;
   align-items: center;
@@ -3085,4 +3090,127 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
 .mf-net-row:hover,
 .mf-art-row:hover {
   background: rgba(255, 255, 255, 0.04);
+}
+
+/* Matte Forensic Alert Cards */
+.fa-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+}
+
+.fa-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 11px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-left: 3px solid #60a5fa;
+  border-radius: 3px;
+}
+
+.fa-card.sev-high {
+  border-left-color: #f87171;
+  background: rgba(248, 113, 113, 0.045);
+}
+
+.fa-card.sev-medium {
+  border-left-color: #fbbf24;
+  background: rgba(251, 191, 36, 0.04);
+}
+
+.fa-card.sev-info {
+  border-left-color: #60a5fa;
+}
+
+.fa-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fa-badge {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 2px;
+  letter-spacing: 0.04em;
+}
+
+.fa-badge.sev-high {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.16);
+  border: 1px solid rgba(248, 113, 113, 0.35);
+}
+
+.fa-badge.sev-medium {
+  color: #fde68a;
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.32);
+}
+
+.fa-badge.sev-info {
+  color: #93c5fd;
+  background: rgba(96, 165, 250, 0.14);
+  border: 1px solid rgba(96, 165, 250, 0.32);
+}
+
+.fa-type {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.fa-detail {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+/* Matte Environment Variables Grid */
+.env-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 6px;
+  padding: 8px 10px;
+}
+
+.env-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.env-item:hover {
+  border-color: rgba(147, 197, 253, 0.45);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.env-key {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: #93c5fd;
+  letter-spacing: 0.04em;
+}
+
+.env-val {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text);
+  word-break: break-all;
+  line-height: 1.35;
 }

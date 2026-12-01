@@ -582,7 +582,52 @@ def analyze_memory_heuristics(
                     }
                 )
 
-    # 4c. Statistical Process-Name Character Anomaly (non-standard symbols like `@`, `$`, or high digit ratio)
+    # 4c. Split-Lineage / Divergent-Parent Clone Anomaly (UNIVERSAL Process Hollowing / Spoofing invariant — ZERO process-name blacklists!)
+    # If the exact same executable name is spawned under >=2 DIFFERENT parent process names (e.g. winlogon.exe AND services.exe),
+    # or spawns a delayed duplicate cluster hours/days after the original instance, flag it purely from graph & time invariants.
+    procs_by_name: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for p in processes:
+        if p.get("pid") is not None:
+            procs_by_name[p["name"].lower()].append(p)
+
+    for low_nm, insts in procs_by_name.items():
+        if len(insts) < 2:
+            continue
+        parent_names: set[str] = set()
+        ts_vals: list[tuple[float, dict[str, Any]]] = []
+        for inst in insts:
+            ppid = inst.get("ppid")
+            if ppid in pid_map:
+                parent_names.add(pid_map[ppid]["name"].lower())
+            ct = inst.get("create_time") or ""
+            if ct:
+                try:
+                    ts_vals.append((datetime.datetime.strptime(ct, "%Y-%m-%d %H:%M:%S UTC").timestamp(), inst))
+                except ValueError:
+                    pass
+        if len(parent_names) >= 2:
+            pids_s = ", ".join(f"PID {x['pid']} (parent={pid_map[x['ppid']]['name'] if x.get('ppid') in pid_map else x.get('ppid')})" for x in insts[:6])
+            graph_anomalies.append(
+                {
+                    "type": "divergent_parent_clone",
+                    "severity": "high",
+                    "detail": f"Process `{insts[0]['name']}` appears under {len(parent_names)} different parent lineages ({pids_s}) — classic process hollowing or masquerading invariant.",
+                }
+            )
+        if len(ts_vals) >= 2:
+            ts_vals.sort(key=lambda x: x[0])
+            # Check for a late-stage duplicate spawned >= 1 hour after the earliest instance
+            late_dups = [x for x in ts_vals[1:] if (x[0] - ts_vals[0][0]) >= 3600]
+            if late_dups and len(parent_names) >= 2:
+                graph_anomalies.append(
+                    {
+                        "type": "delayed_lineage_clone",
+                        "severity": "high",
+                        "detail": f"`{insts[0]['name']}` spawned {len(late_dups)} late duplicate(s) >1h after initial instance ({ts_vals[0][1].get('create_time')} -> {late_dups[0][1].get('create_time')}).",
+                    }
+                )
+
+    # 4d. Statistical Process-Name Character Anomaly (non-standard symbols like `@`, `$`, or high digit ratio)
     seen_name_anom: set[str] = set()
     for p in processes:
         nm = p["name"]

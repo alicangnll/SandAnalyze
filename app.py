@@ -430,6 +430,46 @@ def api_memforensics_artifact(filename: str):
         return jsonify({"error": f"Artifact inspection failed: {exc}"}), 500
 
 
+@app.route("/api/docker/<path:filename>", methods=["GET"])
+def api_docker(filename: str):
+    """Analyze a Docker (`docker save`) or OCI container image archive."""
+    try:
+        from sandanalyze.docker_analyzer import analyze_docker_image
+
+        path = manager.resolve_sample_path(filename)
+        return jsonify(analyze_docker_image(path))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Docker image analysis failed: {exc}"}), 500
+
+
+@app.route("/api/docker/<path:filename>/extract", methods=["POST"])
+def api_docker_extract(filename: str):
+    """Extract any file (including a deleted file from an earlier layer) from a Docker/OCI image into uploads/."""
+    try:
+        from sandanalyze.docker_analyzer import extract_docker_file
+
+        path = manager.resolve_sample_path(filename)
+        payload = request.get_json(silent=True) or {}
+        layer_path = (payload.get("layer_path") or "").strip()
+        member = (payload.get("member") or "").strip()
+        if not layer_path or not member:
+            return jsonify({"error": "Missing layer_path or member"}), 400
+        out_name, raw = extract_docker_file(path, layer_path, member)
+        safe = os.path.basename(out_name)
+        dst = os.path.join(manager.uploads_dir, safe)
+        with open(dst, "wb") as f:
+            f.write(raw)
+        return jsonify({"ok": True, "filename": safe, "size": len(raw), "message": f"Extracted {safe} ({len(raw)} bytes)"})
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Docker extract failed: {exc}"}), 500
+
+
 @app.route("/api/pcap/<path:filename>", methods=["GET"])
 def api_pcap(filename: str):
     """Analyze a PCAP or PCAPNG network capture."""

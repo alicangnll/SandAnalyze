@@ -280,6 +280,19 @@
                   <button class="die-node" data-subtab="pcap" data-pcaptab="packets"><span class="die-tag">PKT</span><span>Packet List</span></button>
                 </div>
               </div>
+              <div class="die-sep"></div>
+              <div class="die-group" data-group="docker">
+                <button class="die-node die-branch" data-subtab="docker" data-dockertab="overview" data-toggle-group="docker">
+                  <span class="die-caret">▾</span><span class="die-tag">DOC</span><span>Docker / OCI</span>
+                </button>
+                <div class="die-children">
+                  <button class="die-node" data-subtab="docker" data-dockertab="overview"><span class="die-tag">CFG</span><span>Config &amp; Anomalies</span></button>
+                  <button class="die-node" data-subtab="docker" data-dockertab="history"><span class="die-tag">HIS</span><span>Build History</span></button>
+                  <button class="die-node" data-subtab="docker" data-dockertab="layers"><span class="die-tag">LAY</span><span>Layers &amp; Whiteouts</span></button>
+                  <button class="die-node" data-subtab="docker" data-dockertab="binaries"><span class="die-tag">BIN</span><span>SUID &amp; Executables</span></button>
+                  <button class="die-node" data-subtab="docker" data-dockertab="files"><span class="die-tag">FIL</span><span>Layer Filesystem</span></button>
+                </div>
+              </div>
             </nav>
 
             <!-- Right Detail Pane -->
@@ -807,6 +820,11 @@
               <!-- PCAP / PCAPNG NETWORK FORENSICS -->
               <div class="subview" id="subtab-pcap">
                 <div class="activity-scroll" id="insp-pcap-body"></div>
+              </div>
+
+              <!-- DOCKER / OCI CONTAINER IMAGE FORENSICS -->
+              <div class="subview" id="subtab-docker">
+                <div class="activity-scroll" id="insp-docker-body"></div>
               </div>
             </div>
           </div>

@@ -888,7 +888,18 @@ function switchPcapTab(pcapTab) {
   });
 }
 
-function switchInspectorView(subtab, mfTab, ufedTab, pcapTab) {
+function switchDockerTab(dockerTab) {
+  const target = dockerTab || state.dockerSubTab || "overview";
+  state.dockerSubTab = target;
+  $$("#insp-docker-body .mf-subtab-btn").forEach((b) => b.classList.toggle("active", b.dataset.dockertab === target));
+  $$("#insp-docker-body .mf-subtab-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.dockertabPane !== target));
+  $$("#inspector-tree .die-node[data-subtab='docker']").forEach((n) => {
+    const isBranch = n.classList.contains("die-branch");
+    n.classList.toggle("active", !isBranch && n.dataset.dockertab === target);
+  });
+}
+
+function switchInspectorView(subtab, mfTab, ufedTab, pcapTab, dockerTab) {
   $$("#inspector-tree .die-node").forEach((n) => {
     if (subtab === "memforensics") {
       const targetMf = mfTab || state.mfSubTab || "overview";
@@ -899,6 +910,9 @@ function switchInspectorView(subtab, mfTab, ufedTab, pcapTab) {
     } else if (subtab === "pcap") {
       const targetPc = pcapTab || state.pcapSubTab || "overview";
       n.classList.toggle("active", n.dataset.subtab === "pcap" && !n.classList.contains("die-branch") && n.dataset.pcaptab === targetPc);
+    } else if (subtab === "docker") {
+      const targetDk = dockerTab || state.dockerSubTab || "overview";
+      n.classList.toggle("active", n.dataset.subtab === "docker" && !n.classList.contains("die-branch") && n.dataset.dockertab === targetDk);
     } else {
       n.classList.toggle("active", n.dataset.subtab === subtab);
     }
@@ -913,6 +927,9 @@ function switchInspectorView(subtab, mfTab, ufedTab, pcapTab) {
   }
   if (subtab === "pcap") {
     switchPcapTab(pcapTab || state.pcapSubTab || "overview");
+  }
+  if (subtab === "docker") {
+    switchDockerTab(dockerTab || state.dockerSubTab || "overview");
   }
   if (subtab === "xrefs" && state.selectedSample && state.xrefsData?.forSample !== state.selectedSample) {
     loadXrefs(state.selectedSample);
@@ -936,7 +953,7 @@ $$("#inspector-tree .die-node").forEach((btn) => {
       if (grp) grp.classList.toggle("collapsed");
     }
     if (btn.dataset.subtab) {
-      switchInspectorView(btn.dataset.subtab, btn.dataset.mftab || null, btn.dataset.ufedtab || null, btn.dataset.pcaptab || null);
+      switchInspectorView(btn.dataset.subtab, btn.dataset.mftab || null, btn.dataset.ufedtab || null, btn.dataset.pcaptab || null, btn.dataset.dockertab || null);
     }
   });
 });
@@ -1208,6 +1225,7 @@ function renderInspection(r) {
   renderMemForensics(r.memory_forensics || null);
   renderUfed(r.ufed_info || null);
   renderPcap(r.pcap_info || null);
+  renderDocker(r.docker_info || null);
   populateDiffSelect();
   loadAnnotations(r.filename);
 
@@ -1761,18 +1779,52 @@ function renderMemForensics(mf) {
     </div>`);
 
   if (mf.alerts?.length) {
+    const rank = { high: 0, medium: 1, info: 2 };
+    const sortedAlerts = [...mf.alerts].sort((a, b) => (rank[String(a.severity || "info").toLowerCase()] ?? 2) - (rank[String(b.severity || "info").toLowerCase()] ?? 2));
+    const nHigh = sortedAlerts.filter((a) => String(a.severity || "").toLowerCase() === "high").length;
+    const nMed = sortedAlerts.filter((a) => String(a.severity || "").toLowerCase() === "medium").length;
+    const nInfo = sortedAlerts.length - nHigh - nMed;
+    const pills = [
+      nHigh ? `<span class="fa-badge sev-high">${nHigh} HIGH</span>` : "",
+      nMed ? `<span class="fa-badge sev-medium">${nMed} MEDIUM</span>` : "",
+      nInfo ? `<span class="fa-badge sev-info">${nInfo} INFO</span>` : "",
+    ].filter(Boolean).join(" ");
+
     panes.overview.push(`
       <div class="activity-block">
-        <div class="pane-head">Forensic Alerts (${mf.alerts.length})</div>
-        <pre>${escapeHtml(mf.alerts.map((a) => `[${String(a.severity || "info").toUpperCase()}] ${a.type}: ${a.detail}`).join("\n"))}</pre>
+        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span>Forensic Alerts (${sortedAlerts.length})</span>
+          <span style="display:inline-flex;gap:5px;">${pills}</span>
+        </div>
+        <div class="fa-list">
+          ${sortedAlerts.map((a) => {
+            const sev = ["high", "medium", "info"].includes(String(a.severity || "").toLowerCase()) ? String(a.severity).toLowerCase() : "info";
+            const cleanType = String(a.type || "alert").replace(/^heuristic:/, "").replace(/^structural:/, "").replace(/_/g, " ");
+            return `
+              <div class="fa-card sev-${sev}">
+                <div class="fa-head">
+                  <span class="fa-badge sev-${sev}">${sev.toUpperCase()}</span>
+                  <span class="fa-type">${escapeHtml(cleanType)}</span>
+                </div>
+                <div class="fa-detail">${escapeHtml(a.detail || "")}</div>
+              </div>`;
+          }).join("")}
+        </div>
       </div>`);
   }
 
   if (mf.envars && Object.keys(mf.envars).length) {
+    const envEntries = Object.entries(mf.envars).sort((a, b) => a[0].localeCompare(b[0]));
     panes.overview.push(`
       <div class="activity-block">
-        <div class="pane-head">envars — System &amp; User Environment Snapshot (${Object.keys(mf.envars).length})</div>
-        <pre>${escapeHtml(Object.entries(mf.envars).map(([k, v]) => `${k}=${v}`).join("\n"))}</pre>
+        <div class="pane-head">envars — System &amp; User Environment Snapshot (${envEntries.length} · click any card to copy)</div>
+        <div class="env-grid">
+          ${envEntries.map(([k, v]) => `
+            <div class="env-item mf-env-copy" data-kv="${escapeHtml(`${k}=${v}`)}" title="Click to copy ${escapeHtml(k)}">
+              <span class="env-key">${escapeHtml(k)}</span>
+              <span class="env-val">${escapeHtml(v)}</span>
+            </div>`).join("")}
+        </div>
       </div>`);
   }
 
@@ -2206,6 +2258,13 @@ function renderMemForensics(mf) {
   // Sub-tab switching (syncs with left sidebar tree)
   $$("#insp-memforensics-body .mf-subtab-btn").forEach((btn) =>
     btn.addEventListener("click", () => switchMemForensicsTab(btn.dataset.mftab))
+  );
+  $$("#insp-memforensics-body .mf-env-copy").forEach((el) =>
+    el.addEventListener("click", () => {
+      const kv = el.dataset.kv || "";
+      if (navigator.clipboard && kv) navigator.clipboard.writeText(kv).catch(() => {});
+      showToast(`Copied: ${kv}`);
+    })
   );
 
   // Initialize Linux-Style Dual-Pane File Manager for filescan
@@ -3743,6 +3802,237 @@ async function openPcapFlowModal(flowId) {
     const body = backdrop.querySelector("#pcap-flow-body");
     if (body) body.innerHTML = `<div style="color:#f87171;" class="mono">Follow stream failed: ${escapeHtml(err.message)}</div>`;
   }
+}
+
+async function loadDocker(filename) {
+  const host = $("#insp-docker-body");
+  if (!host || !filename) return;
+  setLoading("#subtab-docker", true, `Analyzing Docker / OCI container image (${filename})...`);
+  try {
+    const data = await api(`/api/docker/${encodeURIComponent(filename)}`);
+    renderDocker(data);
+  } catch (err) {
+    host.innerHTML = `<div class="activity-block"><div class="pane-head">Docker / OCI Analysis Error</div><pre>${escapeHtml(err.message)}</pre></div>`;
+  } finally {
+    setLoading("#subtab-docker", false);
+  }
+}
+
+function renderDocker(dk) {
+  const host = $("#insp-docker-body");
+  if (!host) return;
+  if (!dk) {
+    host.innerHTML = `
+      <div class="activity-block">
+        <div class="pane-head">Docker / OCI Container Image Forensics</div>
+        <div style="padding:12px;">
+          <p class="muted" style="margin:0 0 10px;">Supports <code>docker save</code> archives (<code>.tar</code> / <code>.tar.gz</code>) and OCI image layouts: Dockerfile history reconstruction, layer-by-layer filesystem diff, deleted/whiteout file recovery, SUID/SGID audit, ELF/PE/script discovery, and high-entropy ENV/history secret detection.</p>
+          <button type="button" class="btn btn-primary btn-sm" id="docker-run-btn">Run Docker Analysis on Selected File</button>
+        </div>
+      </div>`;
+    $("#docker-run-btn")?.addEventListener("click", () => state.selectedSample && loadDocker(state.selectedSample));
+    return;
+  }
+
+  const s = dk.summary || {};
+  const m = dk.meta || {};
+  const activeTab = state.dockerSubTab || "overview";
+  const panes = { overview: [], history: [], layers: [], binaries: [], files: [] };
+  const sevBadge = (r) => {
+    const k = String(r || "info").toLowerCase();
+    const c = k === "high" ? "#f87171" : k === "medium" ? "#fbbf24" : "#34d399";
+    return `<span class="mono" style="color:${c};font-weight:600;">${escapeHtml(k.toUpperCase())}</span>`;
+  };
+
+  // --- TAB 1: Config, Env & Structural Anomalies ---
+  panes.overview.push(`
+    <div class="activity-block">
+      <div class="pane-head">Image Snapshot — ${escapeHtml(dk.format || "Docker / OCI")}</div>
+      <div class="entropy-stats-row">
+        <div class="entropy-stat"><span class="k">Repo Tags</span><span class="v mono">${escapeHtml((dk.repo_tags || []).join(", ") || "—")}</span></div>
+        <div class="entropy-stat"><span class="k">OS / Arch</span><span class="v">${escapeHtml(`${m.os || "linux"} / ${m.arch || "amd64"}`)}</span></div>
+        <div class="entropy-stat"><span class="k">Runtime User</span><span class="v mono">${escapeHtml(m.user || "root")}</span></div>
+        <div class="entropy-stat"><span class="k">Exposed Ports</span><span class="v mono">${escapeHtml((m.exposed_ports || []).join(", ") || "—")}</span></div>
+        <div class="entropy-stat"><span class="k">Layers / Files</span><span class="v">${s.layer_count || 0} / ${s.file_count || 0}</span></div>
+        <div class="entropy-stat"><span class="k">Deleted Recoverable</span><span class="v" style="color:${(s.recoverable_deleted_count || 0) ? "#f87171" : "inherit"};">${s.recoverable_deleted_count || 0}</span></div>
+      </div>
+      <pre style="margin:0;padding:8px 12px;border-top:1px solid var(--border);">${escapeHtml(JSON.stringify({ created: m.created, working_dir: m.working_dir, entrypoint: m.entrypoint, cmd: m.cmd, volumes: m.volumes, labels: m.labels }, null, 2))}</pre>
+    </div>`);
+
+  if (dk.anomalies?.length) {
+    panes.overview.push(`
+      <div class="activity-block">
+        <div class="pane-head">Structural &amp; Statistical Container Anomalies (${dk.anomalies.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Severity</th><th>Category</th><th>Finding</th><th>Detail</th></tr></thead>
+          <tbody>
+            ${dk.anomalies.map((a) => `<tr><td>${sevBadge(a.severity)}</td><td class="mono muted">${escapeHtml(a.category)}</td><td><strong>${escapeHtml(a.title)}</strong></td><td>${escapeHtml(a.detail)}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+
+  if (dk.env?.length) {
+    panes.overview.push(`
+      <div class="activity-block">
+        <div class="pane-head">Environment Variables (${dk.env.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Key</th><th>Value</th><th>Entropy</th></tr></thead>
+          <tbody>
+            ${dk.env.map((e) => `<tr><td class="mono">${escapeHtml(e.key)}${e.high_entropy ? ' <span class="status-tag">HIGH-ENT</span>' : ""}</td><td class="mono muted" style="word-break:break-all;">${escapeHtml(e.value)}</td><td class="mono">${e.entropy || "—"}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+
+  // --- TAB 2: Dockerfile Build History ---
+  if (dk.history?.length) {
+    panes.history.push(`
+      <div class="activity-block">
+        <div class="pane-head">Reconstructed Dockerfile Build History (${dk.history.length} instructions)</div>
+        <table class="data-table">
+          <thead><tr><th>#</th><th>Timestamp</th><th>Layer</th><th>Instruction (created_by)</th></tr></thead>
+          <tbody>
+            ${dk.history.map((h) => `<tr><td class="mono muted">${h.index}</td><td class="mono muted">${escapeHtml(h.created || "—")}</td><td class="muted">${h.empty_layer ? "meta" : "fs"}</td><td class="mono" style="white-space:pre-wrap;word-break:break-word;">${escapeHtml(h.created_by)}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  } else {
+    panes.history.push(`<div class="activity-block"><div class="pane-head">Build History</div><pre>No build history recorded in image config.</pre></div>`);
+  }
+
+  // --- TAB 3: Layers & Whiteouts (Deleted Files Recoverable from Earlier Layers!) ---
+  if (dk.whiteouts?.length) {
+    panes.layers.push(`
+      <div class="activity-block">
+        <div class="pane-head">Whiteout Forensics — Deleted Files Hidden in Later Layers (${dk.whiteouts.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Deleted Target Path</th><th>Deleted In</th><th>Recoverable?</th><th>Earlier Size</th><th>Action</th></tr></thead>
+          <tbody>
+            ${dk.whiteouts.map((w) => `
+              <tr>
+                <td class="mono">${escapeHtml(w.target_path)}</td>
+                <td class="mono muted">Layer #${w.deleted_in_layer}</td>
+                <td>${w.recoverable ? `<span style="color:#f87171;font-weight:600;">YES (Layer #${w.earlier_layer})</span>` : `<span class="muted">No prior layer</span>`}</td>
+                <td class="mono muted">${w.earlier_size ? formatBytes(w.earlier_size) : "—"}</td>
+                <td>${w.recoverable ? `<button type="button" class="btn-xs dk-extract-btn" data-layer="${escapeHtml(w.earlier_layer_path)}" data-member="${escapeHtml(w.earlier_member)}">Recover &amp; Load</button>` : "—"}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+  if (dk.layers?.length) {
+    panes.layers.push(`
+      <div class="activity-block">
+        <div class="pane-head">Image Layers (${dk.layers.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Layer</th><th>Archive Path</th><th>Size</th><th>Files</th><th>Executables</th><th>Whiteouts</th></tr></thead>
+          <tbody>
+            ${dk.layers.map((l) => `<tr><td class="mono">#${l.index}</td><td class="mono muted">${escapeHtml(l.path)}</td><td class="mono">${formatBytes(l.size)}</td><td class="mono">${l.file_count}</td><td class="mono">${l.exec_count}</td><td class="mono">${l.whiteout_count}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+
+  // --- TAB 4: SUID & Executables ---
+  if (dk.suid_files?.length) {
+    panes.binaries.push(`
+      <div class="activity-block">
+        <div class="pane-head">SUID / SGID Files (${dk.suid_files.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Path</th><th>Mode</th><th>Layer</th><th>Size</th><th>Action</th></tr></thead>
+          <tbody>
+            ${dk.suid_files.map((f) => `<tr><td class="mono">${escapeHtml(f.path)}</td><td class="mono" style="color:#fbbf24;">${escapeHtml(f.mode)}</td><td class="mono muted">#${f.layer_index}</td><td class="mono muted">${formatBytes(f.size)}</td><td><button type="button" class="btn-xs dk-extract-btn" data-layer="${escapeHtml(f.layer_path)}" data-member="${escapeHtml(f.member)}">Extract &amp; Load</button></td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+  if (dk.executables?.length) {
+    panes.binaries.push(`
+      <div class="activity-block">
+        <div class="pane-head">Discovered ELF / PE / Mach-O / Scripts (${dk.executables.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Path</th><th>Type</th><th>Mode</th><th>Layer</th><th>Size</th><th>Action</th></tr></thead>
+          <tbody>
+            ${dk.executables.map((f) => `<tr><td class="mono">${escapeHtml(f.path)}</td><td>${escapeHtml(f.kind)}</td><td class="mono muted">${escapeHtml(f.mode)}</td><td class="mono muted">#${f.layer_index}</td><td class="mono muted">${formatBytes(f.size)}</td><td><button type="button" class="btn-xs dk-extract-btn" data-layer="${escapeHtml(f.layer_path)}" data-member="${escapeHtml(f.member)}">Extract &amp; Load</button></td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  }
+  if (!panes.binaries.length) {
+    panes.binaries.push(`<div class="activity-block"><div class="pane-head">SUID &amp; Executables</div><pre>No SUID binaries or ELF/PE/script executables found.</pre></div>`);
+  }
+
+  // --- TAB 5: Layer Filesystem ---
+  if (dk.files?.length) {
+    panes.files.push(`
+      <div class="activity-block">
+        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>Layer Filesystem (${dk.files.length} files)</span>
+          <input type="text" id="dk-file-filter" placeholder="Filter path, mode, layer..." style="width:200px;height:22px;font-size:11px;padding:1px 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;font-family:var(--mono);" />
+        </div>
+        <table class="data-table">
+          <thead><tr><th>Layer</th><th>Mode</th><th>Type</th><th>Path</th><th>Size</th><th>Action</th></tr></thead>
+          <tbody>
+            ${dk.files.map((f) => `
+              <tr class="dk-file-row" data-search="${escapeHtml(`${f.path} ${f.kind} ${f.mode} layer#${f.layer_index}`.toLowerCase())}">
+                <td class="mono muted">#${f.layer_index}</td>
+                <td class="mono muted">${escapeHtml(f.mode)}</td>
+                <td class="muted">${escapeHtml(f.kind)}</td>
+                <td class="mono">${escapeHtml(f.path)}</td>
+                <td class="mono muted">${formatBytes(f.size)}</td>
+                <td><button type="button" class="btn-xs dk-extract-btn" data-layer="${escapeHtml(f.layer_path)}" data-member="${escapeHtml(f.member)}">Extract &amp; Load</button></td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  } else {
+    panes.files.push(`<div class="activity-block"><div class="pane-head">Layer Filesystem</div><pre>No files extracted from layers.</pre></div>`);
+  }
+
+  const tabDefs = [
+    { id: "overview", label: "Config & Anomalies", cnt: s.anomaly_count || 0 },
+    { id: "history", label: "Build History", cnt: s.history_count || 0 },
+    { id: "layers", label: "Layers & Whiteouts", cnt: s.layer_count || 0 },
+    { id: "binaries", label: "SUID & Executables", cnt: (s.exec_count || 0) + (s.suid_count || 0) },
+    { id: "files", label: "Filesystem", cnt: s.file_count || 0 },
+  ];
+
+  host.innerHTML = `
+    <div class="mf-subtabs" role="tablist">
+      ${tabDefs.map((tb) => `
+        <button type="button" class="mf-subtab-btn${tb.id === activeTab ? " active" : ""}" data-dockertab="${tb.id}" role="tab">
+          ${escapeHtml(tb.label)}<span class="mf-subtab-cnt">${escapeHtml(String(tb.cnt))}</span>
+        </button>`).join("")}
+    </div>
+    <div style="padding:8px;">
+      ${tabDefs.map((tb) => `<div class="mf-subtab-pane${tb.id === activeTab ? "" : " hidden"}" data-dockertab-pane="${tb.id}">${panes[tb.id].join("")}</div>`).join("")}
+    </div>`;
+
+  $$("#insp-docker-body .mf-subtab-btn").forEach((btn) =>
+    btn.addEventListener("click", () => switchDockerTab(btn.dataset.dockertab))
+  );
+  $("#dk-file-filter")?.addEventListener("input", (e) => {
+    const q = (e.target.value || "").trim().toLowerCase();
+    $$("#insp-docker-body .dk-file-row").forEach((r) => r.classList.toggle("hidden", q && !(r.dataset.search || "").includes(q)));
+  });
+  $$("#insp-docker-body .dk-extract-btn").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      if (!state.selectedSample) return;
+      try {
+        const res = await api(`/api/docker/${encodeURIComponent(state.selectedSample)}/extract`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ layer_path: btn.dataset.layer, member: btn.dataset.member }),
+        });
+        showToast(res.message || `Extracted ${res.filename}`);
+        await loadSamples();
+        if (res.filename) selectSample(res.filename);
+      } catch (err) {
+        showToast(`Docker extract failed: ${err.message}`);
+      }
+    })
+  );
 }
 
 function renderSummary(r) {

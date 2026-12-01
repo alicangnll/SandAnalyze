@@ -1827,12 +1827,14 @@ def inspect_binary(path: str) -> dict[str, Any]:
         except Exception as exc:
             result["parse_warning"] = f"APK/ZIP/UFED parse warning: {exc}"
     else:
+        from sandanalyze.docker_analyzer import analyze_docker_image, detect_docker_image
         from sandanalyze.memory_forensics import analyze_memory_image, detect_memory_image
         from sandanalyze.pcap_analyzer import analyze_pcap_file, detect_pcap_file
         from sandanalyze.ufed_analyzer import analyze_ufed_image, detect_ufed_image
 
         pcap_det = detect_pcap_file(path, head=data[:16])
-        ufed_det = detect_ufed_image(path, head=data[:4096]) if not pcap_det["is_pcap"] else {"is_ufed": False}
+        docker_det = detect_docker_image(path, head=data[:512]) if not pcap_det["is_pcap"] else {"is_docker": False}
+        ufed_det = detect_ufed_image(path, head=data[:4096]) if not (pcap_det["is_pcap"] or docker_det["is_docker"]) else {"is_ufed": False}
         if pcap_det["is_pcap"]:
             pc = analyze_pcap_file(path)
             result["pcap_info"] = pc
@@ -1847,6 +1849,23 @@ def inspect_binary(path: str) -> dict[str, Any]:
                         f"Packets={pc['summary']['packet_count']} | Flows={pc['summary']['flow_count']} | "
                         f"DNS={pc['summary']['dns_count']} | HTTP={pc['summary']['http_count']} | "
                         f"TLS={pc['summary']['tls_count']} | Carved={pc['summary']['carved_count']}"
+                    ),
+                }
+            )
+        elif docker_det["is_docker"]:
+            dk = analyze_docker_image(path)
+            result["docker_info"] = dk
+            result["format"] = dk["format"]
+            result["arch"] = f"Container ({dk['meta']['os']}/{dk['meta']['arch']})"
+            result["platform_hint"] = "linux"
+            result.setdefault("signatures", []).append(
+                {
+                    "category": "Container Image",
+                    "name": dk["format"],
+                    "detail": (
+                        f"Layers={dk['summary']['layer_count']} | Files={dk['summary']['file_count']} | "
+                        f"Execs={dk['summary']['exec_count']} | DeletedRecoverable={dk['summary']['recoverable_deleted_count']} | "
+                        f"SUID={dk['summary']['suid_count']}"
                     ),
                 }
             )
