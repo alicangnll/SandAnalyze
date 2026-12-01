@@ -4215,6 +4215,133 @@ async function loadMcpTools() {
   }
 }
 
+function renderAiMarkdown(raw) {
+  const src = String(raw || "").replace(/\r\n/g, "\n");
+  // Extract fenced code blocks first so inner markdown is never mangled
+  const codeBlocks = [];
+  const withPlaceholders = src.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_m, lang, code) => {
+    const idx = codeBlocks.length;
+    const cleanCode = code.replace(/\n$/, "");
+    const langTag = (lang || "code").toLowerCase();
+    codeBlocks.push(
+      `<div class="ai-md-codewrap"><div class="ai-md-codehead"><span>${escapeHtml(langTag)}</span><button type="button" class="btn-xs ai-md-copy-btn">Copy</button></div><pre class="ai-md-pre"><code>${escapeHtml(cleanCode)}</code></pre></div>`
+    );
+    return `\n@@CODEBLOCK_${idx}@@\n`;
+  });
+
+  function inlineMd(s) {
+    let h = escapeHtml(s);
+    // Inline code
+    h = h.replace(/`([^`\n]+)`/g, '<code class="ai-md-inline">$1</code>');
+    // Bold & italic
+    h = h.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    h = h.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, "<em>$1</em>");
+    // Safe http/https links
+    h = h.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    return h;
+  }
+
+  const lines = withPlaceholders.split("\n");
+  const out = [];
+  let inUl = false;
+  let inOl = false;
+
+  function closeLists() {
+    if (inUl) { out.push("</ul>"); inUl = false; }
+    if (inOl) { out.push("</ol>"); inOl = false; }
+  }
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    // Placeholder for fenced code block
+    const mCode = trimmed.match(/^@@CODEBLOCK_(\d+)@@$/);
+    if (mCode) {
+      closeLists();
+      out.push(codeBlocks[Number(mCode[1])]);
+      i++;
+      continue;
+    }
+
+    if (!trimmed) {
+      closeLists();
+      i++;
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^(?:---|\*\*\*|___)$/.test(trimmed)) {
+      closeLists();
+      out.push('<hr class="ai-md-hr" />');
+      i++;
+      continue;
+    }
+
+    // Headings
+    const mHead = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (mHead) {
+      closeLists();
+      const lv = mHead[1].length;
+      out.push(`<h${lv + 1} class="ai-md-h">${inlineMd(mHead[2])}</h${lv + 1}>`);
+      i++;
+      continue;
+    }
+
+    // Markdown table
+    if (trimmed.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]+\s*$/.test(lines[i + 1])) {
+      closeLists();
+      const splitRow = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const headers = splitRow(line);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim().includes("|")) {
+        rows.push(splitRow(lines[i]));
+        i++;
+      }
+      const th = headers.map((c) => `<th>${inlineMd(c)}</th>`).join("");
+      const tb = rows.map((r) => `<tr>${r.map((c) => `<td>${inlineMd(c)}</td>`).join("")}</tr>`).join("");
+      out.push(`<table class="ai-md-table"><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table>`);
+      continue;
+    }
+
+    // Blockquote
+    if (trimmed.startsWith("> ")) {
+      closeLists();
+      out.push(`<blockquote class="ai-md-quote">${inlineMd(trimmed.slice(2))}</blockquote>`);
+      i++;
+      continue;
+    }
+
+    // Unordered list
+    const mUl = trimmed.match(/^[-*+]\s+(.+)$/);
+    if (mUl) {
+      if (inOl) { out.push("</ol>"); inOl = false; }
+      if (!inUl) { out.push('<ul class="ai-md-list">'); inUl = true; }
+      out.push(`<li>${inlineMd(mUl[1])}</li>`);
+      i++;
+      continue;
+    }
+
+    // Ordered list
+    const mOl = trimmed.match(/^\d+\.\s+(.+)$/);
+    if (mOl) {
+      if (inUl) { out.push("</ul>"); inUl = false; }
+      if (!inOl) { out.push('<ol class="ai-md-list">'); inOl = true; }
+      out.push(`<li>${inlineMd(mOl[1])}</li>`);
+      i++;
+      continue;
+    }
+
+    closeLists();
+    out.push(`<p class="ai-md-p">${inlineMd(line)}</p>`);
+    i++;
+  }
+  closeLists();
+  return out.join("");
+}
+
 function appendAiMessage(role, text, toolCalls = [], thinking = []) {
   const box = $("#ai-messages");
   const empty = box.querySelector(".empty-line");
@@ -4247,27 +4374,49 @@ function appendAiMessage(role, text, toolCalls = [], thinking = []) {
 
   const div = document.createElement("div");
   div.className = `ai-msg ${role}`;
-  div.innerHTML = `<div class="ai-msg-role">${escapeHtml(role)}</div><div>${escapeHtml(text)}</div>`;
+  const bodyHtml = role === "assistant" ? `<div class="ai-md">${renderAiMarkdown(text)}</div>` : `<div>${escapeHtml(text)}</div>`;
+  div.innerHTML = `<div class="ai-msg-role">${escapeHtml(role)}</div>${bodyHtml}`;
+  div.querySelectorAll(".ai-md-copy-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const code = btn.closest(".ai-md-codewrap")?.querySelector("code")?.textContent || "";
+      try {
+        await navigator.clipboard.writeText(code);
+        btn.textContent = "Copied";
+        setTimeout(() => { btn.textContent = "Copy"; }, 1200);
+      } catch {}
+    });
+  });
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
 }
+
+let aiAbortController = null;
 
 async function sendAiPrompt(promptText) {
   const text = promptText.trim();
   if (!text) return;
   saveAiSettings();
 
+  if (aiAbortController) {
+    aiAbortController.abort();
+    aiAbortController = null;
+  }
+  aiAbortController = new AbortController();
+
   state.aiMessages.push({ role: "user", content: text });
   appendAiMessage("user", text);
 
   const sendBtn = $("#ai-send-btn");
+  const stopBtn = $("#ai-stop-btn");
   sendBtn.disabled = true;
-  sendBtn.textContent = "...";
+  sendBtn.classList.add("hidden");
+  stopBtn?.classList.remove("hidden");
 
   try {
     const res = await api("/api/ai/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: aiAbortController.signal,
       body: JSON.stringify({
         provider: $("#ai-provider").value,
         model: $("#ai-model").value.trim(),
@@ -4290,12 +4439,25 @@ async function sendAiPrompt(promptText) {
       loadJobList();
     }
   } catch (err) {
-    appendAiMessage("assistant", `Error: ${err.message}`);
+    if (err.name === "AbortError") {
+      appendAiMessage("assistant", "*Generation stopped by user.*");
+    } else {
+      appendAiMessage("assistant", `**Error:** ${err.message}`);
+    }
   } finally {
+    aiAbortController = null;
     sendBtn.disabled = false;
-    sendBtn.textContent = "Send";
+    sendBtn.classList.remove("hidden");
+    sendBtn.textContent = t("btn.send", "Send");
+    stopBtn?.classList.add("hidden");
   }
 }
+
+$("#ai-stop-btn")?.addEventListener("click", () => {
+  if (aiAbortController) {
+    aiAbortController.abort();
+  }
+});
 
 $("#ai-chat-form").addEventListener("submit", (e) => {
   e.preventDefault();
