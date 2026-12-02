@@ -3991,3 +3991,115 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
 .hb-hi { color: #fbbf24; }
 .ha-dot { color: #3f3f46; }
 .ha-chr { color: #34d399; }
+
+/* RAM Forensics — Classified IOCs, Tor .onion, Domains, URLs & IPs */
+.mf-ioc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.mf-ioc-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.mf-ioc-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.mf-ioc-type-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 3px;
+}
+.mf-ioc-type-btn.active {
+  background: #23232c;
+  color: var(--text);
+  border-color: #52525e;
+}
+.mf-ioc-table {
+  table-layout: fixed;
+  width: 100%;
+}
+.mf-ioc-table td {
+  vertical-align: top;
+  padding: 9px 10px;
+}
+.mf-ioc-cell-risk {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+.mf-ioc-type-tag {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+.mf-ioc-ind-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mf-ioc-ind-val {
+  font-size: 11.5px;
+  line-height: 1.45;
+  word-break: break-all;
+  color: var(--text);
+  min-width: 0;
+  flex: 1;
+}
+.mf-ioc-copy-btn {
+  opacity: 0;
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 1px 6px;
+  transition: opacity 0.12s ease;
+}
+.mf-ioc-row:hover .mf-ioc-copy-btn,
+.mf-ioc-copy-btn:focus {
+  opacity: 1;
+}
+.mf-ioc-scope-row {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mf-ioc-purpose {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+.mf-ioc-context {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--muted);
+  background: rgba(9, 9, 11, 0.65);
+  border: 1px solid rgba(39, 39, 46, 0.75);
+  border-radius: 3px;
+  padding: 3px 7px;
+  word-break: break-all;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.mf-ioc-cell-off {
+  text-align: right;
+  white-space: nowrap;
+}

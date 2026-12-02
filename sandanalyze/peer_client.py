@@ -139,6 +139,125 @@ def _pure_aes256_gcm_crypt(key: bytes, nonce: bytes, data: bytes, aad: bytes, en
     return bytes(out), calc_tag
 
 
+_OSSL_LIB = None
+_OSSL_CHECKED = False
+
+
+def _get_libcrypto():
+    """Lazily load system OpenSSL libcrypto via ctypes for C-speed AES-256-GCM with zero pip deps."""
+    global _OSSL_LIB, _OSSL_CHECKED
+    if _OSSL_CHECKED:
+        return _OSSL_LIB
+    _OSSL_CHECKED = True
+    try:
+        import ctypes
+        import ctypes.util
+
+        cands: list[str] = []
+        found = ctypes.util.find_library("crypto")
+        if found:
+            cands.append(found)
+        cands.extend([
+            "/opt/homebrew/opt/openssl@3/lib/libcrypto.dylib",
+            "/usr/local/opt/openssl@3/lib/libcrypto.dylib",
+            "libcrypto.so.3",
+            "libcrypto.so.1.1",
+            "libcrypto.dylib",
+        ])
+        for cand in cands:
+            try:
+                lib = ctypes.CDLL(cand)
+                lib.EVP_aes_256_gcm.restype = ctypes.c_void_p
+                lib.EVP_CIPHER_CTX_new.restype = ctypes.c_void_p
+                lib.EVP_CIPHER_CTX_free.argtypes = [ctypes.c_void_p]
+                lib.EVP_EncryptInit_ex.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+                lib.EVP_DecryptInit_ex.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+                lib.EVP_CIPHER_CTX_ctrl.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+                lib.EVP_EncryptUpdate.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p, ctypes.c_int]
+                lib.EVP_DecryptUpdate.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p, ctypes.c_int]
+                lib.EVP_EncryptFinal_ex.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int)]
+                lib.EVP_DecryptFinal_ex.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int)]
+                _OSSL_LIB = lib
+                return lib
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None
+
+
+def _ossl_aes256_gcm_encrypt(key: bytes, nonce: bytes, plaintext: bytes, aad: bytes) -> bytes | None:
+    lib = _get_libcrypto()
+    if lib is None:
+        return None
+    import ctypes
+
+    ctx = lib.EVP_CIPHER_CTX_new()
+    if not ctx:
+        return None
+    try:
+        if lib.EVP_EncryptInit_ex(ctx, lib.EVP_aes_256_gcm(), None, None, None) != 1:
+            return None
+        if lib.EVP_CIPHER_CTX_ctrl(ctx, 0x9, len(nonce), None) != 1:  # EVP_CTRL_GCM_SET_IVLEN
+            return None
+        if lib.EVP_EncryptInit_ex(ctx, None, None, key, nonce) != 1:
+            return None
+        outlen = ctypes.c_int(0)
+        if aad and lib.EVP_EncryptUpdate(ctx, None, ctypes.byref(outlen), aad, len(aad)) != 1:
+            return None
+        out = ctypes.create_string_buffer(len(plaintext) + 16)
+        total = 0
+        if plaintext:
+            if lib.EVP_EncryptUpdate(ctx, out, ctypes.byref(outlen), plaintext, len(plaintext)) != 1:
+                return None
+            total = outlen.value
+        finlen = ctypes.c_int(0)
+        if lib.EVP_EncryptFinal_ex(ctx, None, ctypes.byref(finlen)) != 1:
+            return None
+        tag_buf = ctypes.create_string_buffer(16)
+        if lib.EVP_CIPHER_CTX_ctrl(ctx, 0x10, 16, tag_buf) != 1:  # EVP_CTRL_GCM_GET_TAG
+            return None
+        return nonce + out.raw[:total + finlen.value] + tag_buf.raw
+    finally:
+        lib.EVP_CIPHER_CTX_free(ctx)
+
+
+def _ossl_aes256_gcm_decrypt(key: bytes, nonce: bytes, ct: bytes, tag: bytes, aad: bytes) -> bytes | None:
+    lib = _get_libcrypto()
+    if lib is None:
+        return None
+    import ctypes
+
+    ctx = lib.EVP_CIPHER_CTX_new()
+    if not ctx:
+        return None
+    try:
+        if lib.EVP_DecryptInit_ex(ctx, lib.EVP_aes_256_gcm(), None, None, None) != 1:
+            return None
+        if lib.EVP_CIPHER_CTX_ctrl(ctx, 0x9, len(nonce), None) != 1:  # EVP_CTRL_GCM_SET_IVLEN
+            return None
+        if lib.EVP_DecryptInit_ex(ctx, None, None, key, nonce) != 1:
+            return None
+        outlen = ctypes.c_int(0)
+        if aad and lib.EVP_DecryptUpdate(ctx, None, ctypes.byref(outlen), aad, len(aad)) != 1:
+            return None
+        out = ctypes.create_string_buffer(len(ct) + 16)
+        total = 0
+        if ct:
+            if lib.EVP_DecryptUpdate(ctx, out, ctypes.byref(outlen), ct, len(ct)) != 1:
+                return None
+            total = outlen.value
+        tag_buf = ctypes.create_string_buffer(tag, 16)
+        if lib.EVP_CIPHER_CTX_ctrl(ctx, 0x11, 16, tag_buf) != 1:  # EVP_CTRL_GCM_SET_TAG
+            return None
+        finlen = ctypes.c_int(0)
+        if lib.EVP_DecryptFinal_ex(ctx, None, ctypes.byref(finlen)) != 1:
+            raise ValueError("AES-256-GCM authentication tag mismatch")
+        return out.raw[:total + finlen.value]
+    finally:
+        lib.EVP_CIPHER_CTX_free(ctx)
+
+
 def aes256_gcm_encrypt(key: bytes, plaintext: bytes, aad: bytes = PEER_AAD) -> bytes:
     """Encrypt plaintext with AES-256-GCM. Wire format: nonce(12) || ciphertext || tag(16)."""
     if len(key) != 32:
@@ -153,10 +272,21 @@ def aes256_gcm_encrypt(key: bytes, plaintext: bytes, aad: bytes = PEER_AAD) -> b
     except ImportError:
         pass
     try:
+        from Cryptodome.Cipher import AES  # type: ignore
+        cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
+        cipher.update(aad)
+        ct, tag = cipher.encrypt_and_digest(plaintext)
+        return nonce + ct + tag
+    except ImportError:
+        pass
+    try:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # type: ignore
         return nonce + AESGCM(key).encrypt(nonce, plaintext, aad)
     except ImportError:
         pass
+    ossl_res = _ossl_aes256_gcm_encrypt(key, nonce, plaintext, aad)
+    if ossl_res is not None:
+        return ossl_res
     ct, tag = _pure_aes256_gcm_crypt(key, nonce, plaintext, aad, encrypt=True)
     return nonce + ct + tag
 
@@ -176,10 +306,20 @@ def aes256_gcm_decrypt(key: bytes, blob: bytes, aad: bytes = PEER_AAD) -> bytes:
     except ImportError:
         pass
     try:
+        from Cryptodome.Cipher import AES  # type: ignore
+        cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
+        cipher.update(aad)
+        return cipher.decrypt_and_verify(ct, tag)
+    except ImportError:
+        pass
+    try:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # type: ignore
         return AESGCM(key).decrypt(nonce, ct + tag, aad)
     except ImportError:
         pass
+    ossl_res = _ossl_aes256_gcm_decrypt(key, nonce, ct, tag, aad)
+    if ossl_res is not None:
+        return ossl_res
     pt, _ = _pure_aes256_gcm_crypt(key, nonce, ct, aad, encrypt=False, tag=tag)
     return pt
 

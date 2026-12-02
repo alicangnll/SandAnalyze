@@ -228,7 +228,14 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
                     stem, ext = os.path.splitext(safe_name)
                     safe_name = f"{stem}_{int(time.time())}{ext}"
                     dst = os.path.join(manager.uploads_dir, safe_name)
-                st = {"filename": safe_name, "path": dst, "size": 0, "sha": _hl.sha256()}
+                st = {
+                    "agent_id": str(data.get("agent_id") or ""),
+                    "filename": safe_name,
+                    "path": dst,
+                    "size": 0,
+                    "total_size": int(data.get("total_size") or 0),
+                    "sha": _hl.sha256(),
+                }
                 rev_uploads[uid] = st
 
         if chunk:
@@ -244,6 +251,19 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
             case_manager.log_audit("peer_pulled_evidence", f"agent={data.get('agent_id', '')} file={st['filename']} bytes={st['size']} sha256={sha_hex}")
             return _rev_encode({"ok": True, "filename": st["filename"], "size": st["size"], "sha256": sha_hex}, k)
         return _rev_encode({"ok": True, "received": st["size"]}, k)
+
+    @bp.route("/api/peers/reverse/<agent_id>/upload_progress", methods=["GET"])
+    def api_rev_upload_progress(agent_id: str):
+        with rev_lock:
+            for st in rev_uploads.values():
+                if st.get("agent_id") == agent_id:
+                    return jsonify({
+                        "active": True,
+                        "filename": st.get("filename", ""),
+                        "received": st.get("size", 0),
+                        "total": st.get("total_size", 0),
+                    })
+        return jsonify({"active": False, "received": 0, "total": 0})
 
     @bp.route("/api/peers/reverse/<agent_id>/exec", methods=["POST"])
     def api_rev_exec(agent_id: str):

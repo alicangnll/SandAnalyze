@@ -736,14 +736,32 @@
               <span class="ui-loading-pct" style="flex:0 0 38px;">8%</span>
             </div>
           </div>`;
-        let pct = 8;
+        let pct = 5;
         const fill = box.querySelector(".ui-loading-bar-fill");
         const pctEl = box.querySelector(".ui-loading-pct");
-        progIv = setInterval(() => {
-          pct = Math.min(95, pct + Math.max(1, Math.round((96 - pct) * 0.08)));
+        const lblEl = box.querySelector(".ui-loading-label");
+        progIv = setInterval(async () => {
+          if (peer.mode === "reverse") {
+            try {
+              const p = await _req(`/api/peers/reverse/${encodeURIComponent(peer.id)}/upload_progress`);
+              if (p && p.active && p.received > 0) {
+                if (p.total > 0) {
+                  pct = Math.min(99, Math.max(pct, Math.round((p.received / p.total) * 100)));
+                  if (lblEl) lblEl.innerHTML = `Transferring <strong>${_esc(baseName)}</strong> (${_fmtB(p.received)} / ${_fmtB(p.total)})...`;
+                } else {
+                  pct = Math.min(95, pct + 2);
+                  if (lblEl) lblEl.innerHTML = `Transferring <strong>${_esc(baseName)}</strong> (${_fmtB(p.received)} received)...`;
+                }
+                if (fill) fill.style.width = `${pct}%`;
+                if (pctEl) pctEl.textContent = `${pct}%`;
+                return;
+              }
+            } catch {}
+          }
+          pct = Math.min(92, pct + Math.max(1, Math.round((93 - pct) * 0.06)));
           if (fill) fill.style.width = `${pct}%`;
           if (pctEl) pctEl.textContent = `${pct}%`;
-        }, 450);
+        }, 500);
       }
       try {
         let res;

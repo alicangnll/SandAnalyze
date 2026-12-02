@@ -2256,26 +2256,82 @@ function renderMemForensics(mf) {
     }
 
     if (netEndpoints.length) {
+      const iocTypeNorm = (t) => {
+        const s = String(t || "").toLowerCase();
+        if (s.includes("onion") || s.includes("tor")) return "onion";
+        if (s.includes("url") || s.includes("http")) return "url";
+        if (s.includes("domain") || s.includes("host")) return "domain";
+        if (s.includes("ip")) return "ip";
+        return "other";
+      };
+      const iocCounts = { all: netEndpoints.length, onion: 0, url: 0, domain: 0, ip: 0, other: 0 };
+      netEndpoints.forEach((e) => { iocCounts[iocTypeNorm(e.type)]++; });
+      const iocTypeTabs = [
+        { id: "all", label: "All", cnt: iocCounts.all },
+        { id: "onion", label: ".onion", cnt: iocCounts.onion },
+        { id: "url", label: "URLs", cnt: iocCounts.url },
+        { id: "domain", label: "Domains", cnt: iocCounts.domain },
+        { id: "ip", label: "IPs", cnt: iocCounts.ip },
+        { id: "other", label: "Other", cnt: iocCounts.other },
+      ].filter((x) => x.id === "all" || x.cnt > 0);
+
       panes.network.push(`
-        <div class="activity-block">
-          <div class="pane-head">Classified IOCs, Tor .onion, Domains, URLs &amp; IPs (${netEndpoints.length})</div>
-          <table class="data-table">
-            <thead><tr><th>Risk</th><th>Indicator</th><th>Type / Scope</th><th>Purpose (Why)</th><th>RAM Context</th><th>Offset</th></tr></thead>
-            <tbody>
-              ${netEndpoints.map((e) => {
-                const searchBlob = `${e.indicator} ${e.type} ${e.scope} ${e.purpose} ${e.context}`.toLowerCase();
-                return `
-                  <tr class="mf-net-row" data-ind="${escapeHtml(e.indicator)}" data-off="${escapeHtml(e.offset)}" data-risk="${escapeHtml(e.risk || "info")}" data-search="${escapeHtml(searchBlob)}" style="cursor:pointer;" title="Click to inspect RAM context &amp; related artifacts">
-                    <td>${riskBadge(e.risk)}</td>
-                    <td class="mono mf-net-link" style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(e.indicator)}">${escapeHtml(e.indicator)}</td>
-                    <td class="muted">${escapeHtml(e.type)} · ${escapeHtml(e.scope)}</td>
-                    <td>${escapeHtml(e.purpose)}</td>
-                    <td class="mono muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(e.context || "")}">${escapeHtml(e.context || "—")}</td>
-                    <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(e.offset)}" style="cursor:pointer;text-decoration:underline dotted;">${escapeHtml(e.offset)}</td>
-                  </tr>`;
-              }).join("")}
-            </tbody>
-          </table>
+        <div class="activity-block kbn-table-card mf-ioc-card">
+          <div class="pane-head kbn-table-head mf-ioc-head">
+            <div class="mf-ioc-title-wrap">
+              <span>Classified IOCs, Tor .onion, Domains, URLs &amp; IPs</span>
+              <span class="kbn-cat-badge" id="mf-ioc-shown-cnt">${netEndpoints.length} / ${netEndpoints.length}</span>
+            </div>
+            <div class="mf-ioc-pills" role="tablist">
+              ${iocTypeTabs.map((tb) => `
+                <button type="button" class="btn-xs mf-ioc-type-btn ${tb.id === "all" ? "active" : ""}" data-ioctype="${tb.id}">
+                  ${escapeHtml(tb.label)} <span class="muted">${tb.cnt}</span>
+                </button>`).join("")}
+            </div>
+          </div>
+          <div class="kbn-table-scroll" style="max-height:540px;">
+            <table class="kbn-table mf-ioc-table">
+              <thead>
+                <tr>
+                  <th style="width:118px;">Risk / Type</th>
+                  <th>Indicator &amp; Scope</th>
+                  <th style="width:38%;">Purpose &amp; RAM Context</th>
+                  <th style="width:104px;text-align:right;">Offset</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${netEndpoints.map((e) => {
+                  const rLow = String(e.risk || "info").toLowerCase();
+                  const sevCls = rLow === "high" ? "sev-high" : rLow === "medium" ? "sev-med" : "sev-info";
+                  const tNorm = iocTypeNorm(e.type);
+                  const searchBlob = `${e.indicator} ${e.type} ${e.scope} ${e.purpose} ${e.context}`.toLowerCase();
+                  return `
+                    <tr class="kbn-row ${sevCls} mf-net-row mf-ioc-row" data-ind="${escapeHtml(e.indicator)}" data-off="${escapeHtml(e.offset)}" data-risk="${escapeHtml(rLow)}" data-ioctype="${tNorm}" data-search="${escapeHtml(searchBlob)}" style="cursor:pointer;" title="Click to inspect RAM context &amp; related artifacts">
+                      <td class="mf-ioc-cell-risk">
+                        <span class="fa-badge ${sevCls}">${escapeHtml(rLow.toUpperCase())}</span>
+                        <span class="mf-ioc-type-tag">${escapeHtml(e.type || "IOC")}</span>
+                      </td>
+                      <td class="mf-ioc-cell-ind">
+                        <div class="mf-ioc-ind-row">
+                          <span class="mono mf-net-link mf-ioc-ind-val" title="${escapeHtml(e.indicator)}">${escapeHtml(e.indicator)}</span>
+                          <button type="button" class="btn-xs mf-ioc-copy-btn" data-copy="${escapeHtml(e.indicator)}" title="Copy indicator">Copy</button>
+                        </div>
+                        <div class="mf-ioc-scope-row">
+                          <span class="kbn-src-badge">${escapeHtml(e.scope || "Unknown")}</span>
+                        </div>
+                      </td>
+                      <td class="mf-ioc-cell-ctx">
+                        <div class="mf-ioc-purpose">${escapeHtml(e.purpose || "—")}</div>
+                        ${e.context ? `<div class="mono mf-ioc-context" title="${escapeHtml(e.context)}">${escapeHtml(e.context)}</div>` : ""}
+                      </td>
+                      <td class="mf-ioc-cell-off">
+                        <span class="asm-addr mf-hex-jump" data-off="${escapeHtml(e.offset)}" style="cursor:pointer;text-decoration:underline dotted;" title="Jump to offset in Hex view">${escapeHtml(e.offset || "—")}</span>
+                      </td>
+                    </tr>`;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
         </div>`);
     }
   }
@@ -2530,19 +2586,49 @@ function renderMemForensics(mf) {
     })
   );
 
-  // Live text & risk filter for Network & IOCs tab
+  // Live text, risk & IOC type filter for Network & IOCs tab
+  let activeIocType = "all";
   const applyNetFilter = () => {
     const q = ($("#mf-net-filter")?.value || "").trim().toLowerCase();
     const rk = $("#mf-net-risk-filter")?.value || "all";
+    let iocTotal = 0;
+    let iocVis = 0;
     $$(".mf-net-row").forEach((row) => {
       const rRisk = (row.dataset.risk || "info").toLowerCase();
       const riskOk = rk === "all" || (rk === "high" && rRisk === "high") || (rk === "medium" && (rRisk === "high" || rRisk === "medium"));
       const textOk = !q || (row.dataset.search || "").includes(q);
-      row.classList.toggle("hidden", !(riskOk && textOk));
+      const isIoc = row.classList.contains("mf-ioc-row");
+      const typeOk = !isIoc || activeIocType === "all" || row.dataset.ioctype === activeIocType;
+      const show = riskOk && textOk && typeOk;
+      row.classList.toggle("hidden", !show);
+      if (isIoc) {
+        iocTotal++;
+        if (show) iocVis++;
+      }
     });
+    const cntEl = $("#mf-ioc-shown-cnt");
+    if (cntEl) cntEl.textContent = `${iocVis} / ${iocTotal}`;
   };
   $("#mf-net-filter")?.addEventListener("input", applyNetFilter);
   $("#mf-net-risk-filter")?.addEventListener("change", applyNetFilter);
+  $$(".mf-ioc-type-btn").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      activeIocType = btn.dataset.ioctype || "all";
+      $$(".mf-ioc-type-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      applyNetFilter();
+    })
+  );
+  $$(".mf-ioc-copy-btn").forEach((btn) =>
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const val = btn.dataset.copy || "";
+      if (!val) return;
+      navigator.clipboard?.writeText(val).catch(() => {});
+      const prev = btn.textContent;
+      btn.textContent = "Copied";
+      setTimeout(() => { btn.textContent = prev; }, 1100);
+    })
+  );
 
   // Single-click any cmdline / registry hive / persistence row to open Artifact Inspector Modal
   $$(".mf-art-row").forEach((row) =>

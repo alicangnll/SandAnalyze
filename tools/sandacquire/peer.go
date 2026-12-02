@@ -1017,7 +1017,7 @@ func runReverseLoop(creds EnrolledCreds, stopCh chan struct{}) error {
 	}
 	pinnedFP := strings.ToLower(strings.TrimSpace(creds.ServerTLSFP))
 	client := &http.Client{
-		Timeout: 20 * time.Second,
+		Timeout: 120 * time.Second,
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{
 				MinVersion:         tls.VersionTLS12,
@@ -1125,9 +1125,16 @@ func pushFileToServer(rawPayload json.RawMessage, agentID string, postEncrypted 
 
 	uid := fmt.Sprintf("up_%d", time.Now().UnixNano())
 	fname := filepath.Base(p)
+	var totalSize int64
+	if st, serr := f.Stat(); serr == nil {
+		totalSize = st.Size()
+	}
 	buf := make([]byte, 2*1024*1024) // 2 MiB encrypted chunks
 	var sent int64
 	maxBytes := req.MaxMB * 1024 * 1024
+	if maxBytes > 0 && (totalSize == 0 || maxBytes < totalSize) {
+		totalSize = maxBytes
+	}
 	var lastResp []byte
 
 	for {
@@ -1145,11 +1152,12 @@ func pushFileToServer(rawPayload json.RawMessage, agentID string, postEncrypted 
 		eof := rerr == io.EOF || (maxBytes > 0 && sent+int64(n) >= maxBytes)
 		if n > 0 || eof {
 			respB, perr := postEncrypted("/api/peers/reverse/upload", map[string]any{
-				"agent_id":  agentID,
-				"upload_id": uid,
-				"filename":  fname,
-				"eof":       eof,
-				"data_b64":  base64.StdEncoding.EncodeToString(buf[:n]),
+				"agent_id":   agentID,
+				"upload_id":  uid,
+				"filename":   fname,
+				"total_size": totalSize,
+				"eof":        eof,
+				"data_b64":   base64.StdEncoding.EncodeToString(buf[:n]),
 			})
 			if perr != nil {
 				return map[string]any{"ok": false, "error": fmt.Sprintf("chunk upload failed: %v", perr)}
