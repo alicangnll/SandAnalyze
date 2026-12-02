@@ -25,7 +25,7 @@ def _collect_events_from_inspection(filename: str, insp: dict[str, Any]) -> list
                 "source": source,
                 "category": category,
                 "severity": severity,
-                "detail": detail[:220],
+                "detail": str(detail or ""),
             })
 
     # 1. RAM Forensics
@@ -48,7 +48,7 @@ def _collect_events_from_inspection(filename: str, insp: dict[str, Any]) -> list
             _add(ts, "PCAP", "DNS", f"{d.get('kind', 'QUERY')} {d.get('qtype', '')} {d.get('qname', '')}{(' -> ' + ans) if ans else ''}", sev)
         for t in pc.get("tls", []):
             ts = t.get("ts") or t.get("timestamp", "")
-            _add(ts, "PCAP", "TLS", f"SNI={t.get('sni') or '—'} ({t.get('tls_version', '')}, JA3={str(t.get('ja3', ''))[:12]}...)")
+            _add(ts, "PCAP", "TLS", f"SNI={t.get('sni') or '—'} ({t.get('tls_version', '')}, JA3={str(t.get('ja3', ''))})")
         for h in pc.get("http", []):
             ts = h.get("ts") or h.get("timestamp", "")
             req_line = h.get("first_line") or f"{h.get('method', '')} {h.get('uri', '')}".strip()

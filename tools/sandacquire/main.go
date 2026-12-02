@@ -35,39 +35,57 @@ type DeviceInfo struct {
 	Readable  bool   `json:"readable"`
 }
 
-// AcquireManifest records forensic chain-of-custody metadata alongside the image.
+// AcquireManifest records ISO/IEC 27037 & NIST SP 800-86 chain-of-custody metadata alongside the image.
 type AcquireManifest struct {
-	Tool            string `json:"tool"`
-	Version         string `json:"version"`
-	Mode            string `json:"mode"`
-	OS              string `json:"os"`
-	Arch            string `json:"arch"`
-	Hostname        string `json:"hostname"`
-	Source          string `json:"source"`
-	OutputFile      string `json:"output_file"`
-	Compressed      bool   `json:"compressed"`
-	StartedUTC      string `json:"started_utc"`
-	FinishedUTC     string `json:"finished_utc"`
-	DurationSec     float64 `json:"duration_sec"`
-	BytesWritten    int64  `json:"bytes_written"`
-	BlockSize       int    `json:"block_size"`
-	BadBlocks       int64  `json:"bad_blocks_zero_filled"`
-	RawMD5          string `json:"raw_md5"`
-	RawSHA1         string `json:"raw_sha1"`
-	RawSHA256       string `json:"raw_sha256"`
-	Notes           string `json:"notes,omitempty"`
+	Standard         string   `json:"standard"`
+	Tool             string   `json:"tool"`
+	Version          string   `json:"version"`
+	Mode             string   `json:"mode"`
+	CaseID           string   `json:"case_id,omitempty"`
+	EvidenceID       string   `json:"evidence_id,omitempty"`
+	Examiner         string   `json:"examiner,omitempty"`
+	Description      string   `json:"description,omitempty"`
+	OS               string   `json:"os"`
+	Arch             string   `json:"arch"`
+	Hostname         string   `json:"hostname"`
+	Source           string   `json:"source"`
+	OutputFile       string   `json:"output_file"`
+	Compressed       bool     `json:"compressed"`
+	ReadOnlyLocked   bool     `json:"read_only_locked"`
+	StartedUTC       string   `json:"started_utc"`
+	FinishedUTC      string   `json:"finished_utc"`
+	DurationSec      float64  `json:"duration_sec"`
+	BytesWritten     int64    `json:"bytes_written"`
+	BlockSize        int      `json:"block_size"`
+	BadBlocks        int64    `json:"bad_blocks_zero_filled"`
+	BadSectorOffsets []string `json:"bad_sector_offsets,omitempty"`
+	RawMD5           string   `json:"raw_md5"`
+	RawSHA1          string   `json:"raw_sha1"`
+	RawSHA256        string   `json:"raw_sha256"`
+	ArchiveSHA256    string   `json:"archive_sha256,omitempty"`
+	Verified         bool     `json:"verified"`
+	VerifiedUTC      string   `json:"verified_utc,omitempty"`
+	VerifiedMD5      string   `json:"verified_md5,omitempty"`
+	VerifiedSHA1     string   `json:"verified_sha1,omitempty"`
+	VerifiedSHA256   string   `json:"verified_sha256,omitempty"`
+	Notes            string   `json:"notes,omitempty"`
 }
 
 // AcquireOptions holds user CLI or Desktop GUI acquisition parameters.
 type AcquireOptions struct {
-	Mode       string
-	Source     string
-	OutPath    string
-	BlockSize  int
-	MaxBytes   int64
-	SkipErrors bool
-	Compress   bool
-	OnProgress func(written, expected int64, mbps float64)
+	Mode        string
+	Source      string
+	OutPath     string
+	BlockSize   int
+	MaxBytes    int64
+	SkipErrors  bool
+	Compress    bool
+	Verify      bool
+	CaseID      string
+	EvidenceID  string
+	Examiner    string
+	Description string
+	OnProgress  func(written, expected int64, mbps float64)
 }
 
 func main() {
@@ -94,6 +112,11 @@ func main() {
 	maxMBFlag := flag.Int64("max-mb", 0, "Optional maximum megabytes to acquire (0 = full source)")
 	skipErrFlag := flag.Bool("skip-errors", true, "Zero-fill unreadable sectors/pages and continue (forensic ddrescue behavior)")
 	compressFlag := flag.Bool("compress", false, "Gzip-compress output image (.gz) while hashing uncompressed raw stream")
+	verifyFlag := flag.Bool("verify", true, "ISO/IEC 27037 independent post-write verification pass (re-read & re-hash from disk)")
+	caseIDFlag := flag.String("case-id", "", "Forensic Case ID / Reference (ISO/IEC 27037 chain-of-custody)")
+	evidenceIDFlag := flag.String("evidence-id", "", "Forensic Evidence Item ID")
+	examinerFlag := flag.String("examiner", "", "Forensic Examiner Name / Badge")
+	descFlag := flag.String("description", "", "Evidence description / acquisition notes")
 	verFlag := flag.Bool("version", false, "Print version and target platform")
 
 	flag.Usage = func() {
@@ -223,7 +246,8 @@ func main() {
 		fmt.Fprintf(os.Stderr, "[*] Phase 1/2 — Disk acquisition -> %s\n", diskOut)
 		if err := runAcquire(AcquireOptions{
 			Mode: "disk", Source: *sourceFlag, OutPath: diskOut,
-			BlockSize: bs, MaxBytes: maxBytes, SkipErrors: *skipErrFlag, Compress: *compressFlag,
+			BlockSize: bs, MaxBytes: maxBytes, SkipErrors: *skipErrFlag, Compress: *compressFlag, Verify: *verifyFlag,
+			CaseID: *caseIDFlag, EvidenceID: *evidenceIDFlag, Examiner: *examinerFlag, Description: *descFlag,
 		}); err != nil {
 			fmt.Fprintf(os.Stderr, "[!] Disk acquisition failed: %v\n", err)
 		}
@@ -231,7 +255,8 @@ func main() {
 		fmt.Fprintf(os.Stderr, "\n[*] Phase 2/2 — Memory acquisition -> %s\n", memOut)
 		if err := runAcquire(AcquireOptions{
 			Mode: "mem", Source: *memSourceFlag, OutPath: memOut,
-			BlockSize: bs, MaxBytes: maxBytes, SkipErrors: *skipErrFlag, Compress: *compressFlag,
+			BlockSize: bs, MaxBytes: maxBytes, SkipErrors: *skipErrFlag, Compress: *compressFlag, Verify: *verifyFlag,
+			CaseID: *caseIDFlag, EvidenceID: *evidenceIDFlag, Examiner: *examinerFlag, Description: *descFlag,
 		}); err != nil {
 			fmt.Fprintf(os.Stderr, "[!] Memory acquisition failed: %v\n", err)
 			os.Exit(1)
@@ -245,7 +270,8 @@ func main() {
 	}
 	if err := runAcquire(AcquireOptions{
 		Mode: mode, Source: *sourceFlag, OutPath: outPath,
-		BlockSize: bs, MaxBytes: maxBytes, SkipErrors: *skipErrFlag, Compress: *compressFlag,
+		BlockSize: bs, MaxBytes: maxBytes, SkipErrors: *skipErrFlag, Compress: *compressFlag, Verify: *verifyFlag,
+		CaseID: *caseIDFlag, EvidenceID: *evidenceIDFlag, Examiner: *examinerFlag, Description: *descFlag,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "[!] Acquisition failed: %v\n", err)
 		os.Exit(1)
@@ -311,6 +337,7 @@ func streamCopyWithHashes(r io.Reader, sourceDesc string, opts AcquireOptions, e
 	lastLog := start
 	var total int64
 	var badBlocks int64
+	var badOffsets []string
 
 	for {
 		toRead := len(buf)
@@ -336,6 +363,9 @@ func streamCopyWithHashes(r io.Reader, sourceDesc string, opts AcquireOptions, e
 			}
 			if opts.SkipErrors {
 				badBlocks++
+				if len(badOffsets) < 1024 {
+					badOffsets = append(badOffsets, fmt.Sprintf("0x%x", total))
+				}
 				// Zero-fill failed block so forensic sector/page offsets remain aligned
 				if seeker, ok := r.(io.Seeker); ok {
 					if _, serr := seeker.Seek(int64(toRead), io.SeekCurrent); serr != nil {
@@ -380,31 +410,104 @@ func streamCopyWithHashes(r io.Reader, sourceDesc string, opts AcquireOptions, e
 			return nil, err
 		}
 	}
-	_ = f.Sync()
+	if err := f.Sync(); err != nil {
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
 
+	rawMD5 := hexSum(hMD5)
+	rawSHA1 := hexSum(hSHA1)
+	rawSHA256 := hexSum(hSHA256)
 	end := time.Now().UTC()
 	host, _ := os.Hostname()
-	return &AcquireManifest{
-		Tool:         "SandAcquire",
-		Version:      appVersion,
-		Mode:         opts.Mode,
-		OS:           runtime.GOOS,
-		Arch:         runtime.GOARCH,
-		Hostname:     host,
-		Source:       sourceDesc,
-		OutputFile:   opts.OutPath,
-		Compressed:   opts.Compress,
-		StartedUTC:   start.Format(time.RFC3339),
-		FinishedUTC:  end.Format(time.RFC3339),
-		DurationSec:  end.Sub(start).Seconds(),
-		BytesWritten: total,
-		BlockSize:    opts.BlockSize,
-		BadBlocks:    badBlocks,
-		RawMD5:       hexSum(hMD5),
-		RawSHA1:      hexSum(hSHA1),
-		RawSHA256:    hexSum(hSHA256),
-		Notes:        notes,
-	}, nil
+
+	manifest := &AcquireManifest{
+		Standard:         "ISO/IEC 27037 & NIST SP 800-86",
+		Tool:             "SandAcquire",
+		Version:          appVersion,
+		Mode:             opts.Mode,
+		CaseID:           opts.CaseID,
+		EvidenceID:       opts.EvidenceID,
+		Examiner:         opts.Examiner,
+		Description:      opts.Description,
+		OS:               runtime.GOOS,
+		Arch:             runtime.GOARCH,
+		Hostname:         host,
+		Source:           sourceDesc,
+		OutputFile:       opts.OutPath,
+		Compressed:       opts.Compress,
+		StartedUTC:       start.Format(time.RFC3339),
+		FinishedUTC:      end.Format(time.RFC3339),
+		DurationSec:      end.Sub(start).Seconds(),
+		BytesWritten:     total,
+		BlockSize:        opts.BlockSize,
+		BadBlocks:        badBlocks,
+		BadSectorOffsets: badOffsets,
+		RawMD5:           rawMD5,
+		RawSHA1:          rawSHA1,
+		RawSHA256:        rawSHA256,
+		Notes:            notes,
+	}
+
+	// ISO/IEC 27037 independent post-write verification pass (re-read from disk & compare digests)
+	if opts.Verify {
+		fmt.Fprintf(os.Stderr, "[*] Verifying written image integrity from disk...\n")
+		vMD5, vSHA1, vSHA256, archSHA256, verr := verifyWrittenImage(opts.OutPath, opts.Compress)
+		if verr != nil {
+			return nil, fmt.Errorf("post-acquisition verification failed: %w", verr)
+		}
+		manifest.VerifiedMD5 = vMD5
+		manifest.VerifiedSHA1 = vSHA1
+		manifest.VerifiedSHA256 = vSHA256
+		manifest.ArchiveSHA256 = archSHA256
+		manifest.VerifiedUTC = time.Now().UTC().Format(time.RFC3339)
+		if vMD5 != rawMD5 || vSHA1 != rawSHA1 || vSHA256 != rawSHA256 {
+			return nil, fmt.Errorf("FORENSIC INTEGRITY MISMATCH: acquired SHA-256 (%s) != verified on-disk SHA-256 (%s)", rawSHA256, vSHA256)
+		}
+		manifest.Verified = true
+		fmt.Fprintf(os.Stderr, "[+] Verification PASSED (MD5/SHA-1/SHA-256 bit-for-bit match)\n")
+	}
+
+	// Lock acquired evidence file read-only (0400) to prevent accidental post-acquisition mutation
+	if err := os.Chmod(opts.OutPath, 0o400); err == nil {
+		manifest.ReadOnlyLocked = true
+	}
+
+	return manifest, nil
+}
+
+func verifyWrittenImage(path string, compressed bool) (md5Hex, sha1Hex, sha256Hex, archiveSHA256 string, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	defer f.Close()
+
+	hMD5 := md5.New()
+	hSHA1 := sha1.New()
+	hSHA256 := sha256.New()
+
+	var reader io.Reader = f
+	var hArch hash.Hash
+	if compressed {
+		hArch = sha256.New()
+		tee := io.TeeReader(f, hArch)
+		gzr, gerr := gzip.NewReader(tee)
+		if gerr != nil {
+			return "", "", "", "", gerr
+		}
+		defer gzr.Close()
+		reader = gzr
+	}
+	if _, err := io.Copy(io.MultiWriter(hMD5, hSHA1, hSHA256), reader); err != nil {
+		return "", "", "", "", err
+	}
+	if hArch != nil {
+		archiveSHA256 = hexSum(hArch)
+	}
+	return hexSum(hMD5), hexSum(hSHA1), hexSum(hSHA256), archiveSHA256, nil
 }
 
 func hexSum(h hash.Hash) string {
@@ -416,7 +519,46 @@ func writeManifest(path string, m *AcquireManifest) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	if err := os.WriteFile(path, data, 0o400); err != nil {
+		return err
+	}
+	// Write standard sha256sum sidecar (<image>.sha256)
+	base := filepath.Base(m.OutputFile)
+	sumVal := m.RawSHA256
+	if m.Compressed && m.ArchiveSHA256 != "" {
+		sumVal = m.ArchiveSHA256
+	}
+	_ = os.WriteFile(m.OutputFile+".sha256", []byte(fmt.Sprintf("%s  %s\n", sumVal, base)), 0o400)
+
+	// Write human-readable ISO/IEC 27037 chain-of-custody audit certificate (<image>.audit.txt)
+	audit := fmt.Sprintf(
+		"=== SANDACQUIRE FORENSIC ACQUISITION CERTIFICATE ===\n"+
+			"Standard        : %s\n"+
+			"Tool / Version  : %s v%s (%s/%s)\n"+
+			"Hostname        : %s\n"+
+			"Case ID         : %s\n"+
+			"Evidence ID     : %s\n"+
+			"Examiner        : %s\n"+
+			"Description     : %s\n"+
+			"Source          : %s\n"+
+			"Output File     : %s (Read-Only Locked: %v)\n"+
+			"Started (UTC)   : %s\n"+
+			"Finished (UTC)  : %s (%.2fs)\n"+
+			"Bytes Acquired  : %d (%s)\n"+
+			"Bad Blocks (00) : %d\n"+
+			"Raw MD5         : %s\n"+
+			"Raw SHA-1       : %s\n"+
+			"Raw SHA-256     : %s\n"+
+			"Verified On-Disk: %v (%s)\n",
+		m.Standard, m.Tool, m.Version, m.OS, m.Arch, m.Hostname,
+		m.CaseID, m.EvidenceID, m.Examiner, m.Description,
+		m.Source, m.OutputFile, m.ReadOnlyLocked,
+		m.StartedUTC, m.FinishedUTC, m.DurationSec,
+		m.BytesWritten, humanBytes(m.BytesWritten), m.BadBlocks,
+		m.RawMD5, m.RawSHA1, m.RawSHA256, m.Verified, m.VerifiedUTC,
+	)
+	_ = os.WriteFile(m.OutputFile+".audit.txt", []byte(audit), 0o400)
+	return nil
 }
 
 func printDeviceTable(disks, mems []DeviceInfo) {

@@ -44,11 +44,15 @@ func TestStreamAcquireAndProgressCallback(t *testing.T) {
 
 	var lastWritten int64
 	m, err := acquireDisk(AcquireOptions{
-		Mode:       "disk",
-		Source:     srcPath,
-		OutPath:    outPath,
-		BlockSize:  32 * 1024,
-		SkipErrors: true,
+		Mode:        "disk",
+		Source:      srcPath,
+		OutPath:     outPath,
+		BlockSize:   32 * 1024,
+		SkipErrors:  true,
+		Verify:      true,
+		CaseID:      "CASE-2026-001",
+		EvidenceID:  "EV-01",
+		Examiner:    "Analyst",
 		OnProgress: func(written, expected int64, mbps float64) {
 			lastWritten = written
 		},
@@ -56,8 +60,17 @@ func TestStreamAcquireAndProgressCallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquireDisk failed: %v", err)
 	}
-	if m.RawSHA256 != wantHex {
-		t.Fatalf("SHA-256 mismatch: got %s want %s", m.RawSHA256, wantHex)
+	if m.RawSHA256 != wantHex || !m.Verified || m.VerifiedSHA256 != wantHex || !m.ReadOnlyLocked {
+		t.Fatalf("ISO/IEC 27037 verification mismatch: verified=%v locked=%v got=%s want=%s", m.Verified, m.ReadOnlyLocked, m.VerifiedSHA256, wantHex)
+	}
+	if err := writeManifest(outPath+".manifest.json", m); err != nil {
+		t.Fatalf("writeManifest failed: %v", err)
+	}
+	if _, err := os.Stat(outPath + ".sha256"); err != nil {
+		t.Fatalf("missing .sha256 sidecar: %v", err)
+	}
+	if _, err := os.Stat(outPath + ".audit.txt"); err != nil {
+		t.Fatalf("missing .audit.txt certificate: %v", err)
 	}
 	if lastWritten != int64(len(payload)) {
 		t.Fatalf("OnProgress mismatch: got %d want %d", lastWritten, len(payload))

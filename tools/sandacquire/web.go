@@ -288,6 +288,7 @@ func startAcquireJob(req acquireReq) (acquireJobState, int, string) {
 			MaxBytes:   req.MaxMB * 1024 * 1024,
 			SkipErrors: req.SkipErrors,
 			Compress:   req.Compress,
+			Verify:     true,
 			OnProgress: onProg,
 		}
 

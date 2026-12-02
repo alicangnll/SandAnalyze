@@ -3833,8 +3833,8 @@ function renderPcap(pc) {
   if (!host) return;
   if (!pc) {
     host.innerHTML = `
-      <div class="activity-block">
-        <div class="pane-head">PCAP / PCAPNG Network Forensics</div>
+      <div class="activity-block kbn-table-card">
+        <div class="pane-head kbn-table-head">PCAP / PCAPNG Network Forensics</div>
         <div style="padding:12px;">
           <p class="muted" style="margin:0 0 10px;">Supports classic <code>.pcap</code> and <code>.pcapng</code> captures: bidirectional flows, Follow Stream (ASCII + Hex), DNS (with mathematical DGA/tunneling scoring), HTTP, TLS SNI &amp; JA3, carved transferred files, and pattern-free behavioral anomalies (beaconing jitter, port-scans, exfiltration asymmetry).</p>
           <button type="button" class="btn btn-primary btn-sm" id="pcap-run-btn">Run PCAP Analysis on Selected File</button>
@@ -3847,181 +3847,340 @@ function renderPcap(pc) {
   const s = pc.summary || {};
   const activeTab = state.pcapSubTab || "overview";
   const panes = { overview: [], flows: [], dns: [], httptls: [], objects: [], packets: [] };
-  const sevBadge = (r) => {
+  const sevCls = (r) => {
     const k = String(r || "info").toLowerCase();
-    const c = k === "high" ? "#f87171" : k === "medium" ? "#fbbf24" : "#34d399";
-    return `<span class="mono" style="color:${c};font-weight:600;">${escapeHtml(k.toUpperCase())}</span>`;
+    return k === "high" ? "sev-high" : k === "medium" ? "sev-medium" : "sev-info";
   };
 
-  // --- TAB 1: Overview & Behavioral Anomalies ---
+  // --- TAB 1: Capture Snapshot & Pattern-Free Behavioral Anomalies ---
+  const protoEntries = Object.entries(pc.protocols || s.protocols || {});
   panes.overview.push(`
-    <div class="activity-block">
-      <div class="pane-head">Capture Snapshot — ${escapeHtml(pc.format || "PCAP")}</div>
-      <div class="entropy-stats-row">
-        <div class="entropy-stat"><span class="k">Packets / Bytes</span><span class="v">${s.packet_count || 0} / ${formatBytes(s.total_bytes || 0)}</span></div>
-        <div class="entropy-stat"><span class="k">Flows</span><span class="v">${s.flow_count || 0}</span></div>
-        <div class="entropy-stat"><span class="k">Duration</span><span class="v mono">${pc.duration_s ?? 0}s</span></div>
-        <div class="entropy-stat"><span class="k">DNS / HTTP / TLS</span><span class="v">${s.dns_count || 0} / ${s.http_count || 0} / ${s.tls_count || 0}</span></div>
-        <div class="entropy-stat"><span class="k">Carved Files</span><span class="v">${s.carved_count || 0}</span></div>
-        <div class="entropy-stat"><span class="k">Anomalies</span><span class="v" style="color:${(s.anomaly_count || 0) ? "#f87171" : "#34d399"};">${s.anomaly_count || 0}</span></div>
+    <div class="activity-block kbn-table-card">
+      <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span style="display:inline-flex;align-items:center;gap:8px;">
+          <span>Capture Snapshot — ${escapeHtml(pc.format || "PCAP")}</span>
+          <span class="kbn-cat-badge">${s.packet_count || 0} pkts · ${formatBytes(s.total_bytes || 0)}</span>
+        </span>
+        <span class="rh-status-pill ${(s.anomaly_count || 0) ? "tampered" : "valid"}">${(s.anomaly_count || 0) ? `${s.anomaly_count} ANOMALIES` : "NO ANOMALIES"}</span>
       </div>
-      <pre style="margin:0;padding:8px 12px;border-top:1px solid var(--border);">${escapeHtml(`Start: ${pc.capture_start || "—"}\nEnd:   ${pc.capture_end || "—"}\nProtocols: ${JSON.stringify(pc.protocols || {})}`)}</pre>
+      <div class="rh-meta-grid">
+        <div class="rh-meta-cell"><span class="rh-meta-k">Packets / Volume</span><span class="rh-meta-v">${s.packet_count || 0} · ${formatBytes(s.total_bytes || 0)}</span></div>
+        <div class="rh-meta-cell"><span class="rh-meta-k">Bidirectional Flows</span><span class="rh-meta-v">${s.flow_count || 0}</span></div>
+        <div class="rh-meta-cell"><span class="rh-meta-k">Capture Duration</span><span class="rh-meta-v">${pc.duration_s ?? s.duration_sec ?? 0}s</span></div>
+        <div class="rh-meta-cell"><span class="rh-meta-k">DNS / HTTP / TLS</span><span class="rh-meta-v">${s.dns_count || 0} / ${s.http_count || 0} / ${s.tls_count || 0}</span></div>
+        <div class="rh-meta-cell"><span class="rh-meta-k">Carved Objects</span><span class="rh-meta-v">${s.carved_count || 0}</span></div>
+        <div class="rh-meta-cell"><span class="rh-meta-k">Behavioral Anomalies</span><span class="rh-meta-v ${(s.anomaly_count || 0) ? "bad" : "ok"}">${s.anomaly_count || 0}</span></div>
+      </div>
+      <div class="upd-meta-bar" style="border:none;border-radius:0;border-top:1px solid var(--border);">
+        <span class="mono muted" style="font-size:11px;">Window: <strong style="color:var(--text);">${escapeHtml(pc.capture_start || "—")}</strong> &rarr; <strong style="color:var(--text);">${escapeHtml(pc.capture_end || "—")}</strong></span>
+        <span style="display:inline-flex;gap:5px;flex-wrap:wrap;">
+          ${protoEntries.map(([k, v]) => `<span class="kbn-src-badge">${escapeHtml(k)}: ${v}</span>`).join("") || `<span class="muted mono">—</span>`}
+        </span>
+      </div>
     </div>`);
 
   if (pc.anomalies?.length) {
     panes.overview.push(`
-      <div class="activity-block">
-        <div class="pane-head">Pattern-Free Behavioral &amp; Statistical Network Anomalies (${pc.anomalies.length})</div>
-        <table class="data-table">
-          <thead><tr><th>Severity</th><th>Category</th><th>Finding</th><th>Detail</th></tr></thead>
-          <tbody>
-            ${pc.anomalies.map((a) => `<tr><td>${sevBadge(a.severity)}</td><td class="mono muted">${escapeHtml(a.category)}</td><td><strong>${escapeHtml(a.title)}</strong></td><td>${escapeHtml(a.detail)}</td></tr>`).join("")}
-          </tbody>
-        </table>
-      </div>`);
-  } else {
-    panes.overview.push(`<div class="activity-block"><div class="pane-head">Behavioral Anomalies</div><pre>No beaconing, port-scan, exfiltration, or statistical DNS anomalies detected.</pre></div>`);
-  }
-
-  // --- TAB 2: Flows & Streams (single-click -> Follow Stream Modal) ---
-  if (pc.flows?.length) {
-    panes.flows.push(`
-      <div class="activity-block">
-        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
-          <span>TCP / UDP Conversations (${pc.flows.length} · click any flow to Follow Stream)</span>
-          <input type="text" id="pcap-flow-filter" placeholder="Filter IP, port, proto..." style="width:190px;height:22px;font-size:11px;padding:1px 6px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;font-family:var(--mono);" />
+      <div class="activity-block kbn-table-card">
+        <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span>Pattern-Free Behavioral &amp; Statistical Network Anomalies (${pc.anomalies.length})</span>
+          <div class="kbn-seg-group" id="pcap-anom-sev-group">
+            <button type="button" class="kbn-sev-btn active" data-sev="all">All</button>
+            <button type="button" class="kbn-sev-btn sev-high" data-sev="high">High</button>
+            <button type="button" class="kbn-sev-btn sev-med" data-sev="medium">Medium</button>
+            <button type="button" class="kbn-sev-btn" data-sev="info">Info</button>
+          </div>
         </div>
-        <table class="data-table">
-          <thead><tr><th>Proto</th><th>Source</th><th>Destination</th><th>Pkts</th><th>Bytes (Out/In)</th><th>Entropy</th><th>Jitter CV</th><th>Flags</th></tr></thead>
-          <tbody>
-            ${pc.flows.map((f) => {
-              const sb = `${f.app_proto} ${f.src_ip}:${f.src_port} ${f.dst_ip}:${f.dst_port} ${f.flags}`.toLowerCase();
-              return `
-                <tr class="mf-net-row pcap-flow-row" data-fid="${escapeHtml(f.id)}" data-search="${escapeHtml(sb)}" style="cursor:pointer;" title="Click to follow reassembled stream">
-                  <td class="mono">${escapeHtml(f.app_proto)}</td>
-                  <td class="mono mf-net-link">${escapeHtml(f.src_ip)}:${f.src_port}</td>
-                  <td class="mono">${escapeHtml(f.dst_ip)}:${f.dst_port}</td>
-                  <td class="mono muted">${f.packets}</td>
-                  <td class="mono muted">${formatBytes(f.bytes_fwd)} / ${formatBytes(f.bytes_rev)}</td>
-                  <td class="mono" style="color:${f.entropy >= 7.5 ? "#fbbf24" : "inherit"};">${f.entropy}</td>
-                  <td class="mono" style="color:${f.jitter_cv !== null && f.jitter_cv < 0.2 ? "#f87171" : "var(--muted)"};">${f.jitter_cv !== null ? f.jitter_cv : "—"}</td>
-                  <td class="mono muted">${escapeHtml(f.flags || "—")}</td>
-                </tr>`;
-            }).join("")}
-          </tbody>
-        </table>
+        <div class="kbn-table-scroll" style="max-height:360px;">
+          <table class="kbn-table">
+            <thead>
+              <tr>
+                <th style="width:84px;">Severity</th>
+                <th style="width:140px;">Category</th>
+                <th style="width:230px;">Finding</th>
+                <th>Detail</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${pc.anomalies.map((a) => {
+                const sv = String(a.severity || "info").toLowerCase();
+                return `
+                  <tr class="kbn-row ${sevCls(sv)} pcap-anom-row" data-sev="${escapeHtml(sv)}">
+                    <td><span class="fa-badge ${sevCls(sv)}">${escapeHtml(sv.toUpperCase())}</span></td>
+                    <td><span class="kbn-cat-badge">${escapeHtml(a.category || "Network")}</span></td>
+                    <td style="font-weight:600;color:var(--text);">${escapeHtml(a.title)}</td>
+                    <td class="mono kbn-msg">${escapeHtml(a.detail)}</td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
       </div>`);
   } else {
-    panes.flows.push(`<div class="activity-block"><div class="pane-head">Flows</div><pre>No IP flows decoded.</pre></div>`);
+    panes.overview.push(`
+      <div class="activity-block kbn-table-card">
+        <div class="pane-head kbn-table-head">Pattern-Free Behavioral &amp; Statistical Network Anomalies (0)</div>
+        <div style="padding:10px 12px;" class="muted mono">No beaconing, port-scan, exfiltration, or statistical DNS anomalies detected.</div>
+      </div>`);
   }
 
-  // --- TAB 3: DNS Queries ---
+  // --- TAB 2: TCP / UDP Conversations (single-click -> Follow Stream Modal) ---
+  if (pc.flows?.length) {
+    const maxFlowBytes = Math.max(1, ...pc.flows.map((f) => (f.bytes_fwd || 0) + (f.bytes_rev || 0)));
+    panes.flows.push(`
+      <div class="activity-block kbn-table-card">
+        <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span>TCP / UDP Conversations (${pc.flows.length} · click any flow to Follow Stream)</span>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="kbn-hits-badge" id="pcap-flow-cnt">${pc.flows.length} flows</span>
+            <input type="text" id="pcap-flow-filter" class="kbn-search-input" placeholder="Filter IP, port, proto, flags..." style="width:220px;height:24px;padding:2px 8px;background:var(--bg);border:1px solid var(--border);border-radius:3px;" />
+          </div>
+        </div>
+        <div class="kbn-table-scroll" style="max-height:520px;">
+          <table class="kbn-table">
+            <thead>
+              <tr>
+                <th style="width:78px;">Proto</th>
+                <th>Source</th>
+                <th>Destination</th>
+                <th style="width:62px;">Pkts</th>
+                <th style="width:185px;">Volume (Out / In)</th>
+                <th style="width:74px;">Entropy</th>
+                <th style="width:82px;">Jitter CV</th>
+                <th style="width:86px;">Flags</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${pc.flows.map((f) => {
+                const sb = `${f.app_proto} ${f.src_ip}:${f.src_port} ${f.dst_ip}:${f.dst_port} ${f.flags}`.toLowerCase();
+                const totB = (f.bytes_fwd || 0) + (f.bytes_rev || 0);
+                const pct = Math.max(4, Math.round((totB / maxFlowBytes) * 100));
+                const isBeacon = f.jitter_cv !== null && f.jitter_cv !== undefined && f.jitter_cv < 0.2;
+                const rowSev = isBeacon ? "sev-high" : (f.entropy >= 7.5 ? "sev-medium" : "sev-info");
+                return `
+                  <tr class="kbn-row ${rowSev} mf-net-row pcap-flow-row" data-fid="${escapeHtml(f.id)}" data-search="${escapeHtml(sb)}" style="cursor:pointer;" title="Click to follow reassembled stream">
+                    <td><span class="kbn-src-badge">${escapeHtml(f.app_proto || f.proto)}</span></td>
+                    <td class="mono mf-net-link">${escapeHtml(f.src_ip)}:${f.src_port}</td>
+                    <td class="mono">${escapeHtml(f.dst_ip)}:${f.dst_port}</td>
+                    <td class="mono muted">${f.packets}</td>
+                    <td>
+                      <div style="display:flex;flex-direction:column;gap:3px;">
+                        <span class="mono muted" style="font-size:10.5px;">${formatBytes(f.bytes_fwd || 0)} / ${formatBytes(f.bytes_rev || 0)}</span>
+                        <div class="rh-bar-track"><div class="rh-bar-fill" style="width:${pct}%;background:${isBeacon ? "#ef4444" : "#3b82f6"};"></div></div>
+                      </div>
+                    </td>
+                    <td class="mono" style="color:${f.entropy >= 7.5 ? "#fbbf24" : "inherit"};">${f.entropy ?? "—"}</td>
+                    <td class="mono" style="color:${isBeacon ? "#f87171" : "var(--muted)"};font-weight:${isBeacon ? "700" : "400"};">${f.jitter_cv !== null && f.jitter_cv !== undefined ? f.jitter_cv : "—"}</td>
+                    <td><span class="kbn-cat-badge">${escapeHtml(f.flags || "—")}</span></td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>`);
+  } else {
+    panes.flows.push(`<div class="activity-block kbn-table-card"><div class="pane-head kbn-table-head">TCP / UDP Conversations (0)</div><div style="padding:10px 12px;" class="muted mono">No IP flows decoded.</div></div>`);
+  }
+
+  // --- TAB 3: DNS Queries & Answers ---
   if (pc.dns?.length) {
     panes.dns.push(`
-      <div class="activity-block">
-        <div class="pane-head">DNS Queries &amp; Answers (${pc.dns.length})</div>
-        <table class="data-table">
-          <thead><tr><th>Pkt</th><th>Dir</th><th>Type</th><th>Query Name (QNAME)</th><th>Answers</th><th>Entropy</th><th>Statistical Note</th></tr></thead>
-          <tbody>
-            ${pc.dns.map((d) => `
+      <div class="activity-block kbn-table-card">
+        <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span>DNS Queries &amp; Answers (${pc.dns.length})</span>
+          <input type="text" id="pcap-dns-filter" class="kbn-search-input" placeholder="Filter domain, answer, type..." style="width:220px;height:24px;padding:2px 8px;background:var(--bg);border:1px solid var(--border);border-radius:3px;" />
+        </div>
+        <div class="kbn-table-scroll" style="max-height:520px;">
+          <table class="kbn-table">
+            <thead>
               <tr>
-                <td class="mono muted">${d.pkt}</td>
-                <td class="muted">${d.is_response ? "RESP" : "QRY"}</td>
-                <td class="mono">${escapeHtml(d.qtype)}</td>
-                <td class="mono">${escapeHtml(d.qname)}</td>
-                <td class="mono muted">${escapeHtml((d.answers || []).join(", ") || "—")}</td>
-                <td class="mono">${d.entropy}</td>
-                <td style="color:${d.anomaly ? "#f87171" : "var(--muted)"};">${escapeHtml(d.anomaly || "—")}</td>
-              </tr>`).join("")}
-          </tbody>
-        </table>
+                <th style="width:58px;">Pkt</th>
+                <th style="width:62px;">Dir</th>
+                <th style="width:66px;">Type</th>
+                <th>Query Name (QNAME)</th>
+                <th>Answers</th>
+                <th style="width:120px;">Entropy</th>
+                <th style="width:170px;">Statistical Note</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${pc.dns.map((d) => {
+                const sb = `${d.qname} ${d.qtype} ${(d.answers || []).join(" ")} ${d.anomaly || ""}`.toLowerCase();
+                const ent = Number(d.entropy || 0);
+                const entPct = Math.min(100, Math.round((ent / 6.0) * 100));
+                const isAnom = Boolean(d.anomaly) || ent >= 3.85;
+                return `
+                  <tr class="kbn-row ${isAnom ? "sev-high" : "sev-info"} pcap-dns-row" data-search="${escapeHtml(sb)}">
+                    <td class="mono muted">${d.pkt}</td>
+                    <td><span class="kbn-cat-badge">${d.is_response ? "RESP" : "QRY"}</span></td>
+                    <td><span class="kbn-src-badge">${escapeHtml(d.qtype)}</span></td>
+                    <td class="mono kbn-msg">${escapeHtml(d.qname)}</td>
+                    <td class="mono muted" style="font-size:11px;">${escapeHtml((d.answers || []).join(", ") || "—")}</td>
+                    <td>
+                      <div class="rh-count-cell">
+                        <span class="rh-count-num" style="color:${isAnom ? "#f87171" : "var(--text)"};">${ent}</span>
+                        <div class="rh-bar-track"><div class="rh-bar-fill" style="width:${entPct}%;background:${isAnom ? "#ef4444" : "#3b82f6"};"></div></div>
+                      </div>
+                    </td>
+                    <td>${d.anomaly ? `<span class="fa-badge sev-high">${escapeHtml(d.anomaly)}</span>` : `<span class="muted">—</span>`}</td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
       </div>`);
   } else {
-    panes.dns.push(`<div class="activity-block"><div class="pane-head">DNS</div><pre>No DNS traffic captured.</pre></div>`);
+    panes.dns.push(`<div class="activity-block kbn-table-card"><div class="pane-head kbn-table-head">DNS Queries &amp; Answers (0)</div><div style="padding:10px 12px;" class="muted mono">No DNS traffic captured.</div></div>`);
   }
 
-  // --- TAB 4: HTTP & TLS (SNI / JA3) ---
+  // --- TAB 4: TLS ClientHello (SNI & JA3) + HTTP/1.x Transactions ---
   if (pc.tls?.length) {
     panes.httptls.push(`
-      <div class="activity-block">
-        <div class="pane-head">TLS ClientHello Handshakes — SNI &amp; JA3 Fingerprints (${pc.tls.length})</div>
-        <table class="data-table">
-          <thead><tr><th>Pkt</th><th>Source &rarr; Dest</th><th>Version</th><th>SNI Hostname</th><th>Ciphers</th><th>JA3 MD5</th></tr></thead>
-          <tbody>
-            ${pc.tls.map((t) => `<tr><td class="mono muted">${t.pkt}</td><td class="mono muted">${escapeHtml(t.src_ip)} &rarr; ${escapeHtml(t.dst_ip)}:${t.dst_port}</td><td class="mono">${escapeHtml(t.tls_version)}</td><td class="mono">${escapeHtml(t.sni)}</td><td class="mono muted">${t.cipher_count}</td><td class="mono">${escapeHtml(t.ja3)}</td></tr>`).join("")}
-          </tbody>
-        </table>
+      <div class="activity-block kbn-table-card">
+        <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span>TLS ClientHello Handshakes — SNI &amp; JA3 Fingerprints (${pc.tls.length})</span>
+          <input type="text" id="pcap-tls-filter" class="kbn-search-input" placeholder="Filter SNI, JA3, IP..." style="width:220px;height:24px;padding:2px 8px;background:var(--bg);border:1px solid var(--border);border-radius:3px;" />
+        </div>
+        <div class="kbn-table-scroll" style="max-height:360px;">
+          <table class="kbn-table">
+            <thead>
+              <tr>
+                <th style="width:58px;">Pkt</th>
+                <th>Source &rarr; Destination</th>
+                <th style="width:86px;">Version</th>
+                <th>SNI Hostname</th>
+                <th style="width:68px;">Ciphers</th>
+                <th style="width:255px;">JA3 MD5 (click to copy)</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${pc.tls.map((t) => {
+                const sb = `${t.src_ip} ${t.dst_ip}:${t.dst_port} ${t.sni} ${t.ja3} ${t.tls_version}`.toLowerCase();
+                return `
+                  <tr class="kbn-row sev-info pcap-tls-row" data-search="${escapeHtml(sb)}">
+                    <td class="mono muted">${t.pkt}</td>
+                    <td class="mono muted" style="font-size:11px;">${escapeHtml(t.src_ip)} &rarr; ${escapeHtml(t.dst_ip)}:${t.dst_port}</td>
+                    <td><span class="kbn-cat-badge">${escapeHtml(t.tls_version)}</span></td>
+                    <td><span class="kbn-src-badge">${escapeHtml(t.sni || "—")}</span></td>
+                    <td class="mono muted">${t.cipher_count}</td>
+                    <td class="mono pcap-copy-ja3" data-copy="${escapeHtml(t.ja3 || "")}" style="cursor:pointer;font-size:11px;color:#93c5fd;" title="Click to copy JA3 MD5">${escapeHtml(t.ja3)}</td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
       </div>`);
   }
   if (pc.http?.length) {
     panes.httptls.push(`
-      <div class="activity-block">
-        <div class="pane-head">HTTP/1.x Transactions (${pc.http.length} · click row to Follow Stream)</div>
-        <table class="data-table">
-          <thead><tr><th>Pkt</th><th>Host</th><th>Request / Response Line</th><th>User-Agent</th><th>Content-Type</th></tr></thead>
-          <tbody>
-            ${pc.http.map((h) => `
-              <tr class="mf-net-row pcap-flow-row" data-fid="${escapeHtml(h.flow_id)}" style="cursor:pointer;">
-                <td class="mono muted">${h.pkt}</td>
-                <td class="mono mf-net-link">${escapeHtml(h.host || `${h.dst_ip}:${h.dst_port}`)}</td>
-                <td class="mono">${escapeHtml(h.first_line)}</td>
-                <td class="muted">${escapeHtml(h.user_agent || "—")}</td>
-                <td class="muted">${escapeHtml(h.content_type || "—")}</td>
-              </tr>`).join("")}
-          </tbody>
-        </table>
+      <div class="activity-block kbn-table-card">
+        <div class="pane-head kbn-table-head">HTTP/1.x Transactions (${pc.http.length} · click row to Follow Stream)</div>
+        <div class="kbn-table-scroll" style="max-height:320px;">
+          <table class="kbn-table">
+            <thead>
+              <tr>
+                <th style="width:58px;">Pkt</th>
+                <th style="width:185px;">Host</th>
+                <th>Request / Response Line</th>
+                <th style="width:180px;">User-Agent</th>
+                <th style="width:130px;">Content-Type</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${pc.http.map((h) => `
+                <tr class="kbn-row sev-info mf-net-row pcap-flow-row" data-fid="${escapeHtml(h.flow_id)}" style="cursor:pointer;">
+                  <td class="mono muted">${h.pkt}</td>
+                  <td><span class="kbn-src-badge">${escapeHtml(h.host || `${h.dst_ip}:${h.dst_port}`)}</span></td>
+                  <td class="mono kbn-msg">${escapeHtml(h.first_line)}</td>
+                  <td class="muted" style="font-size:11px;">${escapeHtml(h.user_agent || "—")}</td>
+                  <td class="mono muted" style="font-size:10.5px;">${escapeHtml(h.content_type || "—")}</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
       </div>`);
   }
   if (!panes.httptls.length) {
-    panes.httptls.push(`<div class="activity-block"><div class="pane-head">HTTP &amp; TLS</div><pre>No HTTP/1.x or TLS ClientHello handshakes captured.</pre></div>`);
+    panes.httptls.push(`<div class="activity-block kbn-table-card"><div class="pane-head kbn-table-head">HTTP &amp; TLS</div><div style="padding:10px 12px;" class="muted mono">No HTTP/1.x or TLS ClientHello handshakes captured.</div></div>`);
   }
 
   // --- TAB 5: Carved Transferred Objects ---
   if (pc.carved_objects?.length) {
     panes.objects.push(`
-      <div class="activity-block">
-        <div class="pane-head">Carved Transferred Objects (${pc.carved_objects.length} · PE / ELF / ZIP / PDF from TCP streams)</div>
-        <table class="data-table">
-          <thead><tr><th>#</th><th>Type</th><th>Flow</th><th>Size</th><th>Action</th></tr></thead>
-          <tbody>
-            ${pc.carved_objects.map((o) => `
+      <div class="activity-block kbn-table-card">
+        <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>Carved Transferred Objects (${pc.carved_objects.length} · PE / ELF / ZIP / PDF from TCP streams)</span>
+          <span class="rh-status-pill tampered">${pc.carved_objects.length} PAYLOAD(S)</span>
+        </div>
+        <div class="kbn-table-scroll" style="max-height:360px;">
+          <table class="kbn-table">
+            <thead>
               <tr>
-                <td class="mono muted">${o.index}</td>
-                <td><strong>${escapeHtml(o.kind)}</strong></td>
-                <td class="mono muted">${escapeHtml(o.flow_id)}</td>
-                <td class="mono">${formatBytes(o.size || 0)}</td>
-                <td><button type="button" class="btn-xs pcap-extract-btn" data-idx="${o.index}">Extract &amp; Load</button></td>
-              </tr>`).join("")}
-          </tbody>
-        </table>
+                <th style="width:56px;">#</th>
+                <th style="width:165px;">Object Type</th>
+                <th>Source TCP Flow</th>
+                <th style="width:105px;">Size</th>
+                <th style="width:135px;">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${pc.carved_objects.map((o) => `
+                <tr class="kbn-row sev-high">
+                  <td class="mono muted">${o.index}</td>
+                  <td><span class="fa-badge sev-high">${escapeHtml(o.kind)}</span></td>
+                  <td class="mono mf-net-link pcap-flow-row" data-fid="${escapeHtml(o.flow_id)}" style="cursor:pointer;" title="Click to Follow Stream">${escapeHtml(o.flow_id)}</td>
+                  <td class="mono">${formatBytes(o.size || 0)}</td>
+                  <td><button type="button" class="btn-xs btn-primary pcap-extract-btn" data-idx="${o.index}">Extract &amp; Load</button></td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
       </div>`);
   } else {
-    panes.objects.push(`<div class="activity-block"><div class="pane-head">Carved Objects</div><pre>No PE, ELF, ZIP, or PDF objects carved from streams.</pre></div>`);
+    panes.objects.push(`<div class="activity-block kbn-table-card"><div class="pane-head kbn-table-head">Carved Transferred Objects (0)</div><div style="padding:10px 12px;" class="muted mono">No PE, ELF, ZIP, or PDF objects carved from streams.</div></div>`);
   }
 
   // --- TAB 6: Packet List ---
   if (pc.packets?.length) {
     panes.packets.push(`
-      <div class="activity-block">
-        <div class="pane-head">Packet List (first ${pc.packets.length} of ${s.packet_count || pc.packets.length} packets · click to Follow Stream)</div>
-        <table class="data-table">
-          <thead><tr><th>No.</th><th>Timestamp</th><th>Source</th><th>Destination</th><th>Proto</th><th>Len</th><th>Info</th></tr></thead>
-          <tbody>
-            ${pc.packets.map((p) => `
-              <tr class="mf-net-row pcap-flow-row" data-fid="${escapeHtml(p.flow_id)}" style="cursor:pointer;">
-                <td class="mono muted">${p.no}</td>
-                <td class="mono muted">${escapeHtml(p.timestamp)}</td>
-                <td class="mono mf-net-link">${escapeHtml(p.src)}</td>
-                <td class="mono">${escapeHtml(p.dst)}</td>
-                <td class="mono">${escapeHtml(p.proto)}</td>
-                <td class="mono muted">${p.length}</td>
-                <td class="muted">${escapeHtml(p.info)}</td>
-              </tr>`).join("")}
-          </tbody>
-        </table>
+      <div class="activity-block kbn-table-card">
+        <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span>Packet List (first ${pc.packets.length} of ${s.packet_count || pc.packets.length} packets · click to Follow Stream)</span>
+          <input type="text" id="pcap-pkt-filter" class="kbn-search-input" placeholder="Filter src, dst, proto, info..." style="width:220px;height:24px;padding:2px 8px;background:var(--bg);border:1px solid var(--border);border-radius:3px;" />
+        </div>
+        <div class="kbn-table-scroll" style="max-height:520px;">
+          <table class="kbn-table">
+            <thead>
+              <tr>
+                <th style="width:58px;">No.</th>
+                <th style="width:155px;">Timestamp</th>
+                <th style="width:130px;">Source</th>
+                <th style="width:130px;">Destination</th>
+                <th style="width:74px;">Proto</th>
+                <th style="width:66px;">Len</th>
+                <th>Info</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${pc.packets.map((p) => {
+                const sb = `${p.no} ${p.src} ${p.dst} ${p.proto} ${p.info}`.toLowerCase();
+                return `
+                  <tr class="kbn-row sev-info mf-net-row pcap-flow-row pcap-pkt-row" data-fid="${escapeHtml(p.flow_id)}" data-search="${escapeHtml(sb)}" style="cursor:pointer;">
+                    <td class="mono muted">${p.no}</td>
+                    <td class="mono kbn-ts">${escapeHtml(p.timestamp)}</td>
+                    <td class="mono mf-net-link">${escapeHtml(p.src)}</td>
+                    <td class="mono">${escapeHtml(p.dst)}</td>
+                    <td><span class="kbn-src-badge">${escapeHtml(p.proto)}</span></td>
+                    <td class="mono muted">${p.length}</td>
+                    <td class="mono kbn-msg" style="font-size:11px;">${escapeHtml(p.info)}</td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
       </div>`);
   } else {
-    panes.packets.push(`<div class="activity-block"><div class="pane-head">Packets</div><pre>No packets decoded.</pre></div>`);
+    panes.packets.push(`<div class="activity-block kbn-table-card"><div class="pane-head kbn-table-head">Packet List (0)</div><div style="padding:10px 12px;" class="muted mono">No packets decoded.</div></div>`);
   }
 
   const tabDefs = [
@@ -4047,12 +4206,49 @@ function renderPcap(pc) {
   $$("#insp-pcap-body .mf-subtab-btn").forEach((btn) =>
     btn.addEventListener("click", () => switchPcapTab(btn.dataset.pcaptab))
   );
+  $$("#pcap-anom-sev-group .kbn-sev-btn").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      $$("#pcap-anom-sev-group .kbn-sev-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      const sev = btn.dataset.sev;
+      $$("#insp-pcap-body .pcap-anom-row").forEach((r) => {
+        r.classList.toggle("hidden", sev !== "all" && r.dataset.sev !== sev);
+      });
+    })
+  );
   $("#pcap-flow-filter")?.addEventListener("input", (e) => {
     const q = (e.target.value || "").trim().toLowerCase();
+    let vis = 0;
     $$("#insp-pcap-body .pcap-flow-row").forEach((r) => {
-      if (r.dataset.search !== undefined) r.classList.toggle("hidden", q && !r.dataset.search.includes(q));
+      if (r.dataset.search !== undefined && !r.classList.contains("pcap-pkt-row")) {
+        const hide = Boolean(q && !r.dataset.search.includes(q));
+        r.classList.toggle("hidden", hide);
+        if (!hide) vis++;
+      }
     });
+    const cntEl = $("#pcap-flow-cnt");
+    if (cntEl) cntEl.textContent = `${vis} flows`;
   });
+  $("#pcap-dns-filter")?.addEventListener("input", (e) => {
+    const q = (e.target.value || "").trim().toLowerCase();
+    $$("#insp-pcap-body .pcap-dns-row").forEach((r) => r.classList.toggle("hidden", Boolean(q && !r.dataset.search.includes(q))));
+  });
+  $("#pcap-tls-filter")?.addEventListener("input", (e) => {
+    const q = (e.target.value || "").trim().toLowerCase();
+    $$("#insp-pcap-body .pcap-tls-row").forEach((r) => r.classList.toggle("hidden", Boolean(q && !r.dataset.search.includes(q))));
+  });
+  $("#pcap-pkt-filter")?.addEventListener("input", (e) => {
+    const q = (e.target.value || "").trim().toLowerCase();
+    $$("#insp-pcap-body .pcap-pkt-row").forEach((r) => r.classList.toggle("hidden", Boolean(q && !r.dataset.search.includes(q))));
+  });
+  $$("#insp-pcap-body .pcap-copy-ja3").forEach((td) =>
+    td.addEventListener("click", () => {
+      const val = td.dataset.copy || "";
+      if (!val) return;
+      navigator.clipboard?.writeText(val).catch(() => {});
+      showToast(`Copied JA3 MD5: ${val}`);
+    })
+  );
   $$("#insp-pcap-body .pcap-flow-row").forEach((row) =>
     row.addEventListener("click", () => {
       if (!state.selectedSample || !row.dataset.fid) return;

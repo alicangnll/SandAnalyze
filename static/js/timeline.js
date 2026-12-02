@@ -235,7 +235,7 @@ function renderSuperTimeline(tl, scopeFilename) {
                           <div class="kbn-doc-k">event.category</div><div class="kbn-doc-v mono">${escapeHtml(ev.category)}</div>
                           <div class="kbn-doc-k">event.severity</div><div class="kbn-doc-v mono"><span class="fa-badge sev-${sev}">${sev.toUpperCase()}</span></div>
                           <div class="kbn-doc-k">file.sample</div><div class="kbn-doc-v mono">${escapeHtml(ev.sample)}</div>
-                          <div class="kbn-doc-k">message</div><div class="kbn-doc-v mono">${escapeHtml(ev.detail)}</div>
+                          <div class="kbn-doc-k">message</div><div class="kbn-doc-v mono" style="white-space:pre-wrap;">${escapeHtml(ev.detail)}</div>
                         </div>
                       </td>
                     </tr>`;
