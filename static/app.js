@@ -5056,25 +5056,80 @@ function renderSummary(r) {
   // PE Rich Header (DanS), Pure-Python ASN.1 Authenticode & Fuzzy Similarity
   if (fp.rich_header) {
     const rh = fp.rich_header;
+    const entries = rh.entries || [];
+    const totalObjs = entries.reduce((acc, e) => acc + (Number(e.count) || 0), 0);
+    const maxCnt = Math.max(1, ...entries.map((e) => Number(e.count) || 0));
     blocks.push(`
-      <div class="activity-block">
-        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
-          <span>PE Rich Header (DanS Toolchain Fingerprint · ${rh.entry_count || 0} entries)</span>
-          <span class="fa-badge ${rh.checksum_valid ? "sev-info" : "sev-high"}">${rh.checksum_valid ? "CHECKSUM VALID" : "TAMPERED / MISMATCH"}</span>
+      <div class="activity-block kbn-table-card">
+        <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span style="display:inline-flex;align-items:center;gap:8px;">
+            <span>PE Rich Header — DanS Toolchain Fingerprint</span>
+            <span class="kbn-cat-badge">${rh.entry_count || entries.length} entries · ${totalObjs} objs</span>
+          </span>
+          <span style="display:inline-flex;align-items:center;gap:6px;">
+            <span class="rh-status-pill ${rh.checksum_valid ? "valid" : "tampered"}">${rh.checksum_valid ? "CHECKSUM VALID" : "TAMPERED / MISMATCH"}</span>
+            ${rh.rich_md5 ? `<button type="button" class="btn-xs hash-copy-row" data-copy="${escapeHtml(rh.rich_md5)}" data-label="Rich MD5">Copy MD5</button>` : ""}
+          </span>
         </div>
-        <div class="entropy-stats-row">
-          <div class="entropy-stat"><span class="k">XOR Key</span><span class="v mono">${escapeHtml(rh.xor_key)}</span></div>
-          <div class="entropy-stat"><span class="k">Computed ROL32</span><span class="v mono">${escapeHtml(rh.computed_checksum)}</span></div>
-          <div class="entropy-stat"><span class="k">Rich MD5</span><span class="v mono">${escapeHtml(rh.rich_md5)}</span></div>
-          <div class="entropy-stat"><span class="k">Offset</span><span class="v mono">${escapeHtml(rh.offset)}</span></div>
+        <div class="rh-meta-grid">
+          <div class="rh-meta-cell copyable hash-copy-row" data-copy="${escapeHtml(rh.xor_key || "")}" data-label="Rich XOR Key" title="Click to copy XOR Key">
+            <span class="rh-meta-k">XOR Key</span>
+            <span class="rh-meta-v">${escapeHtml(rh.xor_key || "—")}</span>
+          </div>
+          <div class="rh-meta-cell copyable hash-copy-row" data-copy="${escapeHtml(rh.computed_checksum || "")}" data-label="Computed ROL32" title="Click to copy ROL32 Checksum">
+            <span class="rh-meta-k">Computed ROL32</span>
+            <span class="rh-meta-v ${rh.checksum_valid ? "ok" : "bad"}">${escapeHtml(rh.computed_checksum || "—")}</span>
+          </div>
+          <div class="rh-meta-cell">
+            <span class="rh-meta-k">DanS Offset</span>
+            <span class="rh-meta-v">${escapeHtml(rh.offset || "—")}</span>
+          </div>
+          <div class="rh-meta-cell copyable hash-copy-row" data-copy="${escapeHtml(rh.rich_md5 || "")}" data-label="Rich MD5" title="Click to copy Rich MD5${rh.rich_sha256 ? ` · SHA-256: ${rh.rich_sha256}` : ""}">
+            <span class="rh-meta-k">Rich MD5 (click to copy)</span>
+            <span class="rh-meta-v">${escapeHtml(rh.rich_md5 || "—")}</span>
+          </div>
         </div>
-        ${rh.entries?.length ? `
-          <table class="data-table">
-            <thead><tr><th>Prod ID</th><th>Toolchain</th><th>Build</th><th>Count</th></tr></thead>
-            <tbody>
-              ${rh.entries.slice(0, 20).map((e) => `<tr><td class="mono muted">${escapeHtml(e.prod_id)}</td><td>${escapeHtml(e.tool)}</td><td class="mono">${e.build_id}</td><td class="mono">${e.count}</td></tr>`).join("")}
-            </tbody>
-          </table>` : ""}
+        ${rh.anomalies?.length ? `
+          <div class="fa-list" style="padding:8px 10px;border-bottom:1px solid var(--border);">
+            ${rh.anomalies.map((a) => `
+              <div class="fa-card sev-high">
+                <div class="fa-head"><span class="fa-badge sev-high">TAMPERED</span><span class="fa-type">${escapeHtml(a.title)}</span></div>
+                <div class="fa-detail">${escapeHtml(a.detail)}</div>
+              </div>`).join("")}
+          </div>` : ""}
+        ${entries.length ? `
+          <div class="kbn-table-scroll" style="max-height:290px;">
+            <table class="kbn-table">
+              <thead>
+                <tr>
+                  <th style="width:92px;">Prod ID</th>
+                  <th style="width:108px;">Comp ID</th>
+                  <th>Toolchain / Compiler</th>
+                  <th style="width:82px;">Build</th>
+                  <th style="width:165px;">Obj Count</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${entries.slice(0, 40).map((e) => {
+                  const cnt = Number(e.count) || 0;
+                  const pct = Math.max(4, Math.round((cnt / maxCnt) * 100));
+                  return `
+                    <tr class="kbn-row ${rh.checksum_valid ? "sev-info" : "sev-high"}">
+                      <td><span class="kbn-cat-badge">${escapeHtml(e.prod_id)}</span></td>
+                      <td class="mono muted" style="font-size:11px;">${escapeHtml(e.comp_id || "—")}</td>
+                      <td><span class="kbn-src-badge">${escapeHtml(e.tool)}</span></td>
+                      <td class="mono">${escapeHtml(String(e.build_id))}</td>
+                      <td>
+                        <div class="rh-count-cell">
+                          <span class="rh-count-num">${cnt}</span>
+                          <div class="rh-bar-track"><div class="rh-bar-fill" style="width:${pct}%;"></div></div>
+                        </div>
+                      </td>
+                    </tr>`;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>` : ""}
       </div>`);
   }
 
@@ -5106,12 +5161,12 @@ function renderSummary(r) {
 
   if (fp.fuzzy_hash) {
     blocks.push(`
-      <div class="activity-block">
-        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
+      <div class="activity-block kbn-table-card">
+        <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;">
           <span>Fuzzy Hash (CTPH) &amp; Workspace Variant Similarity</span>
           <button type="button" class="btn-xs" id="fp-similar-btn">Compare Against All Samples</button>
         </div>
-        <div id="fp-similar-box" style="padding:8px 12px;" class="muted mono">Click "Compare Against All Samples" to match CTPH fuzzy hash &amp; Rich Header across uploads/ and exefiles/.</div>
+        <div id="fp-similar-box" style="padding:10px 12px;" class="muted mono">Click "Compare Against All Samples" to match CTPH fuzzy hash &amp; Rich Header across uploads/ and exefiles/.</div>
       </div>`);
   }
 
@@ -5134,20 +5189,69 @@ function renderSummary(r) {
     const b = ev.currentTarget;
     const box = host.querySelector("#fp-similar-box");
     if (!state.selectedSample || !box) return;
+    const origBtnText = b.textContent;
     b.disabled = true;
-    box.textContent = "Computing CTPH & Rich Header similarity across workspace...";
+    b.textContent = "Scanning...";
+    box.style.padding = "10px 12px";
+    box.innerHTML = `
+      <div class="ui-loading-box" style="max-width:none;width:100%;box-shadow:none;">
+        <div class="ui-loading-top">
+          <span class="ui-spinner"></span>
+          <span class="ui-loading-label">Computing CTPH &amp; Rich Header similarity across workspace...</span>
+        </div>
+        <div class="ui-loading-bar-row">
+          <div class="ui-loading-bar-track"><div class="ui-loading-bar-fill" style="width:8%;"></div></div>
+          <span class="ui-loading-pct">8%</span>
+        </div>
+      </div>`;
+    let cur = 8;
+    const fill = box.querySelector(".ui-loading-bar-fill");
+    const pctEl = box.querySelector(".ui-loading-pct");
+    const timer = setInterval(() => {
+      cur = Math.min(95, cur + Math.max(2, Math.round((96 - cur) * 0.18)));
+      if (fill) fill.style.width = `${cur}%`;
+      if (pctEl) pctEl.textContent = `${cur}%`;
+    }, 180);
     try {
       const res = await api(`/api/fingerprint/${encodeURIComponent(state.selectedSample)}`);
+      clearInterval(timer);
+      if (fill) fill.style.width = "100%";
+      if (pctEl) pctEl.textContent = "100%";
       const sims = res.similar_samples || [];
       if (!sims.length) {
+        box.style.padding = "10px 12px";
         box.textContent = "No similar variants (>=25% CTPH or matching Rich Hash) found in workspace.";
       } else {
-        box.innerHTML = `<table class="data-table"><thead><tr><th>Sample</th><th>CTPH Similarity</th><th>Rich Match</th><th>Size</th></tr></thead><tbody>${sims.map((s) => `<tr><td class="mono">${escapeHtml(s.filename)}</td><td class="mono" style="color:${s.similarity >= 70 ? "#f87171" : "#fbbf24"};">${s.similarity}%</td><td>${s.rich_match ? `<span class="fa-badge sev-high">MATCH</span>` : `<span class="muted">—</span>`}</td><td class="mono muted">${formatBytes(s.size)}</td></tr>`).join("")}</tbody></table>`;
+        box.style.padding = "0";
+        box.innerHTML = `
+          <div class="kbn-table-scroll" style="max-height:260px;">
+            <table class="kbn-table">
+              <thead><tr><th>Sample</th><th style="width:165px;">CTPH Similarity</th><th style="width:100px;">Rich Match</th><th style="width:90px;">Size</th></tr></thead>
+              <tbody>
+                ${sims.map((s) => `
+                  <tr class="kbn-row ${s.similarity >= 70 || s.rich_match ? "sev-high" : "sev-medium"}">
+                    <td class="mono kbn-msg">${escapeHtml(s.filename)}</td>
+                    <td>
+                      <div class="rh-count-cell">
+                        <span class="rh-count-num" style="color:${s.similarity >= 70 ? "#f87171" : "#fbbf24"};">${s.similarity}%</span>
+                        <div class="rh-bar-track"><div class="rh-bar-fill" style="width:${Math.max(4, Math.min(100, s.similarity))}%;background:${s.similarity >= 70 ? "#ef4444" : "#f59e0b"};"></div></div>
+                      </div>
+                    </td>
+                    <td>${s.rich_match ? `<span class="fa-badge sev-high">MATCH</span>` : `<span class="muted">—</span>`}</td>
+                    <td class="mono muted">${formatBytes(s.size)}</td>
+                  </tr>`).join("")}
+              </tbody>
+            </table>
+          </div>`;
       }
     } catch (err) {
+      clearInterval(timer);
+      box.style.padding = "10px 12px";
       box.textContent = `Similarity scan failed: ${err.message}`;
     } finally {
+      clearInterval(timer);
       b.disabled = false;
+      b.textContent = origBtnText;
     }
   });
 }
@@ -5201,15 +5305,44 @@ function renderSignatures(r) {
     </div>`);
 
   if (r.rich_header && r.rich_header.length) {
+    const sigMaxCnt = Math.max(1, ...r.rich_header.map((e) => Number(e.count) || 0));
+    const sigTotalObjs = r.rich_header.reduce((acc, e) => acc + (Number(e.count) || 0), 0);
     blocks.push(`
-      <div class="activity-block">
-        <div class="pane-head">${escapeHtml(t("dyn.rich_header", "Rich Header Entries"))} (${r.rich_header.length})</div>
-        <table class="data-table">
-          <thead><tr><th>Prod ID</th><th>Build</th><th>Count</th><th>Toolchain</th></tr></thead>
-          <tbody>
-            ${r.rich_header.map((e) => `<tr><td class="mono muted">${escapeHtml(e.prod_id)}</td><td class="mono">${escapeHtml(String(e.build))}</td><td class="mono muted">${escapeHtml(String(e.count))}</td><td class="mono">${escapeHtml(e.tool)}</td></tr>`).join("")}
-          </tbody>
-        </table>
+      <div class="activity-block kbn-table-card">
+        <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>${escapeHtml(t("dyn.rich_header", "Rich Header Entries"))}</span>
+          <span class="kbn-cat-badge">${r.rich_header.length} entries · ${sigTotalObjs} objs</span>
+        </div>
+        <div class="kbn-table-scroll" style="max-height:290px;">
+          <table class="kbn-table">
+            <thead>
+              <tr>
+                <th style="width:92px;">Prod ID</th>
+                <th>Toolchain / Compiler</th>
+                <th style="width:84px;">Build</th>
+                <th style="width:165px;">Obj Count</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${r.rich_header.map((e) => {
+                const cnt = Number(e.count) || 0;
+                const pct = Math.max(4, Math.round((cnt / sigMaxCnt) * 100));
+                return `
+                  <tr class="kbn-row sev-info">
+                    <td><span class="kbn-cat-badge">${escapeHtml(e.prod_id)}</span></td>
+                    <td><span class="kbn-src-badge">${escapeHtml(e.tool)}</span></td>
+                    <td class="mono">${escapeHtml(String(e.build))}</td>
+                    <td>
+                      <div class="rh-count-cell">
+                        <span class="rh-count-num">${cnt}</span>
+                        <div class="rh-bar-track"><div class="rh-bar-fill" style="width:${pct}%;"></div></div>
+                      </div>
+                    </td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
       </div>`);
   }
 

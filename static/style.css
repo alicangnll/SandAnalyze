@@ -3647,3 +3647,99 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   color: var(--text);
   overflow-wrap: anywhere;
 }
+
+/* PE Rich Header (DanS Toolchain Fingerprint) */
+.rh-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+.rh-meta-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 9px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  min-width: 0;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.rh-meta-cell.copyable {
+  cursor: pointer;
+}
+.rh-meta-cell.copyable:hover {
+  border-color: rgba(96, 165, 250, 0.45);
+  background: var(--surface-2);
+}
+.rh-meta-k {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  font-weight: 600;
+}
+.rh-meta-v {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rh-meta-v.ok {
+  color: #34d399;
+}
+.rh-meta-v.bad {
+  color: #f87171;
+}
+.rh-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2px 8px;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+.rh-status-pill.valid {
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #34d399;
+}
+.rh-status-pill.tampered {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: #fca5a5;
+}
+.rh-count-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rh-count-num {
+  min-width: 32px;
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+}
+.rh-bar-track {
+  flex: 1;
+  height: 5px;
+  background: var(--surface-2);
+  border-radius: 2px;
+  overflow: hidden;
+  min-width: 48px;
+}
+.rh-bar-fill {
+  height: 100%;
+  background: #3b82f6;
+  border-radius: 2px;
+}
