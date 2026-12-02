@@ -1009,6 +1009,178 @@ def api_disk_fs(filename: str):
         return jsonify({"error": f"Disk FS browse failed: {exc}"}), 500
 
 
+_TEXT_EXTS = {
+    ".txt", ".ini", ".cfg", ".conf", ".inf", ".log", ".bat", ".cmd", ".ps1", ".psm1",
+    ".vbs", ".js", ".ts", ".json", ".xml", ".yaml", ".yml", ".toml", ".html", ".htm",
+    ".css", ".csv", ".md", ".py", ".sh", ".bash", ".zsh", ".reg", ".sql", ".c", ".h", ".cpp",
+}
+
+
+def _is_text_payload(filename: str, raw: bytes) -> bool:
+    if not raw:
+        return True
+    sample = raw[:8192]
+    if b"\x00" in sample:
+        # Check UTF-16LE text (common in Windows .ini/.reg/.log)
+        try:
+            dec = sample.decode("utf-16-le")
+            printable = sum(1 for ch in dec if ch.isprintable() or ch in "\r\n\t")
+            if len(dec) >= 8 and (printable / len(dec)) >= 0.88:
+                return True
+        except Exception:
+            pass
+        return False
+    ext = os.path.splitext(filename.lower())[1]
+    if ext in _TEXT_EXTS:
+        return True
+    printable = sum(1 for b in sample if b in (9, 10, 13) or 32 <= b <= 126)
+    return (printable / len(sample)) >= 0.85
+
+
+def _decode_text_payload(raw: bytes) -> str:
+    sample = raw[:256 * 1024]
+    if b"\x00" in sample[:256]:
+        try:
+            return sample.decode("utf-16-le", errors="replace").replace("\x00", "")
+        except Exception:
+            pass
+    return sample.decode("utf-8", errors="replace")
+
+
+@app.route("/api/disk/<path:filename>/view", methods=["GET"])
+def api_disk_view(filename: str):
+    """Smart Disk Image file handler: returns text preview JSON if text, or downloads raw binary if ?download=1."""
+    try:
+        from sandanalyze.disk_fs import extract_disk_file
+
+        path = manager.resolve_sample_path(filename)
+        part_off = int((request.args.get("offset") or "0").strip(), 0)
+        file_id = (request.args.get("file_id") or "").strip()
+        if not file_id:
+            return jsonify({"error": "Missing file_id"}), 400
+        out_name, raw = extract_disk_file(path, partition_offset=part_off, file_id=file_id)
+        safe = os.path.basename(out_name) or "file.bin"
+        if request.args.get("download") == "1":
+            return Response(raw, mimetype="application/octet-stream", headers={"Content-Disposition": f'attachment; filename="{safe}"'})
+        import hashlib as _hl
+        is_txt = _is_text_payload(safe, raw)
+        return jsonify({
+            "ok": True,
+            "filename": safe,
+            "size": len(raw),
+            "is_text": is_txt,
+            "sha256": _hl.sha256(raw).hexdigest(),
+            "text": _decode_text_payload(raw) if is_txt else "",
+        })
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Disk file view failed: {exc}"}), 500
+
+
+@app.route("/api/memforensics/<path:filename>/file", methods=["GET"])
+def api_mem_file_view(filename: str):
+    """Smart Memory Image file handler: locates in-memory PE/module or resident file slice; reads text or downloads binary."""
+    try:
+        import hashlib as _hl
+        from sandanalyze.memory_forensics import analyze_memory_image, dump_process_pe
+
+        path = manager.resolve_sample_path(filename)
+        raw_path = (request.args.get("path") or "").strip()
+        if not raw_path:
+            return jsonify({"error": "Missing path"}), 400
+        base = os.path.basename(raw_path.replace("\\", "/")) or "artifact.bin"
+        base_low = base.lower()
+        fp = file_fingerprint(path)
+        mf = API_ANALYSIS_CACHE.get_or_compute(("memforensics", fp), lambda: analyze_memory_image(path))
+
+        raw = b""
+        source_note = ""
+
+        # 1. Match against in-memory carved PE/ELF/Mach-O modules (malfind / dlldump)
+        for mod in mf.get("modules", []):
+            mname = os.path.basename(str(mod.get("name") or "").replace("\\", "/")).lower()
+            if mname and (mname == base_low or base_low in mname):
+                off = int(str(mod.get("offset") or "0"), 0)
+                sz = min(max(int(mod.get("size") or 65536), 4096), 16 * 1024 * 1024)
+                with open(path, "rb") as f:
+                    f.seek(off)
+                    raw = f.read(sz)
+                source_note = f"In-memory module @ {mod.get('offset')} ({len(raw)} bytes)"
+                break
+
+        # 2. Match against live processes (CR3 procdump)
+        if not raw:
+            for proc in mf.get("processes", []):
+                pname = str(proc.get("name") or "").lower()
+                if pname and (pname == base_low or pname == os.path.splitext(base_low)[0]):
+                    try:
+                        poff = int(str(proc.get("offset") or "0"), 0) if proc.get("offset") else None
+                        _, raw, _meta = dump_process_pe(path, offset=poff, name=proc["name"])
+                        source_note = f"CR3 procdump ({proc['name']} @ {proc.get('offset')})"
+                        break
+                    except Exception:
+                        pass
+
+        # 3. Fallback: locate path string in memory image and extract resident page/context window
+        if not raw:
+            needles = [raw_path.encode("utf-16-le"), base.encode("utf-16-le"), raw_path.encode("utf-8"), base.encode("utf-8")]
+            file_sz = os.path.getsize(path)
+            found_off = -1
+            with open(path, "rb") as f:
+                chunk_sz = 4 * 1024 * 1024
+                pos = 0
+                while pos < min(file_sz, 256 * 1024 * 1024):
+                    f.seek(pos)
+                    buf = f.read(chunk_sz + 512)
+                    if not buf:
+                        break
+                    for nd in needles:
+                        idx = buf.find(nd)
+                        if idx >= 0:
+                            found_off = pos + idx
+                            break
+                    if found_off >= 0:
+                        break
+                    pos += chunk_sz
+                if found_off >= 0:
+                    page_start = found_off & ~0xFFF
+                    f.seek(page_start)
+                    raw = f.read(16384)
+                    source_note = f"Resident RAM page @ 0x{page_start:x} (16 KiB window)"
+
+        if not raw:
+            return jsonify({"error": f"File '{base}' path was referenced in RAM metadata, but its binary/text pages are not resident in this memory dump."}), 404
+
+        if request.args.get("download") == "1":
+            return Response(raw, mimetype="application/octet-stream", headers={"Content-Disposition": f'attachment; filename="{base}"'})
+
+        is_txt = _is_text_payload(base, raw)
+        # For non-binary text extensions found as a RAM page slice, extract readable text runs cleanly
+        text_out = ""
+        if is_txt:
+            text_out = _decode_text_payload(raw)
+        elif os.path.splitext(base_low)[1] in _TEXT_EXTS:
+            is_txt = True
+            text_out = _decode_text_payload(raw)
+
+        return jsonify({
+            "ok": True,
+            "filename": base,
+            "size": len(raw),
+            "is_text": is_txt,
+            "source": source_note,
+            "sha256": _hl.sha256(raw).hexdigest(),
+            "text": text_out,
+        })
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Memory file lookup failed: {exc}"}), 500
+
+
 @app.route("/api/disk/<path:filename>/extract", methods=["POST"])
 def api_disk_extract(filename: str):
     """Extract a regular or deleted file from a disk image partition into uploads/."""

@@ -79,6 +79,10 @@ func main() {
 	peerKeyFlag := flag.String("peer-key", "", "Optional 64-hex AES-256-GCM pairing key (auto-generated if empty)")
 	peerAllowFlag := flag.String("peer-allow", "", "Optional comma-separated IP/CIDR allowlist for peer server (e.g. 127.0.0.1,192.168.1.0/24)")
 	peerTTLFlag := flag.Int("peer-ttl", 0, "Optional idle auto-shutdown timeout in minutes for peer server (0 = disabled)")
+	connectFlag := flag.String("connect", "", "Reverse-connect outbound to a SandAnalyze server URL (e.g. https://sandanalyze.local:5050)")
+	enrollTokenFlag := flag.String("enroll-token", "", "Short Wazuh-style enrollment token from SandAnalyze (auto-fetches AES-256-GCM key & TLS pin)")
+	connectKeyFlag := flag.String("connect-key", "", "Optional manual 64-hex AES-256-GCM key (not needed when using -enroll-token)")
+	connectIntFlag := flag.Int("connect-interval", 3, "Poll interval in seconds for -connect reverse-beacon mode")
 	checkUpdateFlag := flag.Bool("check-update", false, "Check GitHub for newer SandAnalyze / SandAcquire releases")
 	listFlag := flag.Bool("list", false, "List available disks, partitions, and memory sources on this host")
 	jsonFlag := flag.Bool("json", false, "Output -list results as JSON")
@@ -125,6 +129,14 @@ func main() {
 		}
 		if st.Error != "" {
 			fmt.Printf("Error:   %s\n", st.Error)
+		}
+		return
+	}
+
+	if strings.TrimSpace(*connectFlag) != "" || strings.TrimSpace(*enrollTokenFlag) != "" {
+		if err := runReverseConnect(*connectFlag, *connectKeyFlag, *enrollTokenFlag, *connectIntFlag); err != nil {
+			fmt.Fprintf(os.Stderr, "[!] Reverse-connect failed: %v\n", err)
+			os.Exit(1)
 		}
 		return
 	}

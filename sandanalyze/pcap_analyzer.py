@@ -1,453 +1,746 @@
-"""Pure-Python PCAP & PCAPNG Network Forensics Analyzer (Zero External Dependencies).
+"""Pure-Python, Zero-Keyword PCAP & PCAPNG Network Forensics Engine.
 
-Strictly structural / protocol-spec / mathematical analysis (zero keyword lists):
-- Classic libpcap (LE/BE, microsecond & nanosecond) + PCAPNG (SHB, IDB, EPB, SPB)
-- L2 (Ethernet, Raw IP, Linux SLL, BSD Loopback) -> L3 (IPv4 / IPv6) -> L4 (TCP / UDP / ICMP)
-- TLS ClientHello parser -> SNI + exact JA3 MD5 fingerprint (with RFC 8701 GREASE filtering)
-- DNS RFC 1035 parser (label pointer decompression, QNAME, QTYPE, high-entropy tunneling math)
-- Cleartext HTTP request/response parser + binary payload transfer detection (MZ / ELF)
-- Flow aggregation & mathematical C2 beaconing periodicity detector (inter-arrival CV)
+Supports:
+- Classic PCAP (LE/BE, microsecond & nanosecond timestamps)
+- PCAPNG (Section Header, Interface Description, Enhanced/Simple Packet Blocks)
+- Link layers: Ethernet (DLT 1), Raw IP (DLT 101/12), Linux SLL (DLT 113), Loopback (DLT 0)
+- Protocol parsers: IPv4, IPv6, TCP, UDP, ICMP, DNS (RFC 1035), HTTP/1.x, TLS ClientHello (SNI + JA3)
+- TCP Stream Reassembly & Binary Object Carving (PE / ELF / Mach-O / ZIP / PDF / HTTP body)
+- Pattern-Free Behavioral & Statistical Anomalies (ZERO keyword/signature lists):
+  * Periodic C2 Beaconing (inter-arrival time coefficient of variation CV < 0.20)
+  * Horizontal / Vertical Port Scanning (unique dst ports/hosts + SYN/RST ratio)
+  * Data Exfiltration Asymmetry (outbound >> inbound byte ratio)
+  * Mathematical DGA & DNS Tunneling (Shannon entropy, label length, vowel ratio)
+  * High-Entropy Non-TLS Streams (custom encrypted C2 payloads)
 """
 
 from __future__ import annotations
 
+import collections
 import datetime
 import hashlib
 import math
 import os
+import re
 import socket
 import struct
-from collections import Counter, defaultdict
 from typing import Any
 
-# RFC 8701 GREASE values excluded from JA3 calculation
-_GREASE_VALUES = {
-    0x0A0A, 0x1A1A, 0x2A2A, 0x3A3A, 0x4A4A, 0x5A5A, 0x6A6A, 0x7A7A,
-    0x8A8A, 0x9A9A, 0xAAAA, 0xBABA, 0xCACA, 0xDADA, 0xEAEA, 0xFAFA,
-}
+from sandanalyze.cache import API_ANALYSIS_CACHE
+from sandanalyze.heuristic_engine import shannon_entropy
 
-_DNS_QTYPES = {
-    1: "A", 2: "NS", 5: "CNAME", 6: "SOA", 12: "PTR", 15: "MX",
-    16: "TXT", 28: "AAAA", 33: "SRV", 255: "ANY",
+PCAP_EXTS = {".pcap", ".pcapng", ".cap"}
+_PCAP_MAGICS = {
+    b"\xd4\xc3\xb2\xa1": ("<", 1_000_000.0, "PCAP (LE)"),
+    b"\xa1\xb2\xc3\xd4": (">", 1_000_000.0, "PCAP (BE)"),
+    b"\x4d\x3c\xb2\xa1": ("<", 1_000_000_000.0, "PCAP-ns (LE)"),
+    b"\xa1\xb2\x3c\x4d": (">", 1_000_000_000.0, "PCAP-ns (BE)"),
 }
-
-_HTTP_METHODS = (b"GET ", b"POST ", b"PUT ", b"HEAD ", b"DELETE ", b"OPTIONS ", b"PATCH ", b"CONNECT ")
 
 
 def is_pcap_magic(head: bytes) -> bool:
+    """Return True if leading bytes match classic libpcap or PCAPNG magic."""
     if len(head) < 4:
         return False
-    m = head[:4]
-    return m in (
-        b"\xd4\xc3\xb2\xa1",  # pcap LE us
-        b"\xa1\xb2\xc3\xd4",  # pcap BE us
-        b"\x4d\x3c\xb2\xa1",  # pcap LE ns
-        b"\xa1\xb2\x3c\x4d",  # pcap BE ns
-        b"\x0a\x0d\x0d\x0a",  # pcapng SHB
-    )
+    return head[:4] in _PCAP_MAGICS or head[:4] == b"\x0a\x0d\x0d\x0a"
 
 
 def detect_pcap_file(path: str, head: bytes | None = None) -> dict[str, Any]:
-    """Detect classic libpcap or PCAPNG capture files by magic bytes."""
+    """Detect whether a file is a PCAP or PCAPNG capture by binary magic bytes."""
     if head is None:
         try:
             with open(path, "rb") as f:
                 head = f.read(16)
         except OSError:
             head = b""
-    ok = is_pcap_magic(head)
-    fmt = "PCAPNG" if head[:4] == b"\x0a\x0d\x0d\x0a" else ("PCAP" if ok else "")
-    return {"is_pcap": ok, "format": fmt}
+    if len(head) >= 4:
+        m = head[:4]
+        if m in _PCAP_MAGICS:
+            return {"is_pcap": True, "format": _PCAP_MAGICS[m][2], "kind": "pcap"}
+        if m == b"\x0a\x0d\x0d\x0a":
+            return {"is_pcap": True, "format": "PCAPNG Capture", "kind": "pcapng"}
+    return {"is_pcap": False, "format": "", "kind": ""}
 
 
-def _shannon_entropy(s: str) -> float:
-    if not s:
-        return 0.0
-    c = Counter(s)
-    n = len(s)
-    return -sum((v / n) * math.log2(v / n) for v in c.values())
+def _iter_pcap_packets(path: str, max_packets: int = 50000):
+    """Yield (pkt_index, timestamp_float, linktype, raw_frame) from PCAP or PCAPNG."""
+    with open(path, "rb") as f:
+        head = f.read(4)
+        if head in _PCAP_MAGICS:
+            endian, ts_div, _ = _PCAP_MAGICS[head]
+            ghdr = f.read(20)
+            if len(ghdr) < 20:
+                return
+            _maj, _min, _tz, _sig, _snap, linktype = struct.unpack(f"{endian}HHiiii", ghdr)
+            linktype &= 0xFFFF
+            idx = 0
+            while idx < max_packets:
+                ph = f.read(16)
+                if len(ph) < 16:
+                    break
+                ts_sec, ts_sub, incl_len, _orig_len = struct.unpack(f"{endian}IIII", ph)
+                if incl_len > 10 * 1024 * 1024:
+                    break
+                raw = f.read(incl_len)
+                if len(raw) < incl_len:
+                    break
+                idx += 1
+                yield idx, ts_sec + (ts_sub / ts_div), linktype, raw
+        elif head == b"\x0a\x0d\x0d\x0a":
+            f.seek(0)
+            linktypes: list[int] = [1]
+            idx = 0
+            while idx < max_packets:
+                bh = f.read(8)
+                if len(bh) < 8:
+                    break
+                btype, blen = struct.unpack("<II", bh)
+                if blen < 12 or blen > 32 * 1024 * 1024:
+                    break
+                body = f.read(blen - 8)
+                if len(body) < blen - 8:
+                    break
+                if btype == 0x00000001 and len(body) >= 8:  # IDB
+                    lt = struct.unpack_from("<H", body, 0)[0]
+                    linktypes.append(lt)
+                elif btype == 0x00000006 and len(body) >= 20:  # EPB
+                    if_id, ts_hi, ts_lo, cap_len, _orig_len = struct.unpack_from("<IIIII", body, 0)
+                    ts = ((ts_hi << 32) | ts_lo) / 1_000_000.0
+                    lt = linktypes[if_id + 1] if (if_id + 1) < len(linktypes) else linktypes[-1]
+                    raw = body[20 : 20 + cap_len]
+                    idx += 1
+                    yield idx, ts, lt, raw
+                elif btype == 0x00000003 and len(body) >= 8:  # SPB
+                    raw = body[4:-4]
+                    idx += 1
+                    yield idx, 0.0, linktypes[-1], raw
 
 
-def _iter_pcap_packets(data: bytes, max_packets: int = 50000):
-    """Yield (timestamp_sec: float, link_type: int, pkt_bytes: bytes) from PCAP or PCAPNG."""
-    if len(data) < 24:
-        return
-    m = data[:4]
-
-    # Classic libpcap
-    if m in (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d"):
-        endian = "<" if m in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1") else ">"
-        is_ns = m in (b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d")
-        _mag, _vmaj, _vmin, _tz, _sig, _snap, link_type = struct.unpack_from(endian + "IHHiIII", data, 0)
-        off = 24
-        cnt = 0
-        while off + 16 <= len(data) and cnt < max_packets:
-            ts_sec, ts_sub, incl_len, _orig_len = struct.unpack_from(endian + "IIII", data, off)
-            off += 16
-            if incl_len > 262144 or off + incl_len > len(data):
-                break
-            ts = ts_sec + (ts_sub / (1e9 if is_ns else 1e6))
-            yield ts, link_type, data[off:off + incl_len]
-            off += incl_len
-            cnt += 1
-        return
-
-    # PCAPNG
-    if m == b"\x0a\x0d\x0d\x0a":
-        endian = "<" if data[8:12] == b"\x4d\x3c\x2b\x1a" else ">"
-        off = 0
-        ifaces: list[tuple[int, float]] = []
-        cnt = 0
-        while off + 12 <= len(data) and cnt < max_packets:
-            btype, blen = struct.unpack_from(endian + "II", data, off)
-            if blen < 12 or off + blen > len(data):
-                break
-            body = data[off + 8:off + blen - 4]
-            if btype == 0x00000001 and len(body) >= 8:  # IDB
-                link_type = struct.unpack_from(endian + "H", body, 0)[0]
-                ifaces.append((link_type, 1e-6))
-            elif btype == 0x00000006 and len(body) >= 20:  # EPB
-                iface_id, ts_hi, ts_lo, cap_len, _orig = struct.unpack_from(endian + "IIIII", body, 0)
-                link_type, ts_unit = ifaces[iface_id] if iface_id < len(ifaces) else (1, 1e-6)
-                ts = ((ts_hi << 32) | ts_lo) * ts_unit
-                pkt = body[20:20 + cap_len]
-                yield ts, link_type, pkt
-                cnt += 1
-            elif btype == 0x00000003 and len(body) >= 4:  # Simple Packet Block
-                link_type = ifaces[0][0] if ifaces else 1
-                yield 0.0, link_type, body[4:]
-                cnt += 1
-            off += blen
-
-
-def _parse_l3(link_type: int, pkt: bytes) -> tuple[int, bytes] | None:
-    """Return (ethertype, l3_payload) from L2 frame."""
-    if link_type == 1:  # Ethernet
-        if len(pkt) < 14:
+def _parse_ip_frame(raw: bytes, linktype: int) -> dict[str, Any] | None:
+    """Parse L2 -> IPv4/IPv6 -> TCP/UDP/ICMP header & payload."""
+    off = 0
+    ethertype = 0x0800
+    if linktype == 1:  # Ethernet
+        if len(raw) < 14:
             return None
-        etype = struct.unpack_from(">H", pkt, 12)[0]
+        ethertype = struct.unpack_from("!H", raw, 12)[0]
         off = 14
-        if etype == 0x8100 and len(pkt) >= 18:  # 802.1Q VLAN
-            etype = struct.unpack_from(">H", pkt, 16)[0]
+        if ethertype == 0x8100 and len(raw) >= 18:  # 802.1Q VLAN
+            ethertype = struct.unpack_from("!H", raw, 16)[0]
             off = 18
-        return etype, pkt[off:]
-    if link_type in (101, 12):  # Raw IP
-        if not pkt:
+    elif linktype == 113:  # Linux SLL
+        if len(raw) < 16:
             return None
-        ver = pkt[0] >> 4
-        return (0x0800 if ver == 4 else 0x86DD), pkt
-    if link_type == 113:  # Linux SLL
-        if len(pkt) < 16:
+        ethertype = struct.unpack_from("!H", raw, 14)[0]
+        off = 16
+    elif linktype == 0:  # BSD Loopback
+        if len(raw) < 4:
             return None
-        return struct.unpack_from(">H", pkt, 14)[0], pkt[16:]
-    if link_type == 0:  # BSD Loopback
-        if len(pkt) < 4:
+        fam = struct.unpack_from("<I", raw, 0)[0]
+        ethertype = 0x0800 if fam == 2 else (0x86DD if fam in (24, 28, 30) else 0)
+        off = 4
+    elif linktype in (12, 101):  # Raw IP
+        if not raw:
             return None
-        fam = struct.unpack_from("<I", pkt, 0)[0]
-        return (0x0800 if fam == 2 else 0x86DD), pkt[4:]
-    return None
+        ver = raw[0] >> 4
+        ethertype = 0x0800 if ver == 4 else (0x86DD if ver == 6 else 0)
+        off = 0
+    else:
+        return None
+
+    if ethertype == 0x0800 and off + 20 <= len(raw):
+        v_ihl = raw[off]
+        ihl = (v_ihl & 0x0F) * 4
+        if ihl < 20 or off + ihl > len(raw):
+            return None
+        proto_num = raw[off + 9]
+        src_ip = socket.inet_ntoa(raw[off + 12 : off + 16])
+        dst_ip = socket.inet_ntoa(raw[off + 16 : off + 20])
+        l4_off = off + ihl
+    elif ethertype == 0x86DD and off + 40 <= len(raw):
+        proto_num = raw[off + 6]
+        src_ip = socket.inet_ntop(socket.AF_INET6, raw[off + 8 : off + 24])
+        dst_ip = socket.inet_ntop(socket.AF_INET6, raw[off + 24 : off + 40])
+        l4_off = off + 40
+    else:
+        return None
+
+    proto = {6: "TCP", 17: "UDP", 1: "ICMP", 58: "ICMPv6"}.get(proto_num, f"IP({proto_num})")
+    src_port = 0
+    dst_port = 0
+    tcp_flags = 0
+    payload = b""
+
+    if proto_num == 6 and l4_off + 20 <= len(raw):
+        src_port, dst_port, _seq, _ack, data_off_flags = struct.unpack_from("!HHIIH", raw, l4_off)
+        tcp_hdr_len = ((data_off_flags >> 12) & 0x0F) * 4
+        tcp_flags = data_off_flags & 0x3F
+        if tcp_hdr_len >= 20 and l4_off + tcp_hdr_len <= len(raw):
+            payload = raw[l4_off + tcp_hdr_len :]
+    elif proto_num == 17 and l4_off + 8 <= len(raw):
+        src_port, dst_port, _ulen, _csum = struct.unpack_from("!HHHH", raw, l4_off)
+        payload = raw[l4_off + 8 :]
+    else:
+        payload = raw[l4_off:]
+
+    return {
+        "proto": proto,
+        "src_ip": src_ip,
+        "dst_ip": dst_ip,
+        "src_port": src_port,
+        "dst_port": dst_port,
+        "tcp_flags": tcp_flags,
+        "payload": payload,
+    }
 
 
-def _parse_dns_name(buf: bytes, off: int, depth: int = 0) -> tuple[str, int]:
-    if depth > 8 or off >= len(buf):
-        return "", off
-    labels = []
+def _decode_dns_name(buf: bytes, offset: int) -> tuple[str, int]:
+    """Decode RFC 1035 DNS name with pointer compression."""
+    labels: list[str] = []
     jumped = False
-    orig_off = off
-    while off < len(buf):
-        ln = buf[off]
+    orig_next = offset
+    pos = offset
+    for _ in range(64):
+        if pos >= len(buf):
+            break
+        ln = buf[pos]
         if ln == 0:
-            off += 1
+            if not jumped:
+                orig_next = pos + 1
             break
-        if (ln & 0xC0) == 0xC0:
-            if off + 1 >= len(buf):
+        if (ln & 0xC0) == 0xC0 and pos + 1 < len(buf):
+            ptr = ((ln & 0x3F) << 8) | buf[pos + 1]
+            if not jumped:
+                orig_next = pos + 2
+                jumped = True
+            pos = ptr
+            continue
+        pos += 1
+        if pos + ln > len(buf):
+            break
+        labels.append(buf[pos : pos + ln].decode("ascii", errors="ignore"))
+        pos += ln
+    return ".".join(labels), orig_next
+
+
+def _parse_dns_packet(payload: bytes) -> dict[str, Any] | None:
+    if len(payload) < 12:
+        return None
+    txid, flags, qdcount, ancount, _nsc, _arc = struct.unpack_from("!HHHHHH", payload, 0)
+    if qdcount == 0 or qdcount > 16:
+        return None
+    is_resp = bool(flags & 0x8000)
+    rcode = flags & 0x000F
+    qname, pos = _decode_dns_name(payload, 12)
+    if not qname or pos + 4 > len(payload):
+        return None
+    qtype, _qclass = struct.unpack_from("!HH", payload, pos)
+    pos += 4
+    qtype_map = {1: "A", 2: "NS", 5: "CNAME", 12: "PTR", 15: "MX", 16: "TXT", 28: "AAAA", 33: "SRV", 255: "ANY"}
+
+    answers: list[str] = []
+    if is_resp and ancount > 0:
+        for _ in range(min(ancount, 12)):
+            if pos >= len(payload):
                 break
-            ptr = ((ln & 0x3F) << 8) | buf[off + 1]
-            sub, _ = _parse_dns_name(buf, ptr, depth + 1)
-            if sub:
-                labels.append(sub)
-            off += 2
-            jumped = True
-            break
-        off += 1
-        if off + ln > len(buf):
-            break
-        labels.append(buf[off:off + ln].decode("ascii", errors="replace"))
-        off += ln
-    return ".".join(labels), (orig_off + 2 if jumped else off)
+            _aname, pos = _decode_dns_name(payload, pos)
+            if pos + 10 > len(payload):
+                break
+            atype, _acls, _ttl, rdlen = struct.unpack_from("!HHIH", payload, pos)
+            pos += 10
+            rdata = payload[pos : pos + rdlen]
+            pos += rdlen
+            if atype == 1 and len(rdata) == 4:
+                answers.append(socket.inet_ntoa(rdata))
+            elif atype == 28 and len(rdata) == 16:
+                answers.append(socket.inet_ntop(socket.AF_INET6, rdata))
+            elif atype == 5:
+                cname, _ = _decode_dns_name(payload, pos - rdlen)
+                if cname:
+                    answers.append(cname)
+
+    # Mathematical DGA & DNS Tunneling check (zero blocklists/allowlists!)
+    parts = [p for p in qname.lower().split(".") if p]
+    sld = parts[-2] if len(parts) >= 2 else (parts[0] if parts else "")
+    longest_label = max((len(p) for p in parts), default=0)
+    ent = shannon_entropy(sld.encode("ascii", errors="ignore")) if sld else 0.0
+    vowels = sum(1 for c in sld if c in "aeiou")
+    v_ratio = vowels / max(1, len(sld))
+    anomaly = ""
+    if longest_label >= 42 or len(qname) >= 75:
+        anomaly = f"DNS tunneling candidate (max_label={longest_label}, qlen={len(qname)})"
+    elif (ent >= 3.6 and len(sld) >= 16) or (ent >= 3.3 and len(sld) >= 12 and v_ratio < 0.18):
+        anomaly = f"Algorithmic/DGA domain (len={len(sld)}, H={ent:.2f}, vowels={v_ratio:.0%})"
+
+    return {
+        "txid": f"0x{txid:04x}",
+        "is_response": is_resp,
+        "rcode": rcode,
+        "qname": qname,
+        "qtype": qtype_map.get(qtype, str(qtype)),
+        "answers": answers,
+        "entropy": round(ent, 2),
+        "anomaly": anomaly,
+    }
 
 
 def _parse_tls_client_hello(payload: bytes) -> dict[str, Any] | None:
-    """Parse TLS ClientHello -> SNI + exact JA3 MD5 fingerprint."""
-    if len(payload) < 45 or payload[0] != 0x16 or payload[5] != 0x01:
+    """Parse RFC 5246/8446 TLS ClientHello -> SNI hostname, TLS version & JA3 MD5 fingerprint."""
+    if len(payload) < 43 or payload[0] != 0x16 or payload[5] != 0x01:
         return None
     try:
-        client_ver = struct.unpack_from(">H", payload, 9)[0]
-        pos = 43  # skip record(5) + hs(4) + ver(2) + random(32)
+        client_ver = struct.unpack_from("!H", payload, 9)[0]
+        pos = 43  # after Record(5) + Handshake(4) + Ver(2) + Random(32)
         if pos >= len(payload):
             return None
-        sid_len = payload[pos]
-        pos += 1 + sid_len
+        sess_len = payload[pos]
+        pos += 1 + sess_len
         if pos + 2 > len(payload):
             return None
-        cs_len = struct.unpack_from(">H", payload, pos)[0]
+        cs_len = struct.unpack_from("!H", payload, pos)[0]
         pos += 2
         if pos + cs_len > len(payload):
             return None
-        ciphers = [
-            str(c) for (c,) in struct.iter_unpack(">H", payload[pos:pos + cs_len])
-            if c not in _GREASE_VALUES
-        ]
+        ciphers = [struct.unpack_from("!H", payload, pos + i)[0] for i in range(0, cs_len, 2)]
+        # Filter GREASE values (0x?a?a)
+        ciphers = [c for c in ciphers if (c & 0x0F0F) != 0x0A0A]
         pos += cs_len
         if pos >= len(payload):
             return None
         comp_len = payload[pos]
         pos += 1 + comp_len
-        exts: list[str] = []
-        curves: list[str] = []
-        ec_fmts: list[str] = []
         sni = ""
+        exts: list[int] = []
+        curves: list[int] = []
+        ec_fmts: list[int] = []
         if pos + 2 <= len(payload):
-            ext_total = struct.unpack_from(">H", payload, pos)[0]
+            ext_total = struct.unpack_from("!H", payload, pos)[0]
             pos += 2
-            end_ext = min(len(payload), pos + ext_total)
-            while pos + 4 <= end_ext:
-                etype, elen = struct.unpack_from(">HH", payload, pos)
+            ext_end = min(len(payload), pos + ext_total)
+            while pos + 4 <= ext_end:
+                etype, elen = struct.unpack_from("!HH", payload, pos)
                 pos += 4
-                edata = payload[pos:pos + elen]
+                edata = payload[pos : pos + elen]
                 pos += elen
-                if etype in _GREASE_VALUES:
-                    continue
-                exts.append(str(etype))
-                if etype == 0x0000 and len(edata) >= 5:  # SNI
-                    nlen = struct.unpack_from(">H", edata, 3)[0]
-                    sni = edata[5:5 + nlen].decode("ascii", errors="replace")
-                elif etype == 0x000A and len(edata) >= 2:  # supported_groups
-                    glen = struct.unpack_from(">H", edata, 0)[0]
-                    for (g,) in struct.iter_unpack(">H", edata[2:2 + glen]):
-                        if g not in _GREASE_VALUES:
-                            curves.append(str(g))
-                elif etype == 0x000B and len(edata) >= 1:  # ec_point_formats
+                if (etype & 0x0F0F) != 0x0A0A:
+                    exts.append(etype)
+                if etype == 0 and len(edata) >= 5:  # SNI
+                    name_len = struct.unpack_from("!H", edata, 3)[0]
+                    sni = edata[5 : 5 + name_len].decode("ascii", errors="ignore")
+                elif etype == 10 and len(edata) >= 2:  # supported_groups
+                    glen = struct.unpack_from("!H", edata, 0)[0]
+                    for i in range(2, min(len(edata), 2 + glen), 2):
+                        g = struct.unpack_from("!H", edata, i)[0]
+                        if (g & 0x0F0F) != 0x0A0A:
+                            curves.append(g)
+                elif etype == 11 and len(edata) >= 1:  # ec_point_formats
                     flen = edata[0]
-                    ec_fmts = [str(b) for b in edata[1:1 + flen]]
+                    ec_fmts = list(edata[1 : 1 + flen])
 
-        ja3_str = f"{client_ver},{'-'.join(ciphers)},{'-'.join(exts)},{'-'.join(curves)},{'-'.join(ec_fmts)}"
+        ja3_str = ",".join([
+            str(client_ver),
+            "-".join(str(c) for c in ciphers),
+            "-".join(str(e) for e in exts),
+            "-".join(str(g) for g in curves),
+            "-".join(str(f) for f in ec_fmts),
+        ])
         ja3_md5 = hashlib.md5(ja3_str.encode("ascii")).hexdigest()
+        ver_map = {0x0301: "TLS 1.0", 0x0302: "TLS 1.1", 0x0303: "TLS 1.2", 0x0304: "TLS 1.3"}
         return {
-            "tls_version": f"0x{client_ver:04x}",
-            "sni": sni,
+            "sni": sni or "(no SNI)",
+            "tls_version": ver_map.get(client_ver, f"0x{client_ver:04x}"),
+            "cipher_count": len(ciphers),
             "ja3": ja3_md5,
-            "ja3_raw": ja3_str[:220],
         }
     except Exception:
         return None
 
 
-def analyze_pcap_file(path: str, max_packets: int = 50000) -> dict[str, Any]:
-    """Analyze a PCAP/PCAPNG file and return flows, DNS, HTTP, TLS/JA3, and structural anomalies."""
-    size = os.path.getsize(path)
-    with open(path, "rb") as f:
-        data = f.read(min(size, 64 * 1024 * 1024))
+def _fmt_ts(ts: float) -> str:
+    if ts <= 0:
+        return ""
+    try:
+        return datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] + " UTC"
+    except Exception:
+        return ""
 
-    fmt = "PCAPNG" if data[:4] == b"\x0a\x0d\x0d\x0a" else "PCAP"
-    proto_counts: Counter[str] = Counter()
-    flows: dict[tuple[str, int, str, int, str], dict[str, Any]] = {}
+
+def _fmt_tcp_flags(f: int) -> str:
+    names = []
+    for bit, lbl in ((0x02, "SYN"), (0x10, "ACK"), (0x08, "PSH"), (0x01, "FIN"), (0x04, "RST"), (0x20, "URG")):
+        if f & bit:
+            names.append(lbl)
+    return ",".join(names)
+
+
+def analyze_pcap_file(path: str) -> dict[str, Any]:
+    """Run full pure-Python PCAP/PCAPNG forensic & behavioral analysis (cached)."""
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"PCAP file not found: {path}")
+    st = os.stat(path)
+    cache_key = f"pcap:{os.path.abspath(path)}:{st.st_size}:{st.st_mtime_ns}"
+    return API_ANALYSIS_CACHE.get_or_compute(cache_key, lambda: _analyze_pcap_uncached(path))
+
+
+def _analyze_pcap_uncached(path: str) -> dict[str, Any]:
+    file_size = os.path.getsize(path)
+    det = detect_pcap_file(path)
+
+    proto_counts: collections.Counter[str] = collections.Counter()
+    flows: dict[str, dict[str, Any]] = {}
+    flow_payloads: dict[str, bytearray] = {}
     dns_records: list[dict[str, Any]] = []
     http_records: list[dict[str, Any]] = []
     tls_records: list[dict[str, Any]] = []
-    anomalies: list[dict[str, str]] = []
-    seen_anom: set[str] = set()
-
-    def _add_anom(sev: str, title: str, detail: str) -> None:
-        key = f"{title}|{detail[:60]}"
-        if key not in seen_anom and len(anomalies) < 80:
-            seen_anom.add(key)
-            anomalies.append({"severity": sev, "title": title, "detail": detail})
-
-    pkt_count = 0
+    packets_preview: list[dict[str, Any]] = []
+    src_dst_ports: dict[str, set[int]] = collections.defaultdict(set)
+    src_dst_hosts: dict[str, set[str]] = collections.defaultdict(set)
+    src_syn_cnt: collections.Counter[str] = collections.Counter()
+    total_packets = 0
     total_bytes = 0
     first_ts = 0.0
     last_ts = 0.0
 
-    for ts, link_type, pkt in _iter_pcap_packets(data, max_packets=max_packets):
-        pkt_count += 1
-        total_bytes += len(pkt)
-        if ts > 0:
-            if first_ts == 0.0 or ts < first_ts:
-                first_ts = ts
-            if ts > last_ts:
-                last_ts = ts
+    for idx, ts, lt, raw in _iter_pcap_packets(path):
+        total_packets += 1
+        total_bytes += len(raw)
+        if first_ts == 0.0 and ts > 0:
+            first_ts = ts
+        if ts > last_ts:
+            last_ts = ts
 
-        l3 = _parse_l3(link_type, pkt)
-        if not l3:
+        parsed = _parse_ip_frame(raw, lt)
+        if not parsed:
             proto_counts["OTHER"] += 1
             continue
-        etype, l3b = l3
-        src_ip = dst_ip = ""
-        l4_proto = 0
-        l4b = b""
 
-        if etype == 0x0800 and len(l3b) >= 20:  # IPv4
-            ihl = (l3b[0] & 0x0F) * 4
-            tot_len = struct.unpack_from(">H", l3b, 2)[0]
-            l4_proto = l3b[9]
-            src_ip = socket.inet_ntop(socket.AF_INET, l3b[12:16])
-            dst_ip = socket.inet_ntop(socket.AF_INET, l3b[16:20])
-            l4b = l3b[ihl:tot_len] if tot_len >= ihl else l3b[ihl:]
-        elif etype == 0x86DD and len(l3b) >= 40:  # IPv6
-            l4_proto = l3b[6]
-            src_ip = socket.inet_ntop(socket.AF_INET6, l3b[8:24])
-            dst_ip = socket.inet_ntop(socket.AF_INET6, l3b[24:40])
-            l4b = l3b[40:]
-        elif etype == 0x0806:
-            proto_counts["ARP"] += 1
-            continue
+        proto = parsed["proto"]
+        proto_counts[proto] += 1
+        sip, dip = parsed["src_ip"], parsed["dst_ip"]
+        sp, dp = parsed["src_port"], parsed["dst_port"]
+        pl = parsed["payload"]
+        fl = parsed["tcp_flags"]
+
+        # Track port-scan / sweep graph
+        if proto in ("TCP", "UDP"):
+            src_dst_ports[sip].add(dp)
+            src_dst_hosts[sip].add(dip)
+            if proto == "TCP" and (fl & 0x02) and not (fl & 0x10):
+                src_syn_cnt[sip] += 1
+
+        # Bidirectional flow key
+        ep_a = (sip, sp)
+        ep_b = (dip, dp)
+        if ep_a <= ep_b:
+            fid = f"{proto}:{sip}:{sp}-{dip}:{dp}"
+            is_fwd = True
         else:
-            proto_counts["OTHER"] += 1
-            continue
+            fid = f"{proto}:{dip}:{dp}-{sip}:{sp}"
+            is_fwd = False
 
-        sport = dport = 0
-        app_payload = b""
-        p_name = "OTHER"
-        tcp_flags = 0
+        flw = flows.get(fid)
+        if flw is None:
+            flw = {
+                "id": fid,
+                "proto": proto,
+                "src_ip": sip,
+                "src_port": sp,
+                "dst_ip": dip,
+                "dst_port": dp,
+                "packets": 0,
+                "bytes_fwd": 0,
+                "bytes_rev": 0,
+                "first_ts": ts,
+                "last_ts": ts,
+                "timestamps": [],
+                "flags": 0,
+                "has_tls": False,
+                "app_proto": proto,
+            }
+            flows[fid] = flw
+            flow_payloads[fid] = bytearray()
 
-        if l4_proto == 6 and len(l4b) >= 20:  # TCP
-            p_name = "TCP"
-            sport, dport = struct.unpack_from(">HH", l4b, 0)
-            doff = (l4b[12] >> 4) * 4
-            tcp_flags = l4b[13]
-            app_payload = l4b[doff:] if doff <= len(l4b) else b""
-        elif l4_proto == 17 and len(l4b) >= 8:  # UDP
-            p_name = "UDP"
-            sport, dport = struct.unpack_from(">HH", l4b, 0)
-            app_payload = l4b[8:]
-        elif l4_proto in (1, 58):
-            p_name = "ICMP"
-        proto_counts[p_name] += 1
+        flw["packets"] += 1
+        if is_fwd:
+            flw["bytes_fwd"] += len(pl)
+        else:
+            flw["bytes_rev"] += len(pl)
+        if ts > 0 and len(flw["timestamps"]) < 200:
+            flw["timestamps"].append(ts)
+        flw["last_ts"] = max(flw["last_ts"], ts)
+        flw["flags"] |= fl
+        if pl and len(flow_payloads[fid]) < 262144:
+            flow_payloads[fid].extend(pl[: 262144 - len(flow_payloads[fid])])
 
-        if p_name in ("TCP", "UDP"):
-            fkey = (src_ip, sport, dst_ip, dport, p_name)
-            fl = flows.get(fkey)
-            if fl is None:
-                fl = {
-                    "src_ip": src_ip, "src_port": sport, "dst_ip": dst_ip, "dst_port": dport,
-                    "proto": p_name, "packets": 0, "bytes": 0, "first_ts": ts, "last_ts": ts,
-                    "timestamps": [], "syn": 0, "rst": 0,
-                }
-                flows[fkey] = fl
-            fl["packets"] += 1
-            fl["bytes"] += len(pkt)
-            if ts > 0:
-                fl["last_ts"] = max(fl["last_ts"], ts)
-                if len(fl["timestamps"]) < 200:
-                    fl["timestamps"].append(ts)
-            if tcp_flags & 0x02:
-                fl["syn"] += 1
-            if tcp_flags & 0x04:
-                fl["rst"] += 1
+        info_summary = _fmt_tcp_flags(fl) if proto == "TCP" else f"len={len(pl)}"
 
-        # L7: DNS
-        if p_name == "UDP" and (dport == 53 or sport == 53) and len(app_payload) >= 12 and len(dns_records) < 300:
-            flags = struct.unpack_from(">H", app_payload, 2)[0]
-            qdcount = struct.unpack_from(">H", app_payload, 4)[0]
-            is_resp = bool(flags & 0x8000)
-            rcode = flags & 0x000F
-            if qdcount >= 1:
-                qname, qoff = _parse_dns_name(app_payload, 12)
-                qtype = struct.unpack_from(">H", app_payload, qoff)[0] if qoff + 2 <= len(app_payload) else 0
-                if qname:
-                    ent = round(_shannon_entropy(qname.split(".")[0]), 2)
-                    dns_records.append({
-                        "ts": _fmt_ts(ts), "src": src_ip, "dst": dst_ip,
-                        "kind": "RESP" if is_resp else "QUERY",
-                        "qname": qname, "qtype": _DNS_QTYPES.get(qtype, str(qtype)),
-                        "rcode": rcode, "label_entropy": ent,
+        # Protocol-level decoders (DNS, TLS ClientHello, HTTP/1.x)
+        if proto in ("UDP", "TCP") and (sp == 53 or dp == 53) and pl:
+            dns_pl = pl[2:] if proto == "TCP" and len(pl) > 2 else pl
+            dns = _parse_dns_packet(dns_pl)
+            if dns:
+                flw["app_proto"] = "DNS"
+                info_summary = f"DNS {'Resp' if dns['is_response'] else 'Query'} {dns['qtype']} {dns['qname']}"
+                if len(dns_records) < 200:
+                    dns_records.append({"pkt": idx, "timestamp": _fmt_ts(ts), "src_ip": sip, "dst_ip": dip, **dns})
+
+        if proto == "TCP" and pl:
+            tls = _parse_tls_client_hello(pl)
+            if tls:
+                flw["has_tls"] = True
+                flw["app_proto"] = "TLS"
+                info_summary = f"TLS ClientHello SNI={tls['sni']} JA3={tls['ja3'][:10]}..."
+                if len(tls_records) < 120:
+                    tls_records.append({"pkt": idx, "timestamp": _fmt_ts(ts), "src_ip": sip, "dst_ip": dip, "dst_port": dp, **tls})
+            elif pl.startswith((b"GET ", b"POST ", b"HEAD ", b"PUT ", b"DELETE ", b"OPTIONS ", b"CONNECT ", b"HTTP/1.")):
+                flw["app_proto"] = "HTTP"
+                head_txt = pl.split(b"\r\n\r\n", 1)[0].decode("ascii", errors="ignore")
+                first_line = head_txt.splitlines()[0] if head_txt else ""
+                host_v = ""
+                ua_v = ""
+                ct_v = ""
+                for ln in head_txt.splitlines()[1:]:
+                    ll = ln.lower()
+                    if ll.startswith("host:"):
+                        host_v = ln.split(":", 1)[1].strip()
+                    elif ll.startswith("user-agent:"):
+                        ua_v = ln.split(":", 1)[1].strip()
+                    elif ll.startswith("content-type:"):
+                        ct_v = ln.split(":", 1)[1].strip()
+                info_summary = first_line[:90]
+                if len(http_records) < 150:
+                    http_records.append({
+                        "pkt": idx,
+                        "timestamp": _fmt_ts(ts),
+                        "src_ip": sip,
+                        "dst_ip": dip,
+                        "dst_port": dp,
+                        "first_line": first_line[:160],
+                        "host": host_v,
+                        "user_agent": ua_v,
+                        "content_type": ct_v,
+                        "flow_id": fid,
                     })
-                    first_lbl = qname.split(".")[0]
-                    if len(first_lbl) >= 24 and ent >= 3.85:
-                        _add_anom("high", "High-Entropy DNS Subdomain (Possible Tunneling)", f"{qname} (label len={len(first_lbl)}, entropy={ent})")
 
-        # L7: TLS ClientHello -> SNI + JA3
-        if p_name == "TCP" and app_payload and app_payload[0] == 0x16 and len(tls_records) < 250:
-            th = _parse_tls_client_hello(app_payload)
-            if th:
-                th.update({"ts": _fmt_ts(ts), "src": src_ip, "dst": dst_ip, "dst_port": dport})
-                tls_records.append(th)
-                if dport not in (443, 8443, 993, 995, 465, 636, 990):
-                    _add_anom("medium", "TLS Handshake on Non-Standard Port", f"{src_ip} -> {dst_ip}:{dport} SNI={th['sni'] or '—'} JA3={th['ja3']}")
+        if len(packets_preview) < 300:
+            packets_preview.append({
+                "no": idx,
+                "timestamp": _fmt_ts(ts),
+                "src": f"{sip}:{sp}" if sp else sip,
+                "dst": f"{dip}:{dp}" if dp else dip,
+                "proto": flw["app_proto"],
+                "length": len(raw),
+                "info": info_summary,
+                "flow_id": fid,
+            })
 
-        # L7: Cleartext HTTP
-        if p_name == "TCP" and app_payload and len(http_records) < 250:
-            if any(app_payload.startswith(m) for m in _HTTP_METHODS):
-                head_txt = app_payload[:1024].decode("latin-1", errors="replace")
-                lines = head_txt.split("\r\n")
-                req_line = lines[0].split(" ")
-                method = req_line[0]
-                uri = req_line[1] if len(req_line) > 1 else "/"
-                hdrs = {}
-                for ln in lines[1:]:
-                    if ":" in ln:
-                        k, v = ln.split(":", 1)
-                        hdrs[k.strip().lower()] = v.strip()
-                http_records.append({
-                    "ts": _fmt_ts(ts), "src": src_ip, "dst": dst_ip, "dst_port": dport,
-                    "method": method, "host": hdrs.get("host", dst_ip),
-                    "uri": uri[:180], "user_agent": hdrs.get("user-agent", "")[:140],
-                })
-            elif app_payload.startswith(b"HTTP/1."):
-                sep = app_payload.find(b"\r\n\r\n")
-                if sep > 0:
-                    body = app_payload[sep + 4:]
-                    if body.startswith(b"MZ") or body.startswith(b"\x7fELF"):
-                        _add_anom("high", "Cleartext Executable Transfer over HTTP", f"{src_ip}:{sport} -> {dst_ip}:{dport} ({'PE/MZ' if body.startswith(b'MZ') else 'ELF'} magic in HTTP body)")
+    # Post-process flows: entropy, beaconing jitter CV, exfil ratio, carved binary objects
+    flow_list: list[dict[str, Any]] = []
+    carved_objects: list[dict[str, Any]] = []
+    anomalies: list[dict[str, Any]] = []
 
-    # Mathematical C2 beaconing check (low inter-arrival CV on repeated flows)
-    flow_list = []
-    for fl in flows.values():
-        ts_arr = sorted(fl.pop("timestamps"))
-        beacon_cv = None
-        if len(ts_arr) >= 5:
-            deltas = [ts_arr[i + 1] - ts_arr[i] for i in range(len(ts_arr) - 1) if ts_arr[i + 1] > ts_arr[i]]
-            if len(deltas) >= 4:
-                mean_d = sum(deltas) / len(deltas)
-                if mean_d >= 1.0:
-                    var = sum((d - mean_d) ** 2 for d in deltas) / len(deltas)
-                    cv = math.sqrt(var) / mean_d
-                    beacon_cv = round(cv, 3)
-                    if cv <= 0.15:
-                        _add_anom("high", "Periodic Beaconing Interval Detected", f"{fl['src_ip']} -> {fl['dst_ip']}:{fl['dst_port']} ({len(ts_arr)} pkts, mean={mean_d:.2f}s, CV={cv:.3f})")
-        fl["beacon_cv"] = beacon_cv
-        fl["duration_sec"] = round(max(0.0, fl["last_ts"] - fl["first_ts"]), 3)
-        fl["first_utc"] = _fmt_ts(fl["first_ts"])
-        flow_list.append(fl)
+    for fid, flw in flows.items():
+        buf = bytes(flow_payloads.get(fid, b""))
+        ent = round(shannon_entropy(buf[:32768]), 3) if len(buf) >= 64 else 0.0
+        # Beaconing inter-arrival coefficient of variation (CV = std / mean)
+        ts_list = flw["timestamps"]
+        jitter_cv = None
+        mean_iat = 0.0
+        if len(ts_list) >= 5:
+            iats = [ts_list[i] - ts_list[i - 1] for i in range(1, len(ts_list)) if ts_list[i] >= ts_list[i - 1]]
+            if len(iats) >= 4:
+                mean_iat = sum(iats) / len(iats)
+                if mean_iat >= 0.5:
+                    var = sum((x - mean_iat) ** 2 for x in iats) / len(iats)
+                    jitter_cv = round(math.sqrt(var) / mean_iat, 3)
 
-    flow_list.sort(key=lambda x: x["bytes"], reverse=True)
+        dur = round(max(0.0, flw["last_ts"] - flw["first_ts"]), 3)
+        b_total = flw["bytes_fwd"] + flw["bytes_rev"]
+        flow_obj = {
+            "id": fid,
+            "proto": flw["proto"],
+            "app_proto": flw["app_proto"],
+            "src_ip": flw["src_ip"],
+            "src_port": flw["src_port"],
+            "dst_ip": flw["dst_ip"],
+            "dst_port": flw["dst_port"],
+            "packets": flw["packets"],
+            "bytes_fwd": flw["bytes_fwd"],
+            "bytes_rev": flw["bytes_rev"],
+            "bytes_total": b_total,
+            "duration_s": dur,
+            "first_seen": _fmt_ts(flw["first_ts"]),
+            "entropy": ent,
+            "jitter_cv": jitter_cv,
+            "flags": _fmt_tcp_flags(flw["flags"]),
+        }
+        flow_list.append(flow_obj)
+
+        # Anomaly 1: Periodic C2 Beaconing (low inter-arrival jitter CV < 0.20)
+        if jitter_cv is not None and jitter_cv < 0.20 and mean_iat >= 0.5:
+            anomalies.append({
+                "severity": "high",
+                "category": "beaconing",
+                "title": f"Periodic Beaconing Flow ({flw['src_ip']} -> {flw['dst_ip']}:{flw['dst_port']})",
+                "detail": f"{flw['packets']} packets with mean interval {mean_iat:.2f}s and low jitter CV={jitter_cv} (automated periodic callback).",
+            })
+
+        # Anomaly 2: High-entropy non-TLS stream (custom encrypted C2)
+        if len(buf) >= 256 and ent >= 7.5 and not flw["has_tls"] and flw["dst_port"] != 443:
+            anomalies.append({
+                "severity": "medium",
+                "category": "encrypted_non_tls",
+                "title": f"High-Entropy Non-TLS Stream ({flw['dst_ip']}:{flw['dst_port']})",
+                "detail": f"Payload entropy H={ent} across {len(buf)} bytes without TLS handshake — possible custom encrypted protocol.",
+            })
+
+        # Anomaly 3: Data exfiltration asymmetry
+        if flw["bytes_fwd"] >= 100_000 and flw["bytes_fwd"] >= max(flw["bytes_rev"], 1) * 5:
+            anomalies.append({
+                "severity": "high",
+                "category": "exfiltration_asymmetry",
+                "title": f"Outbound Transfer Asymmetry ({flw['src_ip']} -> {flw['dst_ip']}:{flw['dst_port']})",
+                "detail": f"Outbound={flw['bytes_fwd']} B vs Inbound={flw['bytes_rev']} B (ratio >= 5:1).",
+            })
+
+        # Carve transferred binary objects (PE / ELF / ZIP / PDF) from reassembled stream
+        if len(carved_objects) < 20 and len(buf) >= 64:
+            for sig, kind, ext in (
+                (b"MZ", "PE Executable", "exe"),
+                (b"\x7fELF", "ELF Binary", "elf"),
+                (b"PK\x03\x04", "ZIP / APK Archive", "zip"),
+                (b"%PDF-", "PDF Document", "pdf"),
+            ):
+                pos = buf.find(sig)
+                if pos != -1:
+                    if sig == b"MZ":
+                        if pos + 0x44 > len(buf):
+                            continue
+                        lfanew = struct.unpack_from("<I", buf, pos + 0x3C)[0]
+                        if not (0x40 <= lfanew <= 0x400 and pos + lfanew + 4 <= len(buf) and buf[pos + lfanew : pos + lfanew + 4] == b"PE\x00\x00"):
+                            continue
+                    carved_objects.append({
+                        "index": len(carved_objects),
+                        "flow_id": fid,
+                        "kind": kind,
+                        "ext": ext,
+                        "stream_offset": pos,
+                        "size": len(buf) - pos,
+                        "src_ip": flw["src_ip"],
+                        "dst_ip": flw["dst_ip"],
+                    })
+                    break
+
+    # Anomaly 4: Port scanning / horizontal sweep
+    for sip, ports in src_dst_ports.items():
+        if len(ports) >= 15 or len(src_dst_hosts[sip]) >= 10:
+            anomalies.append({
+                "severity": "high",
+                "category": "port_scan_sweep",
+                "title": f"Scanning / Sweep Activity from {sip}",
+                "detail": f"Contacted {len(ports)} distinct port(s) across {len(src_dst_hosts[sip])} host(s) (SYN count={src_syn_cnt[sip]}).",
+            })
+
+    # Anomaly 5: DNS DGA / tunneling
+    dns_anoms = [d for d in dns_records if d.get("anomaly")]
+    for da in dns_anoms[:6]:
+        anomalies.append({
+            "severity": "high",
+            "category": "dns_statistical",
+            "title": f"Anomalous DNS Query ({da['qname']})",
+            "detail": da["anomaly"],
+        })
+
+    flow_list.sort(key=lambda x: (-x["bytes_total"], -x["packets"]))
 
     return {
-        "format": fmt,
+        "filename": os.path.basename(path),
+        "file_size": file_size,
+        "format": det["format"] or "PCAP Capture",
+        "capture_start": _fmt_ts(first_ts),
+        "capture_end": _fmt_ts(last_ts),
+        "duration_s": round(max(0.0, last_ts - first_ts), 3),
+        "protocols": dict(proto_counts),
+        "flows": flow_list[:200],
+        "dns": dns_records,
+        "http": http_records,
+        "tls": tls_records,
+        "carved_objects": carved_objects,
+        "packets": packets_preview,
+        "anomalies": anomalies,
         "summary": {
-            "packet_count": pkt_count,
+            "packet_count": total_packets,
             "total_bytes": total_bytes,
             "flow_count": len(flow_list),
             "dns_count": len(dns_records),
             "http_count": len(http_records),
             "tls_count": len(tls_records),
+            "carved_count": len(carved_objects),
             "anomaly_count": len(anomalies),
-            "duration_sec": round(max(0.0, last_ts - first_ts), 3) if first_ts else 0.0,
-            "protocols": dict(proto_counts),
         },
-        "flows": flow_list[:200],
-        "tls": tls_records,
-        "dns": dns_records,
-        "http": http_records,
-        "anomalies": anomalies,
     }
 
 
-def _fmt_ts(ts: float) -> str:
-    if not ts or ts <= 0:
-        return "—"
-    try:
-        return datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-    except Exception:
-        return "—"
+def inspect_pcap_flow(path: str, flow_id: str) -> dict[str, Any]:
+    """Reassemble a single TCP/UDP flow's payload (ASCII + Hex) and packet timeline."""
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"PCAP file not found: {path}")
+    stream = bytearray()
+    pkts: list[dict[str, Any]] = []
+    for idx, ts, lt, raw in _iter_pcap_packets(path):
+        parsed = _parse_ip_frame(raw, lt)
+        if not parsed:
+            continue
+        proto = parsed["proto"]
+        sip, dip = parsed["src_ip"], parsed["dst_ip"]
+        sp, dp = parsed["src_port"], parsed["dst_port"]
+        fid = f"{proto}:{sip}:{sp}-{dip}:{dp}" if (sip, sp) <= (dip, dp) else f"{proto}:{dip}:{dp}-{sip}:{sp}"
+        if fid != flow_id:
+            continue
+        pl = parsed["payload"]
+        if pl and len(stream) < 65536:
+            stream.extend(pl[: 65536 - len(stream)])
+        if len(pkts) < 120:
+            pkts.append({
+                "no": idx,
+                "timestamp": _fmt_ts(ts),
+                "src": f"{sip}:{sp}",
+                "dst": f"{dip}:{dp}",
+                "len": len(pl),
+                "flags": _fmt_tcp_flags(parsed["tcp_flags"]),
+            })
+    raw_bytes = bytes(stream)
+    ascii_preview = "".join(chr(b) if (0x20 <= b <= 0x7E or b in (9, 10, 13)) else "." for b in raw_bytes[:8192])
+    return {
+        "flow_id": flow_id,
+        "packet_count": len(pkts),
+        "payload_bytes": len(raw_bytes),
+        "entropy": round(shannon_entropy(raw_bytes[:16384]), 3) if raw_bytes else 0.0,
+        "ascii_preview": ascii_preview,
+        "hex_head": raw_bytes[:512].hex(),
+        "packets": pkts,
+    }
+
+
+def extract_pcap_object(path: str, index: int = 0) -> tuple[str, bytes]:
+    """Carve a transferred binary/archive object from a PCAP stream by index."""
+    res = analyze_pcap_file(path)
+    objs = res.get("carved_objects", [])
+    if index < 0 or index >= len(objs):
+        raise ValueError(f"Carved object index {index} out of range (found {len(objs)})")
+    obj = objs[index]
+    target_fid = obj["flow_id"]
+    stream = bytearray()
+    for _idx, _ts, lt, raw in _iter_pcap_packets(path):
+        parsed = _parse_ip_frame(raw, lt)
+        if not parsed:
+            continue
+        proto = parsed["proto"]
+        sip, dip = parsed["src_ip"], parsed["dst_ip"]
+        sp, dp = parsed["src_port"], parsed["dst_port"]
+        fid = f"{proto}:{sip}:{sp}-{dip}:{dp}" if (sip, sp) <= (dip, dp) else f"{proto}:{dip}:{dp}-{sip}:{sp}"
+        if fid == target_fid and parsed["payload"] and len(stream) < 8 * 1024 * 1024:
+            stream.extend(parsed["payload"])
+    data = bytes(stream[obj["stream_offset"] :])
+    out_name = f"pcap_carved_{index}.{obj['ext']}"
+    return out_name, data

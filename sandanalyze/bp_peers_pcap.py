@@ -2,29 +2,195 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+import secrets
+import threading
+import time
 from typing import Any
 
 from flask import Blueprint, jsonify, request
 
 from sandanalyze.pcap_analyzer import analyze_pcap_file
-from sandanalyze.peer_client import PeerRegistry, peer_pull_stream, peer_rpc
+from sandanalyze.peer_client import PeerRegistry, aes256_gcm_decrypt, aes256_gcm_encrypt, peer_pull_stream, peer_rpc
 
 
 def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) -> Blueprint:
     bp = Blueprint("peers_pcap", __name__)
     peer_registry = PeerRegistry(os.path.join(base_dir, "sessions", "peers.json"))
 
-    @bp.route("/api/pcap/<path:filename>", methods=["GET"])
-    def api_pcap_analyze(filename: str):
+    # Wazuh-style Auto-Enrollment & Per-Agent AES-256-GCM Key Store (sessions/reverse_agents.json)
+    rev_store_path = os.path.join(base_dir, "sessions", "reverse_agents.json")
+    rev_key_hex = (os.environ.get("SANDANALYZE_REVERSE_KEY") or "").strip()
+    if len(rev_key_hex) != 64:
+        rev_key_hex = secrets.token_hex(32)
+    rev_key = bytes.fromhex(rev_key_hex)
+    rev_lock = threading.Lock()
+    rev_agents: dict[str, dict[str, Any]] = {}
+    rev_keys: dict[str, str] = {}  # agent_id -> unique 64-hex AES-256-GCM key
+    rev_tokens: dict[str, float] = {}  # token -> expires_epoch
+    rev_queues: dict[str, list[dict[str, Any]]] = {}
+    rev_waiters: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
+
+    if os.path.isfile(rev_store_path):
         try:
-            path = manager.resolve_sample_path(filename)
-            return jsonify(analyze_pcap_file(path))
-        except FileNotFoundError:
-            return jsonify({"error": "Sample not found"}), 404
-        except Exception as exc:
-            return jsonify({"error": f"PCAP analysis failed: {exc}"}), 500
+            with open(rev_store_path, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            if isinstance(saved, dict):
+                rev_keys.update(saved.get("keys") or {})
+                for aid, meta in (saved.get("agents") or {}).items():
+                    rev_agents[aid] = meta
+        except Exception:
+            pass
+
+    def _save_rev_store() -> None:
+        try:
+            os.makedirs(os.path.dirname(rev_store_path), exist_ok=True)
+            with open(rev_store_path, "w", encoding="utf-8") as f:
+                json.dump({"keys": rev_keys, "agents": rev_agents}, f, indent=2)
+        except Exception:
+            pass
+
+    def _key_for_agent(aid: str) -> bytes:
+        kh = rev_keys.get(aid)
+        if kh and len(kh) == 64:
+            return bytes.fromhex(kh)
+        return rev_key
+
+    def _rev_decode() -> tuple[dict[str, Any], bytes]:
+        body = request.get_json(silent=True) or {}
+        aid_hint = str(body.get("agent_id") or "").strip()
+        k = _key_for_agent(aid_hint) if aid_hint else rev_key
+        raw = base64.b64decode(body.get("enc", ""))
+        return json.loads(aes256_gcm_decrypt(k, raw).decode("utf-8")), k
+
+    def _rev_encode(obj: dict[str, Any], key_bytes: bytes | None = None):
+        k = key_bytes or rev_key
+        blob = aes256_gcm_encrypt(k, json.dumps(obj).encode("utf-8"))
+        return jsonify({"enc": base64.b64encode(blob).decode("ascii")})
+
+    @bp.route("/api/peers/enroll/token", methods=["POST"])
+    def api_enroll_token():
+        tok = f"SA-{secrets.token_hex(2).upper()}-{secrets.token_hex(2).upper()}"
+        ttl = 600  # 10 minutes
+        with rev_lock:
+            now = time.time()
+            # Prune expired tokens
+            for k in [tk for tk, exp in rev_tokens.items() if exp < now]:
+                del rev_tokens[k]
+            rev_tokens[tok] = now + ttl
+        return jsonify({"token": tok, "expires_in_sec": ttl})
+
+    @bp.route("/api/peers/enroll", methods=["POST"])
+    def api_peer_enroll():
+        """Wazuh agent-auth style enrollment: agent presents short token, server issues unique AES-256-GCM key."""
+        body = request.get_json(silent=True) or {}
+        tok = str(body.get("token") or "").strip().upper()
+        env_tok = (os.environ.get("SANDANALYZE_ENROLL_TOKEN") or "").strip().upper()
+        now = time.time()
+        with rev_lock:
+            valid_tok = (bool(env_tok) and tok == env_tok) or (tok in rev_tokens and rev_tokens[tok] >= now)
+            if not valid_tok:
+                return jsonify({"error": "Invalid or expired enrollment token"}), 401
+            hostname = str(body.get("hostname") or "endpoint").strip()
+            os_name = str(body.get("os") or "unknown").strip()
+            arch = str(body.get("arch") or "unknown").strip()
+            version = str(body.get("version") or "").strip()
+            safe_host = "".join(c if c.isalnum() or c == "-" else "-" for c in hostname.lower()).strip("-") or "agent"
+            aid = f"{safe_host}-{secrets.token_hex(3)}"
+            agent_key_hex = secrets.token_hex(32)
+            rev_keys[aid] = agent_key_hex
+            rev_agents[aid] = {
+                "agent_id": aid,
+                "hostname": hostname,
+                "os": os_name,
+                "arch": arch,
+                "version": version,
+                "cwd": str(body.get("cwd") or ""),
+                "enrolled_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "last_seen_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            _save_rev_store()
+        case_manager.log_audit("peer_auto_enrolled", f"agent={aid} host={hostname} os={os_name}/{arch}")
+        return jsonify({
+            "ok": True,
+            "agent_id": aid,
+            "key_hex": agent_key_hex,
+            "cipher": "AES-256-GCM",
+            "poll_interval": 3,
+        }), 201
+
+    @bp.route("/api/peers/reverse/config", methods=["GET"])
+    def api_rev_config():
+        return jsonify({"key_hex": rev_key_hex, "cipher": "AES-256-GCM"})
+
+    @bp.route("/api/peers/reverse/agents", methods=["GET"])
+    def api_rev_agents():
+        with rev_lock:
+            return jsonify({"agents": list(rev_agents.values())})
+
+    @bp.route("/api/peers/reverse/poll", methods=["POST"])
+    def api_rev_poll():
+        try:
+            data, k = _rev_decode()
+        except Exception:
+            return jsonify({"error": "AES-256-GCM auth failed"}), 401
+        aid = str(data.get("agent_id") or "").strip()
+        if not aid:
+            return jsonify({"error": "agent_id required"}), 400
+        with rev_lock:
+            prev = rev_agents.get(aid) or {}
+            rev_agents[aid] = {
+                **prev,
+                "agent_id": aid,
+                "hostname": data.get("hostname", prev.get("hostname", "")),
+                "os": data.get("os", prev.get("os", "")),
+                "arch": data.get("arch", prev.get("arch", "")),
+                "version": data.get("version", prev.get("version", "")),
+                "cwd": data.get("cwd", prev.get("cwd", "")),
+                "active_job": data.get("active_job"),
+                "last_seen_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            tasks = rev_queues.pop(aid, [])
+        return _rev_encode({"ok": True, "tasks": tasks}, k)
+
+    @bp.route("/api/peers/reverse/result", methods=["POST"])
+    def api_rev_result():
+        try:
+            data, k = _rev_decode()
+        except Exception:
+            return jsonify({"error": "AES-256-GCM auth failed"}), 401
+        tid = str(data.get("task_id") or "")
+        with rev_lock:
+            waiter = rev_waiters.get(tid)
+            if waiter:
+                ev, box = waiter
+                box["result"] = data.get("result")
+                ev.set()
+        return _rev_encode({"ok": True}, k)
+
+    @bp.route("/api/peers/reverse/<agent_id>/exec", methods=["POST"])
+    def api_rev_exec(agent_id: str):
+        payload = request.get_json(silent=True) or {}
+        cmd = str(payload.get("cmd") or "").strip()
+        if not cmd:
+            return jsonify({"error": "cmd required"}), 400
+        tid = secrets.token_hex(8)
+        ev = threading.Event()
+        box: dict[str, Any] = {}
+        with rev_lock:
+            if agent_id not in rev_agents:
+                return jsonify({"error": "Reverse agent not connected"}), 404
+            rev_waiters[tid] = (ev, box)
+            rev_queues.setdefault(agent_id, []).append({"id": tid, "cmd": cmd, "payload": payload.get("payload") or {}})
+        ok = ev.wait(timeout=float(payload.get("timeout") or 20))
+        with rev_lock:
+            rev_waiters.pop(tid, None)
+        if not ok:
+            return jsonify({"error": "Timed out waiting for reverse agent response"}), 504
+        return jsonify(box.get("result") or {"ok": True})
+
 
     @bp.route("/api/peers", methods=["GET", "POST"])
     def api_peers():
@@ -45,7 +211,7 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
             return jsonify({"error": "url and key_hex are required"}), 400
         try:
             rec = peer_registry.pair_peer(name=name, url=url, key_hex=key_hex, tls_fp=tls_fp)
-            case_manager.record_audit("peer_paired", {"peer_id": rec["id"], "url": rec["url"], "os": rec.get("os")})
+            case_manager.log_audit("peer_paired", f"peer={rec['id']} url={rec['url']} os={rec.get('os')}")
             return jsonify({"peer": rec, "peers": peer_registry.list_peers()}), 201
         except Exception as exc:
             return jsonify({"error": f"Pairing failed: {exc}"}), 400
@@ -54,7 +220,7 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
     def api_peer_delete(peer_id: str):
         if not peer_registry.remove_peer(peer_id):
             return jsonify({"error": "Peer not found"}), 404
-        case_manager.record_audit("peer_removed", {"peer_id": peer_id})
+        case_manager.log_audit("peer_removed", f"peer={peer_id}")
         return jsonify({"ok": True, "peers": peer_registry.list_peers()})
 
     def _call_registered_peer(peer_id: str, endpoint: str, payload: dict | None = None, timeout: int = 25):
@@ -118,10 +284,7 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
                 tls_fp=peer.get("tls_fingerprint", ""),
                 max_mb=max_mb,
             )
-            case_manager.record_audit(
-                "peer_pulled_evidence",
-                {"peer_id": peer_id, "remote_path": rpath, "filename": res["filename"], "sha256": res["sha256"]},
-            )
+            case_manager.log_audit("peer_pulled_evidence", f"peer={peer_id} file={res['filename']} sha256={res['sha256']}")
             return jsonify(res), 201
         except Exception as exc:
             return jsonify({"error": f"Encrypted pull failed: {exc}"}), 502
@@ -132,7 +295,7 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
         res, err = _call_registered_peer(peer_id, "/peer/v1/acquire", payload, timeout=20)
         if err:
             return err
-        case_manager.record_audit("peer_acquire_started", {"peer_id": peer_id, "mode": payload.get("mode"), "source": payload.get("source")})
+        case_manager.log_audit("peer_acquire_started", f"peer={peer_id} mode={payload.get('mode')} source={payload.get('source')}")
         return jsonify(res), 202
 
     @bp.route("/api/peers/<peer_id>/job", methods=["GET", "POST"])

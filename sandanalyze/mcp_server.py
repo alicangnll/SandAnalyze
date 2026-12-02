@@ -819,6 +819,56 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["filename"],
         },
     },
+    {
+        "name": "pcap_analyze",
+        "description": "Analyze a PCAP or PCAPNG network capture (pure Python): extracts TCP/UDP flows, TLS ClientHello SNI + JA3 MD5 fingerprints, DNS queries/tunneling entropy, cleartext HTTP, and mathematical C2 beaconing intervals.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"filename": {"type": "string", "description": "PCAP/PCAPNG file in uploads/ or exefiles/"}},
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "peer_list",
+        "description": "List all paired SandAcquire remote endpoints (TLS 1.2/1.3 + AES-256-GCM) registered in SandAnalyze.",
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "peer_devices",
+        "description": "Query a paired SandAcquire endpoint over TLS + AES-256-GCM for available disks, partitions, and memory sources.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"peer_id": {"type": "string", "description": "Paired endpoint ID from peer_list"}},
+            "required": ["peer_id"],
+        },
+    },
+    {
+        "name": "peer_fs_inspect",
+        "description": "Run local forensic triage (magic, SHA-256, MD5, Shannon entropy, header hex) on a file directly on a paired remote SandAcquire endpoint without transferring the full file.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "peer_id": {"type": "string", "description": "Paired endpoint ID from peer_list"},
+                "path": {"type": "string", "description": "Absolute remote file path on the endpoint"},
+            },
+            "required": ["peer_id", "path"],
+        },
+    },
+    {
+        "name": "peer_acquire",
+        "description": "Trigger remote forensic disk or memory acquisition on a paired SandAcquire endpoint over TLS + AES-256-GCM.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "peer_id": {"type": "string", "description": "Paired endpoint ID from peer_list"},
+                "mode": {"type": "string", "description": "disk | mem | both"},
+                "source": {"type": "string", "description": "Remote device path or pid:<PID> or auto"},
+                "out_path": {"type": "string", "description": "Optional remote output path on endpoint"},
+                "max_mb": {"type": "integer", "description": "Optional size cap in MB (0 = full)"},
+            },
+            "required": ["peer_id", "mode"],
+        },
+    },
 ]
 
 
@@ -1693,6 +1743,40 @@ class SandAnalyzeMCP:
             if not os.path.isfile(sym_path):
                 sym_path = self.sandbox.resolve_sample_path(args["filename"])
             return parse_symbol_file(sym_path)
+
+        if name == "pcap_analyze":
+            from sandanalyze.pcap_analyzer import analyze_pcap_file
+
+            p = self.sandbox.resolve_sample_path(args["filename"])
+            return analyze_pcap_file(p)
+
+        if name == "peer_list":
+            from sandanalyze.peer_client import PeerRegistry
+
+            reg = PeerRegistry(os.path.join(self.sandbox.project_root, "sessions", "peers.json"))
+            return {"peers": reg.list_peers()}
+
+        if name in ("peer_devices", "peer_fs_inspect", "peer_acquire"):
+            from sandanalyze.peer_client import PeerRegistry, peer_rpc
+
+            reg = PeerRegistry(os.path.join(self.sandbox.project_root, "sessions", "peers.json"))
+            peer = reg.get_peer(args["peer_id"])
+            if not peer:
+                raise ValueError(f"Unknown peer_id: {args['peer_id']}")
+            ep_map = {
+                "peer_devices": ("/peer/v1/devices", {}),
+                "peer_fs_inspect": ("/peer/v1/fs/inspect", {"path": args["path"]}),
+                "peer_acquire": ("/peer/v1/acquire", {
+                    "mode": args["mode"],
+                    "source": args.get("source", "auto"),
+                    "out_path": args.get("out_path", ""),
+                    "max_mb": int(args.get("max_mb") or 0),
+                    "skip_errors": True,
+                }),
+            }
+            ep, payload = ep_map[name]
+            res, _ = peer_rpc(peer["url"], peer["key_hex"], ep, payload, tls_fp=peer.get("tls_fingerprint", ""))
+            return res
 
         raise ValueError(f"Unknown MCP tool: {name}")
 

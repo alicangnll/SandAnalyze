@@ -44,10 +44,17 @@
           </div>
         </div>
         <div class="ui-modal-body" style="padding:12px;overflow:auto;display:grid;grid-template-columns:280px 1fr;gap:12px;min-height:520px;">
-          <!-- Left: Pair Form + Connected Endpoints -->
+          <!-- Left: Wazuh-Style Auto-Enroll + Manual Pair + Connected Endpoints -->
           <div style="display:flex;flex-direction:column;gap:10px;min-width:0;">
             <div class="activity-block kbn-table-card" style="margin:0;">
-              <div class="pane-head kbn-table-head">Pair SandAcquire Endpoint</div>
+              <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;">
+                <span>Auto-Enroll Agent (Wazuh-Style)</span>
+                <button type="button" class="btn-xs btn-primary" id="peer-gen-tok-btn">Generate Token</button>
+              </div>
+              <div id="peer-enroll-box" style="padding:8px;font-size:11px;" class="muted mono">Click "Generate Token" to issue a 10-min enrollment code. SandAcquire auto-fetches its unique AES-256-GCM key &amp; TLS pin.</div>
+            </div>
+            <div class="activity-block kbn-table-card" style="margin:0;">
+              <div class="pane-head kbn-table-head">Direct Pair (Inbound Peer)</div>
               <div style="padding:9px;display:flex;flex-direction:column;gap:7px;">
                 <textarea id="peer-bundle-in" rows="2" placeholder='Paste Pairing Bundle JSON from SandAcquire (or fill fields below)' style="width:100%;font-family:var(--mono);font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:3px;padding:6px;"></textarea>
                 <input id="peer-url-in" type="text" placeholder="https://192.168.1.50:8766" style="height:26px;padding:0 8px;font-family:var(--mono);font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:3px;" />
@@ -351,6 +358,29 @@
     };
 
     backdrop.querySelector("#peer-wb-refresh").addEventListener("click", loadPeers);
+    backdrop.querySelector("#peer-gen-tok-btn")?.addEventListener("click", async (ev) => {
+      const b = ev.currentTarget;
+      const box = backdrop.querySelector("#peer-enroll-box");
+      b.disabled = true;
+      try {
+        const res = await _req("/api/peers/enroll/token", { method: "POST" });
+        const cmd = `sandacquire -connect ${window.location.origin} -enroll-token ${res.token}`;
+        box.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+            <span class="kbn-src-badge" style="font-size:12px;">${_esc(res.token)}</span>
+            <button type="button" class="btn-xs" id="peer-copy-enroll-cmd">Copy CLI</button>
+          </div>
+          <div class="mono" style="font-size:10px;word-break:break-all;color:var(--text);">${_esc(cmd)}</div>`;
+        box.querySelector("#peer-copy-enroll-cmd")?.addEventListener("click", () => {
+          navigator.clipboard?.writeText(cmd).catch(() => {});
+          _toast(`Copied enrollment command (${res.token})`);
+        });
+      } catch (err) {
+        _toast(err.message);
+      } finally {
+        b.disabled = false;
+      }
+    });
     backdrop.querySelector("#peer-pair-btn").addEventListener("click", async (ev) => {
       const b = ev.currentTarget;
       b.disabled = true;

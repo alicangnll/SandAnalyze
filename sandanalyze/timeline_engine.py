@@ -39,14 +39,20 @@ def _collect_events_from_inspection(filename: str, insp: dict[str, Any]) -> list
             _add(h.get("last_write_utc", ""), "RAM", "Registry Hive", f"{h.get('hive_type')}: {h.get('name')} @ {h.get('offset')}")
 
     # 2. PCAP / PCAPNG
-    pc = insp.get("pcap_info")
+    pc = insp.get("pcap_info") or insp.get("pcap_analysis")
     if pc:
         for d in pc.get("dns", []):
-            _add(d.get("timestamp", ""), "PCAP", "DNS", f"{d['qtype']} {d['qname']} -> {', '.join(d.get('answers') or [])}", "high" if d.get("anomaly") else "info")
+            ts = d.get("ts") or d.get("timestamp", "")
+            ans = ", ".join(d.get("answers") or [])
+            sev = "high" if (d.get("anomaly") or (d.get("label_entropy") or 0) >= 3.85) else "info"
+            _add(ts, "PCAP", "DNS", f"{d.get('kind', 'QUERY')} {d.get('qtype', '')} {d.get('qname', '')}{(' -> ' + ans) if ans else ''}", sev)
         for t in pc.get("tls", []):
-            _add(t.get("timestamp", ""), "PCAP", "TLS", f"SNI={t['sni']} ({t['tls_version']}, JA3={t['ja3'][:12]}...)")
+            ts = t.get("ts") or t.get("timestamp", "")
+            _add(ts, "PCAP", "TLS", f"SNI={t.get('sni') or '—'} ({t.get('tls_version', '')}, JA3={str(t.get('ja3', ''))[:12]}...)")
         for h in pc.get("http", []):
-            _add(h.get("timestamp", ""), "PCAP", "HTTP", f"{h.get('host')}: {h.get('first_line')}")
+            ts = h.get("ts") or h.get("timestamp", "")
+            req_line = h.get("first_line") or f"{h.get('method', '')} {h.get('uri', '')}".strip()
+            _add(ts, "PCAP", "HTTP", f"{h.get('host', '')}: {req_line}")
 
     # 3. Cellebrite UFED
     uf = insp.get("ufed_info")

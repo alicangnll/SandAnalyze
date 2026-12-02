@@ -2778,15 +2778,30 @@ function initLinuxFileManager(paths) {
         render();
       })
     );
-    mainEl.querySelectorAll(".lfm-file-row").forEach((r) =>
-      r.addEventListener("dblclick", () => {
+    mainEl.querySelectorAll(".lfm-file-row").forEach((r) => {
+      r.style.cursor = "pointer";
+      r.title = "Click to read (text) or download (binary) · Double-click to copy path";
+      r.addEventListener("click", () => {
+        const rawPath = r.dataset.raw || "";
+        if (!rawPath || !state.selectedSample) return;
+        const base = rawPath.replace(/\\/g, "/").split("/").pop() || "artifact.bin";
+        const q = `path=${encodeURIComponent(rawPath)}`;
+        openForensicFileOrDownload(
+          `/api/memforensics/${encodeURIComponent(state.selectedSample)}/file?${q}`,
+          `/api/memforensics/${encodeURIComponent(state.selectedSample)}/file?${q}&download=1`,
+          base,
+          rawPath
+        );
+      });
+      r.addEventListener("dblclick", (ev) => {
+        ev.stopPropagation();
         const rawPath = r.dataset.raw || "";
         if (navigator.clipboard && rawPath) {
           navigator.clipboard.writeText(rawPath).catch(() => {});
         }
         showToast(`Copied path: ${rawPath}`);
-      })
-    );
+      });
+    });
 
     if (statusEl) {
       statusEl.innerHTML = `<span>pwd: ${escapeHtml(showAllMode ? "/* (all)" : currentPath)}</span><span>${dirCnt} dir(s), ${fileCnt} file(s)</span>`;
@@ -2822,6 +2837,56 @@ function initLinuxFileManager(paths) {
   });
 
   render();
+}
+
+function openForensicFileOrDownload(viewUrl, downloadUrl, filename, fullPath = "") {
+  showToast(`Opening ${filename}...`);
+  api(viewUrl)
+    .then((d) => {
+      if (!d.is_text) {
+        const a = document.createElement("a");
+        a.href = downloadUrl;
+        a.download = d.filename || filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        showToast(`Downloading binary: ${d.filename || filename} (${formatBytes(d.size || 0)})`);
+        return;
+      }
+      document.querySelectorAll(".file-viewer-backdrop").forEach((el) => el.remove());
+      const backdrop = document.createElement("div");
+      backdrop.className = "ui-modal-backdrop file-viewer-backdrop";
+      backdrop.innerHTML = `
+        <div class="ui-modal" style="width:min(820px,calc(100vw - 32px));max-height:86vh;" role="dialog" aria-modal="true">
+          <div class="ui-modal-head" style="height:36px;padding:0 12px;">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+              <span class="ui-modal-title mono">${escapeHtml(d.filename || filename)}</span>
+              <span class="kbn-cat-badge">${formatBytes(d.size || 0)}</span>
+              ${d.source ? `<span class="kbn-src-badge">${escapeHtml(d.source)}</span>` : ""}
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn-xs" id="fv-copy-btn">Copy Text</button>
+              <a class="btn-xs btn" href="${escapeHtml(downloadUrl)}" download="${escapeHtml(d.filename || filename)}">Download</a>
+              <button type="button" class="btn-xs" id="fv-close-btn">Close</button>
+            </div>
+          </div>
+          <div class="ui-modal-body" style="padding:10px;overflow:auto;">
+            ${fullPath ? `<div class="mono muted" style="font-size:10.5px;margin-bottom:6px;word-break:break-all;">${escapeHtml(fullPath)} · SHA-256: ${escapeHtml((d.sha256 || "").slice(0, 24))}…</div>` : ""}
+            <pre class="upd-notes-pre" style="max-height:64vh;white-space:pre-wrap;">${escapeHtml(d.text || "(empty file)")}</pre>
+          </div>
+        </div>`;
+      document.body.appendChild(backdrop);
+      const close = () => backdrop.remove();
+      backdrop.querySelector("#fv-close-btn")?.addEventListener("click", close);
+      backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(); });
+      backdrop.querySelector("#fv-copy-btn")?.addEventListener("click", () => {
+        navigator.clipboard?.writeText(d.text || "").catch(() => {});
+        showToast(`Copied text of ${d.filename || filename}`);
+      });
+    })
+    .catch((err) => {
+      showToast(err.message || `Cannot open ${filename}`);
+    });
 }
 
 async function openMemProcessModal(procName, procOffset) {
@@ -4517,17 +4582,34 @@ async function browseDiskPartitionFs(partOffset) {
             <thead><tr><th>Name</th><th>Status</th><th>Size</th><th>Modified (UTC)</th><th>Offset</th><th>Action</th></tr></thead>
             <tbody>
               ${ents.map((e) => `
-                <tr>
+                <tr class="${e.extractable ? "disk-file-row" : ""}" data-off="${partOffset}" data-fid="${escapeHtml(e.id)}" data-name="${escapeHtml(e.name)}" style="${e.extractable ? "cursor:pointer;" : ""}" title="${e.extractable ? "Click to read (text) or download (binary)" : ""}">
                   <td class="mono">${e.is_dir ? "[DIR] " : ""}${escapeHtml(e.name)}</td>
                   <td>${e.deleted ? `<span class="fa-badge sev-high">DELETED</span>` : `<span class="fa-badge sev-info">ACTIVE</span>`}</td>
                   <td class="mono muted">${formatBytes(e.size || 0)}</td>
                   <td class="mono muted">${escapeHtml(e.modified || "—")}</td>
                   <td class="mono muted">${escapeHtml(e.data_offset || "—")}</td>
-                  <td>${e.extractable ? `<button type="button" class="btn-xs disk-extract-btn" data-off="${partOffset}" data-fid="${escapeHtml(e.id)}">Extract</button>` : `<span class="muted">—</span>`}</td>
+                  <td>${e.extractable ? `<button type="button" class="btn-xs disk-view-btn" data-off="${partOffset}" data-fid="${escapeHtml(e.id)}" data-name="${escapeHtml(e.name)}">Open</button> <button type="button" class="btn-xs disk-extract-btn" data-off="${partOffset}" data-fid="${escapeHtml(e.id)}">To Case</button>` : `<span class="muted">—</span>`}</td>
                 </tr>`).join("")}
             </tbody>
           </table>` : `<pre style="margin:0;padding:8px 12px;">No FAT16/FAT32, NTFS, or EXT2/3/4 entries found at offset ${escapeHtml(fs.partition_offset)}.</pre>`}
       </div>`;
+    const openDiskItem = (off, fid, name) => {
+      const q = `offset=${encodeURIComponent(off)}&file_id=${encodeURIComponent(fid)}`;
+      openForensicFileOrDownload(
+        `/api/disk/${encodeURIComponent(state.selectedSample)}/view?${q}`,
+        `/api/disk/${encodeURIComponent(state.selectedSample)}/view?${q}&download=1`,
+        name || "file.bin"
+      );
+    };
+    box.querySelectorAll(".disk-file-row").forEach((tr) =>
+      tr.addEventListener("click", (ev) => {
+        if (ev.target.closest("button")) return;
+        openDiskItem(tr.dataset.off, tr.dataset.fid, tr.dataset.name);
+      })
+    );
+    box.querySelectorAll(".disk-view-btn").forEach((b) =>
+      b.addEventListener("click", () => openDiskItem(b.dataset.off, b.dataset.fid, b.dataset.name))
+    );
     box.querySelectorAll(".disk-extract-btn").forEach((b) =>
       b.addEventListener("click", async () => {
         try {
@@ -5168,10 +5250,6 @@ function renderSummary(r) {
         </div>
         <div id="fp-similar-box" style="padding:10px 12px;" class="muted mono">Click "Compare Against All Samples" to match CTPH fuzzy hash &amp; Rich Header across uploads/ and exefiles/.</div>
       </div>`);
-  }
-
-  if (r.pcap_analysis && typeof renderPcapForensicsBlock === "function") {
-    blocks.push(renderPcapForensicsBlock(r.pcap_analysis));
   }
 
   const host = $("#insp-summary-body");

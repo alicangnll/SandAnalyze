@@ -232,8 +232,8 @@ class TestInlineDisasmAndWebSecurity(unittest.TestCase):
         # Updater semver check
         self.assertGreater(updater._parse_semver("v2.2.0"), updater._parse_semver("2.1.0"))
 
-        # MCP tools count (65 tools)
-        self.assertEqual(len(mcp_server.MCP_TOOLS), 65)
+        # MCP tools count (70 tools)
+        self.assertEqual(len(mcp_server.MCP_TOOLS), 70)
 
     def test_rbac_roles_zipbomb_and_symbol_loader(self) -> None:
         from sandanalyze.safe_io import safe_zlib_decompress
@@ -415,12 +415,45 @@ class TestInlineDisasmAndWebSecurity(unittest.TestCase):
                 for idx, pkt in enumerate((pkt1, pkt2, pkt3), start=1):
                     f.write(struct.pack("<IIII", 1700000000 + idx, 0, len(pkt), len(pkt)) + pkt)
             res = analyze_pcap_file(p)
-            self.assertEqual(res["format"], "PCAP")
+            self.assertIn("PCAP", res["format"])
             self.assertEqual(res["summary"]["packet_count"], 3)
             self.assertEqual(res["tls"][0]["sni"], "c2.example.invalid")
             self.assertEqual(len(res["tls"][0]["ja3"]), 32)
             self.assertEqual(res["dns"][0]["qname"], "c2.example.invalid")
             self.assertEqual(res["http"][0]["host"], "drop.example.invalid")
+
+            # Verify PCAP <-> Binary Pivot Graph correlation via shared domain c2.example.invalid
+            with open(os.path.join(tmp, "implant.bin"), "wb") as bf:
+                bf.write(b"MZ" + b"\x00" * 64 + b"https://c2.example.invalid/beacon " + b"\x00" * 64)
+            pg = build_pivot_graph([tmp])
+            shared_vals = {e["value"] for e in pg["shared_entities"]}
+            self.assertIn("c2.example.invalid", shared_vals)
+
+            # Verify Super Timeline ingests PCAP TLS/DNS/HTTP events
+            from sandanalyze.timeline_engine import build_super_timeline
+            tl = build_super_timeline([("sample.pcap", p)])
+            self.assertIn("PCAP", tl["sources"])
+            self.assertGreaterEqual(tl["total_events"], 3)
+
+        # Verify Wazuh-style Auto-Enrollment (short token -> server issues unique AES-256-GCM key -> encrypted poll)
+        from sandanalyze.peer_client import aes256_gcm_encrypt
+        client = web_app.app.test_client()
+        tok = json.loads(client.post("/api/peers/enroll/token").data)["token"]
+        self.assertTrue(tok.startswith("SA-"))
+        enr = client.post("/api/peers/enroll", json={
+            "token": tok, "hostname": "WIN11-IR", "os": "windows", "arch": "amd64", "version": "2.2.0"
+        })
+        self.assertEqual(enr.status_code, 201)
+        enr_d = json.loads(enr.data)
+        self.assertEqual(len(enr_d["key_hex"]), 64)
+        rkey = bytes.fromhex(enr_d["key_hex"])
+        enc_hb = base64.b64encode(aes256_gcm_encrypt(rkey, json.dumps({
+            "agent_id": enr_d["agent_id"], "hostname": "WIN11-IR", "os": "windows", "arch": "amd64", "version": "2.2.0"
+        }).encode())).decode()
+        rp = client.post("/api/peers/reverse/poll", json={"agent_id": enr_d["agent_id"], "enc": enc_hb})
+        self.assertEqual(rp.status_code, 200)
+        agents = json.loads(client.get("/api/peers/reverse/agents").data)["agents"]
+        self.assertTrue(any(a["agent_id"] == enr_d["agent_id"] for a in agents))
 
 
 if __name__ == "__main__":

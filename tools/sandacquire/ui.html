@@ -309,14 +309,28 @@ pre.notes {
       <!-- SandAnalyze Encrypted Peer Card (TLS + AES-256-GCM) -->
       <div class="card" id="peer-card">
         <div class="card-head">
-          <span>SandAnalyze Remote Peer (TLS + AES-256-GCM)</span>
+          <span>SandAnalyze Auto-Enroll &amp; Remote Peer (TLS + AES-256-GCM)</span>
           <span style="display:inline-flex;align-items:center;gap:6px;">
             <span class="pill" id="peer-pill">STOPPED</span>
             <button type="button" class="btn btn-xs btn-primary" id="peer-toggle-btn">Start Peer Server</button>
           </span>
         </div>
-        <div class="card-body" id="peer-body">
-          <div class="muted" style="font-size:11.5px;">Enable encrypted TLS + AES-256-GCM peering so SandAnalyze WebUI can remotely browse files, inspect images locally, or acquire disk/RAM over the network.</div>
+        <div class="card-body">
+          <div style="display:grid;grid-template-columns:1fr 140px auto;gap:6px;align-items:end;">
+            <div class="field">
+              <label>SandAnalyze Server URL (Wazuh-Style Auto-Enroll)</label>
+              <input type="text" id="enroll-url-in" placeholder="https://sandanalyze.local:5050">
+            </div>
+            <div class="field">
+              <label>Enroll Token</label>
+              <input type="text" id="enroll-tok-in" placeholder="SA-XXXX-XXXX">
+            </div>
+            <button type="button" class="btn btn-primary" id="enroll-go-btn" style="height:30px;">Auto-Enroll</button>
+          </div>
+          <div id="enroll-status-box" class="muted mono" style="font-size:11px;">AES-256-GCM key &amp; TLS cert pin are fetched automatically from SandAnalyze on enrollment.</div>
+          <div id="peer-body" style="border-top:1px solid var(--border);padding-top:8px;">
+            <div class="muted" style="font-size:11.5px;">Or start a local TLS + AES-256-GCM peer listener for direct inbound SandAnalyze connections.</div>
+          </div>
         </div>
       </div>
     </section>
@@ -421,6 +435,32 @@ function renderPeer(p) {
     body.innerHTML = `<div class="muted" style="font-size:11.5px;">Enable encrypted TLS + AES-256-GCM peering so SandAnalyze WebUI can remotely browse files, inspect images locally, or acquire disk/RAM over the network.</div>`;
   }
 }
+
+$("#enroll-go-btn")?.addEventListener("click", async () => {
+  const b = $("#enroll-go-btn");
+  const box = $("#enroll-status-box");
+  const srv = $("#enroll-url-in").value.trim();
+  const tok = $("#enroll-tok-in").value.trim();
+  if (!srv || !tok) { toast("Enter SandAnalyze Server URL and Enroll Token."); return; }
+  b.disabled = true; b.textContent = "Enrolling...";
+  try {
+    const r = await fetch("/api/peer/enroll", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ server_url: srv, token: tok }),
+    });
+    const d = await r.json();
+    if (!r.ok) { toast(d.error || "Enrollment failed"); box.style.color = "var(--err)"; box.textContent = d.error || "Enrollment failed"; return; }
+    box.style.color = "var(--ok)";
+    box.textContent = `Enrolled as ${d.agent_id} (AES-256-GCM key & TLS pin saved automatically).`;
+    toast(`Auto-enrolled as ${d.agent_id}`);
+  } catch (err) {
+    box.style.color = "var(--err)";
+    box.textContent = `Enrollment error: ${err.message}`;
+  } finally {
+    b.disabled = false; b.textContent = "Auto-Enroll";
+  }
+});
 
 $("#peer-toggle-btn").addEventListener("click", async () => {
   const btn = $("#peer-toggle-btn");

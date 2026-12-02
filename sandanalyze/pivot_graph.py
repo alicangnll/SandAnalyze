@@ -52,17 +52,47 @@ def _extract_fast_entities(path: str) -> dict[str, Any]:
 
     ips: set[str] = set()
     domains: set[str] = set()
+    ja3s: set[str] = set()
+
+    # Pure-Python PCAP / PCAPNG network observable extraction (IPs, DNS, TLS SNI, HTTP Host, JA3)
+    try:
+        from sandanalyze.pcap_analyzer import analyze_pcap_file, is_pcap_magic
+
+        if is_pcap_magic(data[:8]):
+            pc = analyze_pcap_file(path)
+            for fl in pc.get("flows", [])[:40]:
+                for ip_k in ("src_ip", "dst_ip"):
+                    ip = str(fl.get(ip_k) or "")
+                    if ip and not ip.startswith(("0.", "127.", "255.")):
+                        ips.add(ip)
+            for d in pc.get("dns", [])[:40]:
+                qn = str(d.get("qname") or "").lower().strip(".")
+                if qn and "." in qn:
+                    domains.add(qn)
+            for t in pc.get("tls", [])[:40]:
+                sni = str(t.get("sni") or "").lower().strip(".")
+                if sni and "." in sni:
+                    domains.add(sni)
+                if t.get("ja3"):
+                    ja3s.add(str(t["ja3"]))
+            for h in pc.get("http", [])[:40]:
+                host = str(h.get("host") or "").split(":")[0].lower().strip(".")
+                if host and "." in host:
+                    domains.add(host)
+    except Exception:
+        pass
+
     for m in _IPV4_RE.findall(data):
         ip = m.decode("ascii", errors="ignore")
         if not ip.startswith(("0.", "127.", "255.", "1.0.", "2.5.", "1.2.", "1.3.", "2.16.")):
             ips.add(ip)
-            if len(ips) >= 12:
+            if len(ips) >= 16:
                 break
     for m in _URL_HOST_RE.findall(data):
         dom = m.decode("ascii", errors="ignore").lower().strip(".")
         if dom and "." in dom and not dom.endswith((".dll", ".exe", ".sys", ".png", ".xml")):
             domains.add(dom)
-            if len(domains) >= 12:
+            if len(domains) >= 16:
                 break
 
     return {
@@ -73,6 +103,7 @@ def _extract_fast_entities(path: str) -> dict[str, Any]:
         "imphash": imphash,
         "ips": sorted(ips),
         "domains": sorted(domains),
+        "ja3s": sorted(ja3s),
     }
 
 
@@ -122,6 +153,8 @@ def build_pivot_graph(sample_dirs: list[str], max_files: int = 50) -> dict[str, 
             entity_to_samples.setdefault(("ip", ip), []).append(s["id"])
         for dom in s["domains"]:
             entity_to_samples.setdefault(("domain", dom), []).append(s["id"])
+        for ja3 in s.get("ja3s", []):
+            entity_to_samples.setdefault(("ja3", ja3), []).append(s["id"])
 
     shared_entities: list[dict[str, Any]] = []
     for (ekind, eval_str), sids in entity_to_samples.items():

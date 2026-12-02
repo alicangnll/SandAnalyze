@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -776,4 +777,350 @@ func shannonEntropy(b []byte) float64 {
 		ent -= p * math.Log2(p)
 	}
 	return ent
+}
+
+// ---------------------------------------------------------------------------
+// Reverse-Connect (Outbound TLS + AES-256-GCM Beacon) for NAT/Firewall Endpoints
+// ---------------------------------------------------------------------------
+func executeLocalPeerTask(cmd string, rawPayload json.RawMessage) map[string]any {
+	switch cmd {
+	case "devices":
+		return map[string]any{"ok": true, "disks": listDiskSources(), "memory": listMemorySources()}
+	case "job":
+		return map[string]any{"ok": true, "job": globalJob.Get()}
+	case "fs/list":
+		var req struct {
+			Path string `json:"path"`
+		}
+		_ = json.Unmarshal(rawPayload, &req)
+		dirPath := strings.TrimSpace(req.Path)
+		if dirPath == "" {
+			if cwd, err := os.Getwd(); err == nil {
+				dirPath = cwd
+			} else {
+				dirPath = "/"
+			}
+		}
+		entries, err := os.ReadDir(dirPath)
+		if err != nil {
+			return map[string]any{"ok": false, "error": err.Error(), "path": dirPath}
+		}
+		out := make([]map[string]any, 0, len(entries))
+		for _, e := range entries {
+			info, _ := e.Info()
+			var sz int64
+			var mt string
+			if info != nil {
+				sz = info.Size()
+				mt = info.ModTime().UTC().Format(time.RFC3339)
+			}
+			out = append(out, map[string]any{
+				"name": e.Name(), "path": filepath.Join(dirPath, e.Name()),
+				"is_dir": e.IsDir(), "size": sz, "mtime": mt,
+			})
+		}
+		return map[string]any{"ok": true, "path": dirPath, "parent": filepath.Dir(dirPath), "entries": out}
+	case "fs/inspect":
+		var req struct {
+			Path string `json:"path"`
+		}
+		_ = json.Unmarshal(rawPayload, &req)
+		res, err := inspectLocalFile(req.Path)
+		if err != nil {
+			return map[string]any{"ok": false, "error": err.Error()}
+		}
+		return res
+	case "acquire":
+		var req acquireReq
+		_ = json.Unmarshal(rawPayload, &req)
+		st, _, errMsg := startAcquireJob(req)
+		if errMsg != "" {
+			return map[string]any{"ok": false, "error": errMsg}
+		}
+		return map[string]any{"ok": true, "job": st}
+	default:
+		return map[string]any{"ok": false, "error": "unknown task cmd: " + cmd}
+	}
+}
+
+// EnrolledCreds stores Wazuh client.keys-style auto-provisioned credentials.
+type EnrolledCreds struct {
+	AgentID      string `json:"agent_id"`
+	ServerURL    string `json:"server_url"`
+	KeyHex       string `json:"key_hex"`
+	ServerTLSFP  string `json:"server_tls_fp,omitempty"`
+	PollInterval int    `json:"poll_interval"`
+	EnrolledUTC  string `json:"enrolled_utc"`
+}
+
+const credsFileName = ".sandacquire_keys.json"
+
+var (
+	revMu      sync.RWMutex
+	revRunning bool
+	revCreds   EnrolledCreds
+	revStopCh  chan struct{}
+)
+
+func loadEnrolledCreds() (EnrolledCreds, error) {
+	var c EnrolledCreds
+	b, err := os.ReadFile(credsFileName)
+	if err != nil {
+		return c, err
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return c, err
+	}
+	if c.AgentID == "" || len(c.KeyHex) != 64 {
+		return c, fmt.Errorf("incomplete credentials in %s", credsFileName)
+	}
+	return c, nil
+}
+
+func saveEnrolledCreds(c EnrolledCreds) error {
+	b, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(credsFileName, b, 0o600)
+}
+
+// enrollWithServer performs Wazuh agent-auth style enrollment: sends short token,
+// receives unique per-agent AES-256-GCM key, pins server TLS cert SHA-256 (TOFU), and persists locally.
+func enrollWithServer(serverURL, enrollToken string) (EnrolledCreds, error) {
+	base := strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	if base == "" {
+		return EnrolledCreds{}, fmt.Errorf("server URL is required for enrollment")
+	}
+	var capturedFP string
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				MinVersion:         tls.VersionTLS12,
+				InsecureSkipVerify: true,
+				VerifyConnection: func(cs tls.ConnectionState) error {
+					if len(cs.PeerCertificates) > 0 {
+						sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
+						capturedFP = hex.EncodeToString(sum[:])
+					}
+					return nil
+				},
+			},
+		},
+	}
+
+	host, _ := os.Hostname()
+	cwd, _ := os.Getwd()
+	reqBody, _ := json.Marshal(map[string]string{
+		"token":    strings.TrimSpace(enrollToken),
+		"hostname": host,
+		"os":       runtime.GOOS,
+		"arch":     runtime.GOARCH,
+		"version":  appVersion,
+		"cwd":      cwd,
+	})
+	resp, err := client.Post(base+"/api/peers/enroll", "application/json", bytes.NewReader(reqBody))
+	if err != nil {
+		return EnrolledCreds{}, fmt.Errorf("enrollment request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	var res struct {
+		OK           bool   `json:"ok"`
+		AgentID      string `json:"agent_id"`
+		KeyHex       string `json:"key_hex"`
+		PollInterval int    `json:"poll_interval"`
+		Error        string `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&res); err != nil {
+		return EnrolledCreds{}, fmt.Errorf("invalid enrollment response: %w", err)
+	}
+	if resp.StatusCode >= 400 || !res.OK || len(res.KeyHex) != 64 {
+		if res.Error != "" {
+			return EnrolledCreds{}, fmt.Errorf("enrollment rejected: %s", res.Error)
+		}
+		return EnrolledCreds{}, fmt.Errorf("enrollment rejected (HTTP %d)", resp.StatusCode)
+	}
+	if res.PollInterval < 1 {
+		res.PollInterval = 3
+	}
+	creds := EnrolledCreds{
+		AgentID:      res.AgentID,
+		ServerURL:    base,
+		KeyHex:       res.KeyHex,
+		ServerTLSFP:  capturedFP,
+		PollInterval: res.PollInterval,
+		EnrolledUTC:  time.Now().UTC().Format(time.RFC3339),
+	}
+	_ = saveEnrolledCreds(creds)
+	return creds, nil
+}
+
+func runReverseConnect(serverURL, keyHex, enrollToken string, intervalSec int) error {
+	var creds EnrolledCreds
+	if strings.TrimSpace(enrollToken) != "" {
+		c, err := enrollWithServer(serverURL, enrollToken)
+		if err != nil {
+			return err
+		}
+		creds = c
+		fmt.Fprintf(os.Stderr, "[+] Auto-enrolled with %s (agent_id=%s, AES-256-GCM key & TLS pin saved to %s)\n", creds.ServerURL, creds.AgentID, credsFileName)
+	} else if strings.TrimSpace(keyHex) == "" {
+		c, err := loadEnrolledCreds()
+		if err != nil {
+			return fmt.Errorf("no -enroll-token or -connect-key provided, and could not load %s: %w", credsFileName, err)
+		}
+		creds = c
+		if strings.TrimSpace(serverURL) != "" {
+			creds.ServerURL = strings.TrimRight(strings.TrimSpace(serverURL), "/")
+		}
+	} else {
+		host, _ := os.Hostname()
+		creds = EnrolledCreds{
+			AgentID:      fmt.Sprintf("%s-%s-%s", strings.ToLower(host), runtime.GOOS, runtime.GOARCH),
+			ServerURL:    strings.TrimRight(strings.TrimSpace(serverURL), "/"),
+			KeyHex:       strings.TrimSpace(keyHex),
+			PollInterval: intervalSec,
+		}
+	}
+	if intervalSec > 0 {
+		creds.PollInterval = intervalSec
+	}
+	if creds.PollInterval < 1 {
+		creds.PollInterval = 3
+	}
+	stopCh := make(chan struct{})
+	revMu.Lock()
+	revRunning = true
+	revCreds = creds
+	revStopCh = stopCh
+	revMu.Unlock()
+	return runReverseLoop(creds, stopCh)
+}
+
+func runReverseLoop(creds EnrolledCreds, stopCh chan struct{}) error {
+	key, err := hex.DecodeString(strings.TrimSpace(creds.KeyHex))
+	if err != nil || len(key) != 32 {
+		return fmt.Errorf("invalid AES-256-GCM key length")
+	}
+	pinnedFP := strings.ToLower(strings.TrimSpace(creds.ServerTLSFP))
+	client := &http.Client{
+		Timeout: 20 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				MinVersion:         tls.VersionTLS12,
+				InsecureSkipVerify: true,
+				VerifyConnection: func(cs tls.ConnectionState) error {
+					if pinnedFP != "" && len(cs.PeerCertificates) > 0 {
+						sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
+						got := hex.EncodeToString(sum[:])
+						if got != pinnedFP {
+							return fmt.Errorf("server TLS fingerprint mismatch: expected %s got %s", pinnedFP[:16], got[:16])
+						}
+					}
+					return nil
+				},
+			},
+		},
+	}
+
+	postEncrypted := func(path string, obj any) ([]byte, error) {
+		plain, _ := json.Marshal(obj)
+		enc, err := aesGCMEncrypt(key, plain)
+		if err != nil {
+			return nil, err
+		}
+		body, _ := json.Marshal(map[string]string{
+			"agent_id": creds.AgentID,
+			"enc":      base64.StdEncoding.EncodeToString(enc),
+		})
+		resp, err := client.Post(creds.ServerURL+path, "application/json", bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		var env struct {
+			Enc string `json:"enc"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&env); err != nil {
+			return nil, err
+		}
+		raw, err := base64.StdEncoding.DecodeString(env.Enc)
+		if err != nil {
+			return nil, err
+		}
+		return aesGCMDecrypt(key, raw)
+	}
+
+	host, _ := os.Hostname()
+	fmt.Fprintf(os.Stderr, "[+] SandAcquire Reverse-Connect (TLS + AES-256-GCM) -> %s (agent=%s, interval=%ds)\n", creds.ServerURL, creds.AgentID, creds.PollInterval)
+	for {
+		select {
+		case <-stopCh:
+			return nil
+		default:
+		}
+		cwd, _ := os.Getwd()
+		rawResp, err := postEncrypted("/api/peers/reverse/poll", map[string]any{
+			"agent_id": creds.AgentID, "hostname": host, "os": runtime.GOOS,
+			"arch": runtime.GOARCH, "version": appVersion, "cwd": cwd, "active_job": globalJob.Get(),
+		})
+		if err == nil {
+			var pollRes struct {
+				Tasks []struct {
+					ID      string          `json:"id"`
+					Cmd     string          `json:"cmd"`
+					Payload json.RawMessage `json:"payload"`
+				} `json:"tasks"`
+			}
+			if json.Unmarshal(rawResp, &pollRes) == nil {
+				for _, t := range pollRes.Tasks {
+					res := executeLocalPeerTask(t.Cmd, t.Payload)
+					_, _ = postEncrypted("/api/peers/reverse/result", map[string]any{
+						"agent_id": creds.AgentID, "task_id": t.ID, "result": res,
+					})
+				}
+			}
+		}
+		select {
+		case <-stopCh:
+			return nil
+		case <-time.After(time.Duration(creds.PollInterval) * time.Second):
+		}
+	}
+}
+
+func startReverseEnrollAsync(serverURL, enrollToken string) (EnrolledCreds, error) {
+	creds, err := enrollWithServer(serverURL, enrollToken)
+	if err != nil {
+		return EnrolledCreds{}, err
+	}
+	revMu.Lock()
+	if revStopCh != nil {
+		close(revStopCh)
+	}
+	stopCh := make(chan struct{})
+	revStopCh = stopCh
+	revCreds = creds
+	revRunning = true
+	revMu.Unlock()
+	go func() {
+		_ = runReverseLoop(creds, stopCh)
+		revMu.Lock()
+		revRunning = false
+		revMu.Unlock()
+	}()
+	return creds, nil
+}
+
+func getReverseStatus() map[string]any {
+	revMu.RLock()
+	defer revMu.RUnlock()
+	return map[string]any{
+		"running":       revRunning,
+		"agent_id":      revCreds.AgentID,
+		"server_url":    revCreds.ServerURL,
+		"server_tls_fp": revCreds.ServerTLSFP,
+		"enrolled_utc":  revCreds.EnrolledUTC,
+	}
 }

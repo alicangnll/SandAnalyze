@@ -135,6 +135,33 @@ func startDesktopUI(listenAddr string, openBrowser bool) error {
 		writeJSON(w, 200, globalPeer.Info())
 	})
 
+	mux.HandleFunc("/api/peer/enroll", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ServerURL string `json:"server_url"`
+			Token     string `json:"token"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "Invalid JSON"})
+			return
+		}
+		creds, err := startReverseEnrollAsync(req.ServerURL, req.Token)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"ok":            true,
+			"agent_id":      creds.AgentID,
+			"server_url":    creds.ServerURL,
+			"server_tls_fp": creds.ServerTLSFP,
+			"enrolled_utc":  creds.EnrolledUTC,
+		})
+	})
+
+	mux.HandleFunc("/api/peer/enroll/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, getReverseStatus())
+	})
+
 	mux.HandleFunc("/api/devices", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{
 			"disks":  listDiskSources(),
