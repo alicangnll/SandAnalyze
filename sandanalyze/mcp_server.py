@@ -756,6 +756,25 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["filename", "offset", "size"],
         },
     },
+    {
+        "name": "run_decoder_pipeline",
+        "description": "CyberChef-style chained data decoder (from_hex, from_base64, from_base32, xor, rc4, zlib_decompress, gzip_decompress, rot13, reverse_bytes, swap_endian16/32) with per-step entropy and magic-byte detection.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "data": {"type": "string", "description": "Input data (text or hex)"},
+                "input_mode": {"type": "string", "description": "text | hex | base64 (default text)"},
+                "steps": {"type": "array", "description": "Ordered list of {op, arg} steps"},
+                "save_as": {"type": "string", "description": "Optional filename to save decoded bytes into uploads/"},
+            },
+            "required": ["data", "steps"],
+        },
+    },
+    {
+        "name": "build_pivot_graph",
+        "description": "Build a multi-sample case entity correlation / pivot graph linking samples across uploads/ and exefiles/ by shared IPs, domains, PE Rich MD5, Imphash, and CTPH fuzzy similarity.",
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
 ]
 
 
@@ -1564,6 +1583,31 @@ class SandAnalyzeMCP:
             with open(dst, "wb") as f:
                 f.write(raw)
             return {"saved_as": safe, "size": len(raw)}
+
+        if name == "run_decoder_pipeline":
+            from sandanalyze.decoder_pipeline import run_decoder_pipeline
+
+            mode = str(args.get("input_mode", "text")).lower()
+            raw_s = str(args.get("data", ""))
+            if mode == "hex":
+                clean = re.sub(r"[^0-9a-fA-F]", "", raw_s)
+                raw = bytes.fromhex(clean[:len(clean) - (len(clean) % 2)])
+            else:
+                raw = raw_s.encode("utf-8", errors="replace")
+            res = run_decoder_pipeline(raw, args.get("steps") or [])
+            out_bytes = res.pop("output_bytes")
+            if args.get("save_as"):
+                safe = os.path.basename(str(args["save_as"]))
+                with open(os.path.join(self.sandbox.uploads_dir, safe), "wb") as f:
+                    f.write(out_bytes)
+                res["saved_as"] = safe
+            return res
+
+        if name == "build_pivot_graph":
+            from sandanalyze.pivot_graph import build_pivot_graph
+
+            dirs = [self.sandbox.uploads_dir, os.path.join(self.sandbox.project_root, "exefiles")]
+            return build_pivot_graph(dirs)
 
         raise ValueError(f"Unknown MCP tool: {name}")
 

@@ -58,6 +58,33 @@ app.config["MAX_CONTENT_LENGTH"] = _MAX_UPLOAD_MB * 1024 * 1024  # Default 4 GB 
 def _handle_413(_err):
     return jsonify({"error": f"File too large. Maximum upload size is {_MAX_UPLOAD_MB} MB (set SANDANALYZE_MAX_UPLOAD_MB to raise)."}), 413
 
+
+@app.before_request
+def _optional_auth_guard():
+    """Optional API/MCP Bearer or X-API-Key protection when SANDANALYZE_AUTH_TOKEN is configured."""
+    token = (os.environ.get("SANDANALYZE_AUTH_TOKEN") or "").strip()
+    if not token:
+        return None
+    if not (request.path.startswith("/api/") or request.path == "/mcp"):
+        return None
+    if request.path == "/api/status":
+        return None
+    auth_hdr = (request.headers.get("Authorization") or "").strip()
+    bearer = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+    api_key = (request.headers.get("X-API-Key") or "").strip()
+    cookie_tok = (request.cookies.get("sa_auth_token") or "").strip()
+    if token in (bearer, api_key, cookie_tok):
+        return None
+    return jsonify({"error": "Unauthorized — provide Authorization: Bearer <SANDANALYZE_AUTH_TOKEN> or X-API-Key."}), 401
+
+
+@app.after_request
+def _security_headers(resp):
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    return resp
+
 manager = SandboxManager(BASE_DIR)
 qdb_manager = QdbManager(BASE_DIR, manager.uploads_dir, manager.rootfs_dir)
 yara_manager = YaraManager(BASE_DIR)
@@ -969,6 +996,61 @@ def api_carve_download(filename: str):
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:
         return jsonify({"error": f"Carve download failed: {exc}"}), 500
+
+
+@app.route("/api/decode", methods=["POST"])
+def api_decode_pipeline():
+    """CyberChef-style chained data decoding & crypto transformation pipeline."""
+    try:
+        import base64
+        from sandanalyze.decoder_pipeline import run_decoder_pipeline
+
+        payload = request.get_json(silent=True) or {}
+        input_mode = str(payload.get("input_mode") or "text").lower()
+        steps = payload.get("steps") or []
+        if payload.get("sample"):
+            path = manager.resolve_sample_path(str(payload["sample"]))
+            off = max(0, int(str(payload.get("offset") or "0"), 0))
+            length = max(1, min(4 * 1024 * 1024, int(payload.get("length") or 4096)))
+            with open(path, "rb") as f:
+                f.seek(off)
+                raw = f.read(length)
+        elif input_mode == "hex":
+            import re as _re
+            clean = _re.sub(r"[^0-9a-fA-F]", "", str(payload.get("data") or ""))
+            if len(clean) % 2:
+                clean = clean[:-1]
+            raw = bytes.fromhex(clean)
+        elif input_mode == "base64":
+            raw = base64.b64decode(str(payload.get("data") or "").encode("ascii", errors="ignore"), validate=False)
+        else:
+            raw = str(payload.get("data") or "").encode("utf-8", errors="replace")
+
+        res = run_decoder_pipeline(raw, steps)
+        out_bytes = res.pop("output_bytes")
+        if payload.get("save_as"):
+            safe = secure_filename(str(payload["save_as"])) or "decoded_payload.bin"
+            dst = os.path.join(manager.uploads_dir, safe)
+            with open(dst, "wb") as f:
+                f.write(out_bytes)
+            res["saved_as"] = safe
+        return jsonify(res)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"error": f"Decoder pipeline failed: {exc}"}), 500
+
+
+@app.route("/api/pivot-graph", methods=["GET"])
+def api_pivot_graph():
+    """Build a multi-sample case entity correlation / pivot graph across uploads/ and exefiles/."""
+    try:
+        from sandanalyze.pivot_graph import build_pivot_graph
+
+        sample_dirs = [manager.uploads_dir, os.path.join(BASE_DIR, "exefiles")]
+        return jsonify(build_pivot_graph(sample_dirs))
+    except Exception as exc:
+        return jsonify({"error": f"Pivot graph build failed: {exc}"}), 500
 
 
 @app.route("/api/heuristics/<path:filename>", methods=["GET"])

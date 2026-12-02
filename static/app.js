@@ -1299,6 +1299,8 @@ function renderInspection(r) {
   renderFirmware(null);
   renderUnixArtifact(r.unix_artifact_info || null);
   renderCarver(null);
+  renderDecoderWorkbench();
+  renderPivotGraph(null);
   populateDiffSelect();
   loadAnnotations(r.filename);
 
@@ -5472,6 +5474,290 @@ function renderCarver(cv) {
         showToast(`Carve extract failed: ${err.message}`);
         btn.disabled = false;
       }
+    })
+  );
+}
+
+// ===========================================================================
+// CyberChef-Style Decoder Workbench
+// ===========================================================================
+const _DECODER_OPS = [
+  ["from_base64", "From Base64", false],
+  ["from_hex", "From Hex", false],
+  ["from_base32", "From Base32", false],
+  ["xor", "XOR / Rolling XOR (key)", true],
+  ["rc4", "RC4 Decrypt (key)", true],
+  ["zlib_decompress", "Zlib / Raw Inflate", false],
+  ["gzip_decompress", "Gzip Decompress", false],
+  ["rot13", "ROT13", false],
+  ["url_decode", "URL Decode", false],
+  ["reverse_bytes", "Reverse Bytes", false],
+  ["swap_endian16", "Swap Endian 16-bit", false],
+  ["swap_endian32", "Swap Endian 32-bit", false],
+  ["to_hex", "To Hex", false],
+  ["to_base64", "To Base64", false],
+];
+
+function renderDecoderWorkbench() {
+  const host = $("#insp-decoder-body");
+  if (!host || host.dataset.ready === "1") return;
+  host.dataset.ready = "1";
+  const recipe = [{ op: "from_base64", arg: "" }];
+  let lastOutputB64 = "";
+
+  host.innerHTML = `
+    <div class="kbn-wrap">
+      <div class="kbn-toolbar">
+        <div class="kbn-query-row" style="justify-content:space-between;">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <span class="kbn-search-tag">DECODER</span>
+            <select id="dec-in-mode" class="kbn-select">
+              <option value="text">Input: Text / Base64</option>
+              <option value="hex">Input: Hex Bytes</option>
+              <option value="sample">Input: Selected Sample Slice</option>
+            </select>
+            <input type="text" id="dec-slice-off" class="kbn-select hidden" value="0x0" placeholder="Offset" style="width:90px !important;" />
+            <input type="number" id="dec-slice-len" class="kbn-select hidden" value="4096" placeholder="Len" style="width:90px !important;" />
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-sm btn-primary" id="dec-run-btn">Run Pipeline</button>
+            <button type="button" class="btn btn-sm" id="dec-dl-btn" disabled>Download</button>
+            <button type="button" class="btn btn-sm" id="dec-save-btn" disabled>Save &amp; Inspect</button>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <div class="activity-block">
+          <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>Recipe Chain (Ordered Steps)</span>
+            <div style="display:flex;gap:4px;">
+              <select id="dec-add-op" class="kbn-select" style="height:22px;">
+                ${_DECODER_OPS.map(([id, lbl]) => `<option value="${id}">${escapeHtml(lbl)}</option>`).join("")}
+              </select>
+              <button type="button" class="btn-xs" id="dec-add-btn">+ Add Step</button>
+            </div>
+          </div>
+          <div id="dec-recipe-list" style="padding:8px;display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+
+        <div class="activity-block">
+          <div class="pane-head">Raw Input Data</div>
+          <textarea id="dec-input-txt" rows="6" class="mono" placeholder="Paste Base64, Hex, XORed payload, or switch to 'Selected Sample Slice'..." style="width:100%;box-sizing:border-box;background:var(--bg);color:var(--text);border:none;padding:8px;font-size:11.5px;resize:vertical;"></textarea>
+        </div>
+      </div>
+
+      <div id="dec-output-box"></div>
+    </div>`;
+
+  const renderRecipe = () => {
+    const box = host.querySelector("#dec-recipe-list");
+    if (!box) return;
+    box.innerHTML = recipe.length
+      ? recipe.map((st, idx) => {
+          const meta = _DECODER_OPS.find((x) => x[0] === st.op) || [st.op, st.op, false];
+          return `
+            <div style="display:flex;gap:6px;align-items:center;background:var(--bg);border:1px solid var(--border);border-radius:3px;padding:4px 8px;">
+              <span class="mono muted">#${idx + 1}</span>
+              <strong class="mono" style="font-size:11.5px;">${escapeHtml(meta[1])}</strong>
+              ${meta[2] ? `<input type="text" class="dec-step-arg kbn-select" data-idx="${idx}" value="${escapeHtml(st.arg || "")}" placeholder="Key (hex e.g. 0x5A or ASCII)" style="flex:1;height:22px;" />` : `<span style="flex:1;"></span>`}
+              <button type="button" class="btn-xs dec-rm-step" data-idx="${idx}">x</button>
+            </div>`;
+        }).join("")
+      : `<div class="muted" style="font-size:11.5px;">No steps added. Use "+ Add Step" above.</div>`;
+
+    box.querySelectorAll(".dec-step-arg").forEach((inp) =>
+      inp.addEventListener("input", () => { recipe[Number(inp.dataset.idx)].arg = inp.value; })
+    );
+    box.querySelectorAll(".dec-rm-step").forEach((b) =>
+      b.addEventListener("click", () => { recipe.splice(Number(b.dataset.idx), 1); renderRecipe(); })
+    );
+  };
+
+  const runDecode = async (saveAs = "") => {
+    const mode = host.querySelector("#dec-in-mode")?.value || "text";
+    const body = { steps: recipe };
+    if (mode === "sample") {
+      if (!state.selectedSample) { showToast("Select a sample first."); return; }
+      body.sample = state.selectedSample;
+      body.offset = host.querySelector("#dec-slice-off")?.value || "0x0";
+      body.length = Number(host.querySelector("#dec-slice-len")?.value || 4096);
+    } else {
+      body.input_mode = mode;
+      body.data = host.querySelector("#dec-input-txt")?.value || "";
+    }
+    if (saveAs) body.save_as = saveAs;
+    try {
+      const res = await api("/api/decode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      lastOutputB64 = res.output_b64 || "";
+      host.querySelector("#dec-dl-btn").disabled = !lastOutputB64;
+      host.querySelector("#dec-save-btn").disabled = !lastOutputB64;
+      if (res.saved_as) {
+        showToast(`Saved decoded payload as ${res.saved_as}`);
+        await loadSamples();
+        selectSample(res.saved_as);
+        return;
+      }
+      const outBox = host.querySelector("#dec-output-box");
+      if (outBox) {
+        const magicHi = /PE\/MZ|ELF|Mach-O|PDF|ZIP|SQLite|Registry/i.test(res.magic || "");
+        outBox.innerHTML = `
+          <div class="activity-block" style="margin-bottom:8px;">
+            <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
+              <span>Pipeline Telemetry (${(res.trace || []).length - 1} steps)</span>
+              <span class="fa-badge ${magicHi ? "sev-high" : "sev-info"}">${escapeHtml(res.magic || "Binary")} · ${formatBytes(res.size || 0)} · H=${res.entropy}</span>
+            </div>
+            <table class="kbn-table">
+              <thead><tr><th>Step</th><th>Operation</th><th>Size</th><th>Entropy</th><th>Detected Magic</th></tr></thead>
+              <tbody>
+                ${(res.trace || []).map((tr) => `<tr><td class="mono muted">#${tr.step}</td><td class="mono"><strong>${escapeHtml(tr.op)}</strong>${tr.arg ? ` <span class="muted">(${escapeHtml(tr.arg)})</span>` : ""}</td><td class="mono muted">${formatBytes(tr.size)}</td><td class="mono">${tr.entropy}</td><td class="mono">${escapeHtml(tr.magic)}</td></tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
+          <div class="activity-block">
+            <div class="pane-head">Decoded Output Preview (ASCII · SHA-256: ${escapeHtml((res.sha256 || "").slice(0, 20))}…)</div>
+            <pre style="margin:0;padding:10px;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-all;">${escapeHtml(res.ascii_preview || "")}</pre>
+          </div>`;
+      }
+    } catch (err) {
+      showToast(`Decode error: ${err.message}`);
+    }
+  };
+
+  host.querySelector("#dec-in-mode")?.addEventListener("change", (ev) => {
+    const isSlice = ev.target.value === "sample";
+    host.querySelector("#dec-slice-off")?.classList.toggle("hidden", !isSlice);
+    host.querySelector("#dec-slice-len")?.classList.toggle("hidden", !isSlice);
+  });
+  host.querySelector("#dec-add-btn")?.addEventListener("click", () => {
+    const op = host.querySelector("#dec-add-op")?.value || "xor";
+    recipe.push({ op, arg: "" });
+    renderRecipe();
+  });
+  host.querySelector("#dec-run-btn")?.addEventListener("click", () => runDecode(""));
+  host.querySelector("#dec-save-btn")?.addEventListener("click", () => runDecode(`decoded_${Date.now()}.bin`));
+  host.querySelector("#dec-dl-btn")?.addEventListener("click", () => {
+    if (!lastOutputB64) return;
+    const bin = atob(lastOutputB64);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([arr], { type: "application/octet-stream" }));
+    a.download = "decoded_output.bin";
+    a.click();
+  });
+  renderRecipe();
+}
+
+// ===========================================================================
+// Multi-Sample Case Entity Correlation / Pivot Graph (Pure SVG)
+// ===========================================================================
+async function loadPivotGraph() {
+  const host = $("#insp-pivot-body");
+  if (!host) return;
+  setLoading("#subtab-pivot", true, "Correlating entities across workspace samples...");
+  try {
+    renderPivotGraph(await api("/api/pivot-graph"));
+  } catch (err) {
+    host.innerHTML = `<div class="activity-block"><div class="pane-head">Pivot Graph Error</div><pre>${escapeHtml(err.message)}</pre></div>`;
+  } finally {
+    setLoading("#subtab-pivot", false);
+  }
+}
+
+function renderPivotGraph(pg) {
+  const host = $("#insp-pivot-body");
+  if (!host) return;
+  if (!pg) {
+    host.innerHTML = `
+      <div class="kbn-wrap">
+        <div class="activity-block">
+          <div class="pane-head">Multi-Sample Case Entity Correlation / Pivot Graph</div>
+          <div style="padding:14px;">
+            <p class="muted" style="margin:0 0 12px;line-height:1.5;">Automatically correlates all samples across <code>uploads/</code> and <code>exefiles/</code> by shared <strong>IPs, Domains, PE Rich Header MD5, Imphash, and CTPH Fuzzy Similarity (&ge;55%)</strong> into an interactive SVG Pivot Graph.</p>
+            <button type="button" class="btn btn-primary btn-sm" id="pivot-run-btn">Build Case Pivot Graph</button>
+          </div>
+        </div>
+      </div>`;
+    $("#pivot-run-btn")?.addEventListener("click", loadPivotGraph);
+    return;
+  }
+
+  const s = pg.summary || {};
+  const nodes = pg.nodes || [];
+  const edges = pg.edges || [];
+  const W = 900, H = 340, cx = W / 2, cy = H / 2;
+  const sampleNodes = nodes.filter((n) => n.kind === "sample");
+  const entNodes = nodes.filter((n) => n.kind !== "sample");
+  const pos = {};
+  sampleNodes.forEach((n, i) => {
+    const ang = (2 * Math.PI * i) / Math.max(1, sampleNodes.length);
+    pos[n.id] = { x: cx + Math.cos(ang) * 145, y: cy + Math.sin(ang) * 110 };
+  });
+  entNodes.forEach((n, i) => {
+    const ang = (2 * Math.PI * i) / Math.max(1, entNodes.length);
+    pos[n.id] = { x: cx + Math.cos(ang) * 330, y: cy + Math.sin(ang) * 140 };
+  });
+
+  const colorMap = { sample: "#3b82f6", ip: "#ef4444", domain: "#f59e0b", rich_md5: "#10b981", imphash: "#a78bfa" };
+  const edgesSvg = edges.map((e) => {
+    const a = pos[e.source], b = pos[e.target];
+    if (!a || !b) return "";
+    const isFuzzy = String(e.relation || "").startsWith("fuzzy_");
+    return `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${isFuzzy ? "#f472b6" : "rgba(148,163,184,0.35)"}" stroke-width="${isFuzzy ? 1.8 : 1.1}" ${isFuzzy ? 'stroke-dasharray="4,3"' : ""} />`;
+  }).join("");
+
+  const nodesSvg = nodes.map((n) => {
+    const p = pos[n.id];
+    if (!p) return "";
+    const col = colorMap[n.kind] || "#94a3b8";
+    const r = n.kind === "sample" ? 10 : 7;
+    return `
+      <g class="pivot-node" data-kind="${escapeHtml(n.kind)}" data-sample="${escapeHtml(n.full_name || "")}" style="cursor:${n.kind === "sample" ? "pointer" : "default"};">
+        <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${r}" fill="${col}" stroke="#0f1117" stroke-width="2" />
+        <text x="${p.x.toFixed(1)}" y="${(p.y + r + 11).toFixed(1)}" text-anchor="middle" fill="#cbd5e1" font-size="9.5" font-family="var(--mono)">${escapeHtml(n.label)}</text>
+      </g>`;
+  }).join("");
+
+  host.innerHTML = `
+    <div class="kbn-wrap">
+      <div class="activity-block">
+        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>Case Entity Correlation Graph (${s.sample_count || 0} samples · ${s.shared_entity_count || 0} shared IOCs · ${s.fuzzy_links || 0} fuzzy variant links)</span>
+          <button type="button" class="btn-xs" id="pivot-refresh-btn">Refresh Graph</button>
+        </div>
+        <div class="tml-chart-wrap" style="padding:8px;">
+          <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:340px;display:block;">
+            ${edgesSvg}
+            ${nodesSvg}
+          </svg>
+        </div>
+        <div class="tml-legend-bar">
+          <span class="tml-leg-item"><i style="background:#3b82f6;"></i>Sample (click to open)</span>
+          <span class="tml-leg-item"><i style="background:#ef4444;"></i>Shared IP</span>
+          <span class="tml-leg-item"><i style="background:#f59e0b;"></i>Shared Domain</span>
+          <span class="tml-leg-item"><i style="background:#10b981;"></i>Rich Header MD5</span>
+          <span class="tml-leg-item"><i style="background:#a78bfa;"></i>Imphash</span>
+          <span class="tml-leg-item"><i style="background:#f472b6;"></i>CTPH Fuzzy &ge;55%</span>
+        </div>
+      </div>
+      ${pg.shared_entities?.length ? `
+        <div class="activity-block">
+          <div class="pane-head">Shared Cross-Sample Indicators (${pg.shared_entities.length})</div>
+          <table class="kbn-table">
+            <thead><tr><th>Type</th><th>Indicator / Fingerprint</th><th>Linked Samples</th></tr></thead>
+            <tbody>
+              ${pg.shared_entities.map((se) => `<tr><td><span class="kbn-src-badge">${escapeHtml(se.kind)}</span></td><td class="mono">${escapeHtml(se.value)}</td><td class="mono">${se.sample_count}</td></tr>`).join("")}
+            </tbody>
+          </table>
+        </div>` : ""}
+    </div>`;
+
+  $("#pivot-refresh-btn")?.addEventListener("click", loadPivotGraph);
+  host.querySelectorAll(".pivot-node[data-kind='sample']").forEach((g) =>
+    g.addEventListener("click", () => {
+      const fn = g.dataset.sample;
+      if (fn) selectSample(fn);
     })
   );
 }

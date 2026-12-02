@@ -1,0 +1,240 @@
+"""Permanent automated regression test suite for SandAnalyze core RE & DFIR engines.
+
+Run with:
+    python3 -B -m unittest discover -s tests -v
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import plistlib
+import random
+import sqlite3
+import struct
+import tempfile
+import unittest
+import zipfile
+import zlib
+
+import app as web_app
+from sandanalyze import mcp_server, updater
+from sandanalyze.decoder_pipeline import _rc4_crypt, run_decoder_pipeline
+from sandanalyze.disk_fs import browse_disk_partition, extract_disk_file
+from sandanalyze.doc_analyzer import analyze_document_file, extract_document_artifact
+from sandanalyze.file_carver import carve_raw_files, extract_carved_file
+from sandanalyze.firmware_analyzer import analyze_firmware_image, extract_firmware_section
+from sandanalyze.inspector import _annotate_disassembly
+from sandanalyze.pe_fingerprint import _rol32, compare_fuzzy_hashes, compute_fuzzy_hash, parse_pe_rich_header
+from sandanalyze.pivot_graph import build_pivot_graph
+from sandanalyze.unix_artifacts import analyze_unix_artifact
+
+
+class TestDecoderPipeline(unittest.TestCase):
+    def test_chained_base64_zlib_rc4_pe_magic(self) -> None:
+        pe_stub = b"MZ" + b"\x00" * 58 + struct.pack("<I", 64) + b"PE\x00\x00" + b"\x4c\x01" + b"\x00" * 32
+        enc = base64.b64encode(_rc4_crypt(zlib.compress(pe_stub), b"secretkey"))
+        res = run_decoder_pipeline(
+            enc,
+            [
+                {"op": "from_base64"},
+                {"op": "rc4", "arg": "secretkey"},
+                {"op": "zlib_decompress"},
+            ],
+        )
+        self.assertEqual(res["output_bytes"], pe_stub)
+        self.assertEqual(res["magic"], "PE/MZ Executable")
+        self.assertEqual(len(res["trace"]), 4)
+
+    def test_rolling_xor_and_rot13(self) -> None:
+        src = b"HelloWorld123"
+        xored = bytes(b ^ 0x5A for b in src)
+        res = run_decoder_pipeline(xored.hex().encode(), [{"op": "from_hex"}, {"op": "xor", "arg": "0x5A"}])
+        self.assertEqual(res["output_bytes"], src)
+
+
+class TestPeFingerprintAndFuzzy(unittest.TestCase):
+    def test_rich_header_valid_and_tampered(self) -> None:
+        pe = bytearray(0x200)
+        pe[0:2] = b"MZ"
+        struct.pack_into("<I", pe, 0x3C, 0x100)
+        pe[0x100:0x104] = b"PE\x00\x00"
+        dans_off = 0x80
+        entries = [(0x01047809, 5), (0x01027809, 1)]
+        csum = dans_off
+        for i in range(dans_off):
+            if 0x3C <= i < 0x40:
+                continue
+            csum = (csum + _rol32(pe[i], i)) & 0xFFFFFFFF
+        for cid, cnt in entries:
+            csum = (csum + _rol32(cid, cnt)) & 0xFFFFFFFF
+        clear = bytearray(b"DanS" + b"\x00" * 12)
+        for cid, cnt in entries:
+            clear.extend(struct.pack("<II", cid, cnt))
+        enc = bytearray()
+        for off in range(0, len(clear), 4):
+            enc.extend(struct.pack("<I", struct.unpack_from("<I", clear, off)[0] ^ csum))
+        pe[dans_off:dans_off + len(enc)] = enc
+        pe[dans_off + len(enc):dans_off + len(enc) + 8] = b"Rich" + struct.pack("<I", csum)
+
+        ok = parse_pe_rich_header(bytes(pe))
+        self.assertIsNotNone(ok)
+        self.assertTrue(ok["checksum_valid"])
+        self.assertEqual(ok["entry_count"], 2)
+
+        pe[dans_off + 20] ^= 0x01
+        bad = parse_pe_rich_header(bytes(pe))
+        self.assertIsNotNone(bad)
+        self.assertFalse(bad["checksum_valid"])
+        self.assertEqual(len(bad["anomalies"]), 1)
+
+    def test_ctph_fuzzy_similarity(self) -> None:
+        rng = random.Random(7)
+        a = bytes(rng.getrandbits(8) for _ in range(32768))
+        b = bytearray(a)
+        b[500:580] = b"\x90" * 80
+        c = bytes(rng.getrandbits(8) for _ in range(32768))
+        self.assertGreaterEqual(compare_fuzzy_hashes(compute_fuzzy_hash(a), compute_fuzzy_hash(bytes(b))), 70)
+        self.assertLess(compare_fuzzy_hashes(compute_fuzzy_hash(a), compute_fuzzy_hash(c)), 25)
+
+
+class TestDfirEngines(unittest.TestCase):
+    def test_document_pdf_ooxml_eml(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            comp = zlib.compress(b"MZ" + b"\x00" * 80)
+            pdf_p = os.path.join(tmp, "t.pdf")
+            with open(pdf_p, "wb") as f:
+                f.write(b"%PDF-1.7\n1 0 obj << /OpenAction 2 0 R /JavaScript (x) >> endobj\n"
+                        b"2 0 obj << /Type /EmbeddedFile /Filter /FlateDecode >>\nstream\n" + comp + b"\nendstream\nendobj\n%%EOF\n")
+            res = analyze_document_file(pdf_p)
+            self.assertEqual(res["kind"], "pdf")
+            self.assertGreaterEqual(len(res["anomalies"]), 2)
+            _, extracted = extract_document_artifact(pdf_p, 0)
+            self.assertTrue(extracted.startswith(b"MZ"))
+
+            docx_p = os.path.join(tmp, "t.docx")
+            with zipfile.ZipFile(docx_p, "w") as zf:
+                zf.writestr("[Content_Types].xml", "<Types/>")
+                zf.writestr("word/document.xml", "<w:document/>")
+                zf.writestr("word/_rels/s.rels", '<Relationships><Relationship Target="https://x.invalid/a.dotm" TargetMode="External"/></Relationships>')
+                zf.writestr("word/vbaProject.bin", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64)
+            dres = analyze_document_file(docx_p)
+            self.assertEqual(dres["kind"], "ooxml")
+            self.assertGreaterEqual(len(dres["anomalies"]), 2)
+
+    def test_firmware_and_raw_carver(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            uboot = struct.pack(">IIIIIII4B32s", 0x27051956, 0, 1700000000, 1024, 0x80008000, 0x80008000, 0, 5, 2, 2, 0, b"Linux-IoT".ljust(32, b"\x00"))
+            squash = b"hsqs" + struct.pack("<IIIIIIHH", 10, 1700000000, 131072, 0, 1, 0, 4, 0) + b"\x00" * 64
+            fw_p = os.path.join(tmp, "fw.bin")
+            with open(fw_p, "wb") as f:
+                f.write(b"\xff" * 128 + uboot + b"\x00" * 256 + squash + b"\x00" * 128)
+            fw = analyze_firmware_image(fw_p)
+            self.assertGreaterEqual(len(fw["sections"]), 2)
+            _, sec_b = extract_firmware_section(fw_p, 0)
+            self.assertTrue(sec_b.startswith(b"\x27\x05\x19\x56"))
+
+            # Raw file carver (PDF + regf)
+            reg = bytearray(8192)
+            reg[0:4] = b"regf"
+            struct.pack_into("<I", reg, 40, 4096)
+            reg[4096:4100] = b"hbin"
+            raw_p = os.path.join(tmp, "disk.raw")
+            with open(raw_p, "wb") as f:
+                f.write(b"\x00" * 512 + b"%PDF-1.7\n1 0 obj << >> endobj\n%%EOF\n" + b"\x00" * 512 + bytes(reg))
+            cv = carve_raw_files(raw_p, max_scan_mb=4)
+            self.assertIn("PDF Document", cv["by_kind"])
+            self.assertIn("Windows Registry Hive", cv["by_kind"])
+            hit = cv["hits"][0]
+            _, cbytes = extract_carved_file(raw_p, hit["offset_int"], hit["size"], hit["suggested_name"])
+            self.assertEqual(len(cbytes), hit["size"])
+
+    def test_disk_fs_fat32_deleted_recovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            img = bytearray(16384)
+            struct.pack_into("<H", img, 11, 512)
+            img[13] = 1
+            struct.pack_into("<H", img, 14, 1)
+            img[16] = 1
+            struct.pack_into("<I", img, 36, 1)
+            struct.pack_into("<I", img, 44, 2)
+            img[82:90] = b"FAT32   "
+            img[510:512] = b"\x55\xaa"
+            img[1024:1035] = b"\xe5ECRET  TXT"
+            img[1024 + 11] = 0x20
+            struct.pack_into("<H", img, 1024 + 26, 3)
+            struct.pack_into("<I", img, 1024 + 28, 10)
+            img[1536:1546] = b"RECOVERED!"
+            p = os.path.join(tmp, "fat32.img")
+            with open(p, "wb") as f:
+                f.write(img)
+            fs = browse_disk_partition(p, 0)
+            self.assertEqual(fs["filesystem"], "FAT32")
+            self.assertEqual(fs["deleted_count"], 1)
+            _, raw = extract_disk_file(p, 0, fs["entries"][0]["id"])
+            self.assertEqual(raw, b"RECOVERED!")
+
+    def test_unix_artifacts_and_pivot_graph(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pl_p = os.path.join(tmp, "agent.plist")
+            with open(pl_p, "wb") as f:
+                plistlib.dump({"Label": "com.test", "RunAtLoad": True, "KeepAlive": True}, f, fmt=plistlib.FMT_BINARY)
+            ua = analyze_unix_artifact(pl_p)
+            self.assertEqual(ua["kind"], "macos_plist")
+            self.assertGreaterEqual(ua["summary"]["anomaly_count"], 1)
+
+            # Pivot graph correlation on two samples sharing an IP
+            for nm in ("a.bin", "b.bin"):
+                with open(os.path.join(tmp, nm), "wb") as f:
+                    f.write(b"payload http://c2.example.invalid/gate 203.0.113.42 " + os.urandom(256))
+            pg = build_pivot_graph([tmp])
+            self.assertGreaterEqual(pg["summary"]["shared_entity_count"], 1)
+
+
+class TestInlineDisasmAndWebSecurity(unittest.TestCase):
+    def test_6arch_inline_annotations(self) -> None:
+        blob = bytearray(0x3000)
+        blob[0x2000:0x200D] = b"INLINE_STR!\x00\x00"
+        insp = {"image_base": "0x0", "sections": [{"virtual_address": "0x0", "virtual_size": 0x3000, "raw_offset": 0, "raw_size": 0x3000}]}
+        insns = [
+            {"address": "0x1000", "bytes": "48 8d 3d f9 0f 00 00", "mnemonic": "lea", "op_str": "rdi, [rip + 0xff9]"},
+            {"address": "0x1010", "bytes": "00 00 00 90", "mnemonic": "adrp", "op_str": "x0, #0x2000"},
+            {"address": "0x1014", "bytes": "00 00 00 91", "mnemonic": "add", "op_str": "x0, x0, #0x0"},
+        ]
+        _annotate_disassembly(insns, bytes(blob), insp)
+        self.assertEqual(insns[0].get("comment"), '"INLINE_STR!"')
+        self.assertEqual(insns[2].get("comment"), '"INLINE_STR!"')
+
+    def test_flask_security_headers_auth_and_mcp_count(self) -> None:
+        client = web_app.app.test_client()
+        r = client.get("/api/status")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(r.headers.get("X-Frame-Options"), "SAMEORIGIN")
+
+        # Optional Auth Guard check
+        os.environ["SANDANALYZE_AUTH_TOKEN"] = "unit-test-secret-token"
+        try:
+            r_unauth = client.get("/api/pivot-graph")
+            self.assertEqual(r_unauth.status_code, 401)
+            r_auth = client.get("/api/pivot-graph", headers={"Authorization": "Bearer unit-test-secret-token"})
+            self.assertEqual(r_auth.status_code, 200)
+            self.assertIn("nodes", json.loads(r_auth.data))
+        finally:
+            os.environ.pop("SANDANALYZE_AUTH_TOKEN", None)
+
+        # Decoder API endpoint check
+        r_dec = client.post("/api/decode", json={"data": base64.b64encode(b"SandAnalyze").decode(), "steps": [{"op": "from_base64"}]})
+        self.assertEqual(r_dec.status_code, 200)
+        self.assertEqual(json.loads(r_dec.data)["ascii_preview"], "SandAnalyze")
+
+        # Updater semver check
+        self.assertGreater(updater._parse_semver("v2.2.0"), updater._parse_semver("2.1.0"))
+
+        # MCP tools count (61 tools)
+        self.assertEqual(len(mcp_server.MCP_TOOLS), 61)
+
+
+if __name__ == "__main__":
+    unittest.main()
