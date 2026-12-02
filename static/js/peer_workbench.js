@@ -38,46 +38,50 @@
             <span class="ui-modal-title mono">SandAcquire Live Peers</span>
             <span class="upd-status-pill ok">TLS 1.3 + AES-256-GCM</span>
           </div>
-          <div style="display:flex;gap:6px;">
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button type="button" class="btn-xs" id="peer-drawer-toggle" title="Toggle right Paired Endpoints panel">Paired Endpoints &raquo;</button>
             <button type="button" class="btn-xs" id="peer-wb-refresh">Refresh</button>
             <button type="button" class="btn-xs" id="peer-wb-close">Close</button>
           </div>
         </div>
-        <div class="ui-modal-body" style="padding:12px;overflow:auto;display:grid;grid-template-columns:280px 1fr;gap:12px;min-height:520px;">
-          <!-- Left: Wazuh-Style Auto-Enroll + Manual Pair + Connected Endpoints -->
-          <div style="display:flex;flex-direction:column;gap:10px;min-width:0;">
-            <div class="activity-block kbn-table-card" style="margin:0;">
-              <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;">
-                <span>Auto-Enroll Agent (Wazuh-Style)</span>
-                <button type="button" class="btn-xs btn-primary" id="peer-gen-tok-btn">Generate Token</button>
-              </div>
-              <div id="peer-enroll-box" style="padding:8px;font-size:11px;" class="muted mono">Click "Generate Token" to issue a 10-min enrollment code. SandAcquire auto-fetches its unique AES-256-GCM key &amp; TLS pin.</div>
-            </div>
-            <div class="activity-block kbn-table-card" style="margin:0;">
-              <div class="pane-head kbn-table-head">Direct Pair (Inbound Peer)</div>
-              <div style="padding:9px;display:flex;flex-direction:column;gap:7px;">
-                <textarea id="peer-bundle-in" rows="2" placeholder='Paste Pairing Bundle JSON from SandAcquire (or fill fields below)' style="width:100%;font-family:var(--mono);font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:3px;padding:6px;"></textarea>
-                <input id="peer-url-in" type="text" placeholder="https://192.168.1.50:8766" style="height:26px;padding:0 8px;font-family:var(--mono);font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:3px;" />
-                <input id="peer-key-in" type="text" placeholder="64-hex AES-256-GCM Key" style="height:26px;padding:0 8px;font-family:var(--mono);font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:3px;" />
-                <input id="peer-fp-in" type="text" placeholder="TLS Cert SHA-256 (optional pin)" style="height:26px;padding:0 8px;font-family:var(--mono);font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:3px;" />
-                <button type="button" class="btn btn-sm btn-primary" id="peer-pair-btn">Pair &amp; Verify TLS+AES</button>
-              </div>
-            </div>
-            <div class="activity-block kbn-table-card" style="margin:0;flex:1;min-height:180px;">
-              <div class="pane-head kbn-table-head">Paired Endpoints</div>
-              <div id="peer-list-box" style="padding:6px;display:flex;flex-direction:column;gap:5px;overflow:auto;"></div>
+        <div class="ui-modal-body" id="peer-wb-grid" style="padding:12px;overflow:auto;display:grid;grid-template-columns:1fr 295px;gap:12px;min-height:540px;">
+          <!-- Main Left: Remote Control Workspace -->
+          <div id="peer-detail-pane" style="display:flex;flex-direction:column;gap:10px;min-width:0;overflow:auto;">
+            <div class="activity-block" style="padding:18px;text-align:center;">
+              <div class="mono muted">Select or pair a SandAcquire endpoint from the right panel to browse remote files, inspect locally, or acquire disk/memory over TLS + AES-256-GCM.</div>
             </div>
           </div>
 
-          <!-- Right: Remote Control Workspace -->
-          <div id="peer-detail-pane" style="display:flex;flex-direction:column;gap:10px;min-width:0;overflow:auto;">
-            <div class="activity-block" style="padding:18px;text-align:center;" class="muted">
-              <div class="mono muted">Select or pair a SandAcquire endpoint on the left to browse remote files, inspect locally, or acquire disk/memory over TLS + AES-256-GCM.</div>
+          <!-- Right Collapsible Drawer: Paired Endpoints + Auto-Enroll + Direct Pair -->
+          <div id="peer-right-drawer" style="display:flex;flex-direction:column;gap:10px;min-width:0;border-left:1px solid var(--border);padding-left:12px;">
+            <div class="activity-block kbn-table-card" style="margin:0;flex:1;min-height:170px;">
+              <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;">
+                <span>Paired Endpoints</span>
+                <span class="kbn-hits-badge" id="peer-drawer-cnt">0</span>
+              </div>
+              <div id="peer-list-box" style="padding:6px;display:flex;flex-direction:column;gap:5px;overflow:auto;"></div>
+            </div>
+            <div class="activity-block kbn-table-card" style="margin:0;">
+              <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;">
+                <span>Auto-Enroll Agent</span>
+                <button type="button" class="btn-xs btn-primary" id="peer-gen-tok-btn">Generate Token</button>
+              </div>
+              <div id="peer-enroll-box" style="padding:8px;font-size:11px;" class="muted mono">Click "Generate Token" to issue a 10-min enrollment code. SandAcquire auto-fetches its unique AES-256-GCM key &amp; TLS pin.</div>
             </div>
           </div>
         </div>
       </div>`;
     document.body.appendChild(backdrop);
+
+    let _drawerOpen = true;
+    backdrop.querySelector("#peer-drawer-toggle")?.addEventListener("click", (ev) => {
+      _drawerOpen = !_drawerOpen;
+      const drawer = backdrop.querySelector("#peer-right-drawer");
+      const grid = backdrop.querySelector("#peer-wb-grid");
+      if (drawer) drawer.style.display = _drawerOpen ? "flex" : "none";
+      if (grid) grid.style.gridTemplateColumns = _drawerOpen ? "1fr 295px" : "1fr";
+      ev.currentTarget.innerHTML = _drawerOpen ? "Paired Endpoints &raquo;" : "&laquo; Paired Endpoints";
+    });
 
     let _listRefreshTimer = null;
     const closeModal = () => {
@@ -105,6 +109,8 @@
 
     const renderPeerList = () => {
       const box = backdrop.querySelector("#peer-list-box");
+      const cntEl = backdrop.querySelector("#peer-drawer-cnt");
+      if (cntEl) cntEl.textContent = String(_peers.length);
       if (!_peers.length) {
         box.innerHTML = `<div class="muted mono" style="padding:8px;font-size:11px;">No paired endpoints yet. Generate an Auto-Enroll token above or pair a direct peer.</div>`;
         return;
@@ -409,37 +415,6 @@
         _toast(err.message);
       } finally {
         b.disabled = false;
-      }
-    });
-    backdrop.querySelector("#peer-pair-btn").addEventListener("click", async (ev) => {
-      const b = ev.currentTarget;
-      b.disabled = true;
-      b.textContent = "Verifying TLS+AES...";
-      try {
-        const r = await _req("/api/peers", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            bundle: backdrop.querySelector("#peer-bundle-in").value.trim(),
-            url: backdrop.querySelector("#peer-url-in").value.trim(),
-            key_hex: backdrop.querySelector("#peer-key-in").value.trim(),
-            tls_fingerprint: backdrop.querySelector("#peer-fp-in").value.trim(),
-          }),
-        });
-        _peers = r.peers || [];
-        _activePeerId = r.peer?.id || _activePeerId;
-        backdrop.querySelector("#peer-bundle-in").value = "";
-        backdrop.querySelector("#peer-url-in").value = "";
-        backdrop.querySelector("#peer-key-in").value = "";
-        backdrop.querySelector("#peer-fp-in").value = "";
-        _toast(`Paired ${r.peer?.name || "endpoint"} (TLS + AES-256-GCM verified)`);
-        renderPeerList();
-        renderActivePeer();
-      } catch (err) {
-        _toast(err.message);
-      } finally {
-        b.disabled = false;
-        b.textContent = "Pair & Verify TLS+AES";
       }
     });
 

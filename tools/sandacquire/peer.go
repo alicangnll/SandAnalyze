@@ -843,7 +843,7 @@ func executeLocalPeerTask(cmd string, rawPayload json.RawMessage) map[string]any
 	}
 }
 
-// EnrolledCreds stores Wazuh client.keys-style auto-provisioned credentials.
+// EnrolledCreds stores auto-provisioned agent credentials.
 type EnrolledCreds struct {
 	AgentID      string `json:"agent_id"`
 	ServerURL    string `json:"server_url"`
@@ -885,7 +885,7 @@ func saveEnrolledCreds(c EnrolledCreds) error {
 	return os.WriteFile(credsFileName, b, 0o600)
 }
 
-// enrollWithServer performs Wazuh agent-auth style enrollment: sends short token,
+// enrollWithServer performs automatic agent enrollment: sends short token,
 // receives unique per-agent AES-256-GCM key, pins server TLS cert SHA-256 (TOFU), and persists locally.
 func enrollWithServer(serverURL, enrollToken string) (EnrolledCreds, error) {
 	base := strings.TrimRight(strings.TrimSpace(serverURL), "/")

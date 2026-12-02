@@ -4302,21 +4302,35 @@ async function openPcapFlowModal(flowId) {
   backdrop.addEventListener("click", (e) => { if (e.target === backdrop) closeModal(); });
   backdrop.querySelector("#pcap-flow-close-btn")?.addEventListener("click", closeModal);
 
-  const formatHexRows = (hexStr) => {
-    if (!hexStr) return "—";
+  const renderHexGrid = (hexStr) => {
+    if (!hexStr) return `<div class="muted mono" style="padding:10px 12px;">(no payload bytes)</div>`;
     const rows = [];
     for (let i = 0; i < hexStr.length; i += 32) {
       const slice = hexStr.slice(i, i + 32);
-      const bytes = [];
-      let ascii = "";
-      for (let j = 0; j < slice.length; j += 2) {
-        const b = parseInt(slice.slice(j, j + 2), 16);
-        bytes.push(slice.slice(j, j + 2));
-        ascii += b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ".";
+      const left = [];
+      const right = [];
+      const ascii = [];
+      for (let j = 0; j < 32; j += 2) {
+        if (j < slice.length) {
+          const hx = slice.slice(j, j + 2);
+          const b = parseInt(hx, 16);
+          const cls = b === 0 ? "hb-zero" : (b >= 0x20 && b <= 0x7e ? "hb-print" : "hb-hi");
+          const span = `<span class="${cls}">${hx}</span>`;
+          if (j < 16) left.push(span); else right.push(span);
+          ascii.push(b >= 0x20 && b <= 0x7e ? `<span class="ha-chr">${escapeHtml(String.fromCharCode(b))}</span>` : `<span class="ha-dot">.</span>`);
+        } else {
+          if (j < 16) left.push("  "); else right.push("  ");
+          ascii.push(" ");
+        }
       }
-      rows.push(`0x${(i / 2).toString(16).padStart(6, "0")}  ${bytes.join(" ").padEnd(47)}  ${ascii}`);
+      rows.push(`
+        <div class="pcap-hex-row">
+          <span class="pcap-hex-off">0x${(i / 2).toString(16).padStart(6, "0")}</span>
+          <span class="pcap-hex-bytes"><span>${left.join(" ")}</span><span>${right.join(" ")}</span></span>
+          <span class="pcap-hex-ascii">${ascii.join("")}</span>
+        </div>`);
     }
-    return rows.join("\n");
+    return rows.join("");
   };
 
   try {
@@ -4327,6 +4341,9 @@ async function openPcapFlowModal(flowId) {
       const clientSrc = pkts.length ? pkts[0].src : "";
       const maxPktLen = Math.max(1, ...pkts.map((p) => Number(p.len) || 0));
       const ent = Number(d.entropy || 0);
+      const asciiRaw = d.ascii_preview || "";
+      const asciiLines = asciiRaw ? asciiRaw.split("\n").length : 0;
+      const hexByteCount = Math.floor((d.hex_head || "").length / 2);
       body.innerHTML = `
         <div class="activity-block kbn-table-card" style="margin-bottom:10px;">
           <div class="rh-meta-grid" style="border-bottom:none;">
@@ -4337,15 +4354,29 @@ async function openPcapFlowModal(flowId) {
           </div>
         </div>
         <div class="activity-block kbn-table-card" style="margin-bottom:10px;">
-          <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;">
-            <span>Reassembled Stream (ASCII Preview)</span>
-            <button type="button" class="btn-xs" id="pcap-flow-copy-ascii">Copy ASCII</button>
+          <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="display:inline-flex;align-items:center;gap:8px;">
+              <span>Reassembled Stream (ASCII Preview)</span>
+              <span class="kbn-cat-badge">${asciiRaw.length} chars · ${asciiLines} lines</span>
+            </span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <input type="text" id="pcap-ascii-find" class="kbn-search-input" placeholder="Highlight text..." style="width:140px;height:22px;padding:1px 6px;background:var(--bg);border:1px solid var(--border);border-radius:3px;" />
+              <button type="button" class="btn-xs" id="pcap-ascii-wrap-btn">Wrap: ON</button>
+              <button type="button" class="btn-xs" id="pcap-flow-copy-ascii">Copy ASCII</button>
+            </div>
           </div>
-          <pre class="upd-notes-pre" style="max-height:200px;">${escapeHtml(d.ascii_preview || "(no payload)")}</pre>
+          <pre class="pcap-ascii-pre" id="pcap-ascii-pre">${escapeHtml(asciiRaw || "(no payload)")}</pre>
         </div>
         <div class="activity-block kbn-table-card" style="margin-bottom:10px;">
-          <div class="pane-head kbn-table-head">Raw Payload Hex Dump (first 512 bytes)</div>
-          <pre class="upd-log-pre" style="max-height:170px;">${escapeHtml(formatHexRows(d.hex_head))}</pre>
+          <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span style="display:inline-flex;align-items:center;gap:8px;">
+              <span>Raw Payload Hex Dump</span>
+              <span class="kbn-cat-badge">${hexByteCount} B shown</span>
+              <span class="muted mono" style="font-size:10px;"><span class="hb-zero">00</span> null · <span class="hb-print">41</span> ascii · <span class="hb-hi">FF</span> binary</span>
+            </span>
+            <button type="button" class="btn-xs" id="pcap-flow-copy-hex">Copy Hex</button>
+          </div>
+          <div class="pcap-hex-wrap">${renderHexGrid(d.hex_head)}</div>
         </div>
         <div class="activity-block kbn-table-card" style="margin:0;">
           <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -4407,6 +4438,29 @@ async function openPcapFlowModal(flowId) {
       body.querySelector("#pcap-flow-copy-ascii")?.addEventListener("click", () => {
         navigator.clipboard?.writeText(d.ascii_preview || "").catch(() => {});
         showToast("Copied reassembled stream ASCII preview");
+      });
+      body.querySelector("#pcap-flow-copy-hex")?.addEventListener("click", () => {
+        navigator.clipboard?.writeText(d.hex_head || "").catch(() => {});
+        showToast("Copied raw payload hex bytes");
+      });
+      body.querySelector("#pcap-ascii-wrap-btn")?.addEventListener("click", (ev) => {
+        const pre = body.querySelector("#pcap-ascii-pre");
+        if (!pre) return;
+        const off = pre.classList.toggle("nowrap");
+        ev.currentTarget.textContent = off ? "Wrap: OFF" : "Wrap: ON";
+      });
+      body.querySelector("#pcap-ascii-find")?.addEventListener("input", (ev) => {
+        const pre = body.querySelector("#pcap-ascii-pre");
+        if (!pre) return;
+        const q = (ev.target.value || "").trim();
+        const raw = asciiRaw || "(no payload)";
+        if (!q) {
+          pre.textContent = raw;
+          return;
+        }
+        const safeQ = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const re = new RegExp(safeQ, "gi");
+        pre.innerHTML = escapeHtml(raw).replace(re, (m) => `<mark class="pcap-hl">${m}</mark>`);
       });
 
       let activeDir = "all";

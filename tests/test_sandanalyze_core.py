@@ -446,14 +446,17 @@ class TestInlineDisasmAndWebSecurity(unittest.TestCase):
         self.assertEqual(enr.status_code, 201)
         enr_d = json.loads(enr.data)
         self.assertEqual(len(enr_d["key_hex"]), 64)
-        rkey = bytes.fromhex(enr_d["key_hex"])
-        enc_hb = base64.b64encode(aes256_gcm_encrypt(rkey, json.dumps({
-            "agent_id": enr_d["agent_id"], "hostname": "WIN11-IR", "os": "windows", "arch": "amd64", "version": "2.2.0"
-        }).encode())).decode()
-        rp = client.post("/api/peers/reverse/poll", json={"agent_id": enr_d["agent_id"], "enc": enc_hb})
-        self.assertEqual(rp.status_code, 200)
-        agents = json.loads(client.get("/api/peers/reverse/agents").data)["agents"]
-        self.assertTrue(any(a["agent_id"] == enr_d["agent_id"] for a in agents))
+        try:
+            rkey = bytes.fromhex(enr_d["key_hex"])
+            enc_hb = base64.b64encode(aes256_gcm_encrypt(rkey, json.dumps({
+                "agent_id": enr_d["agent_id"], "hostname": "WIN11-IR", "os": "windows", "arch": "amd64", "version": "2.2.0"
+            }).encode())).decode()
+            rp = client.post("/api/peers/reverse/poll", json={"agent_id": enr_d["agent_id"], "enc": enc_hb})
+            self.assertEqual(rp.status_code, 200)
+            agents = json.loads(client.get("/api/peers/reverse/agents").data)["agents"]
+            self.assertTrue(any(a["agent_id"] == enr_d["agent_id"] for a in agents))
+        finally:
+            client.delete(f"/api/peers/reverse/{enr_d['agent_id']}")
 
 
 if __name__ == "__main__":

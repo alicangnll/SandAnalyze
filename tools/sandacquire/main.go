@@ -98,7 +98,7 @@ func main() {
 	peerAllowFlag := flag.String("peer-allow", "", "Optional comma-separated IP/CIDR allowlist for peer server (e.g. 127.0.0.1,192.168.1.0/24)")
 	peerTTLFlag := flag.Int("peer-ttl", 0, "Optional idle auto-shutdown timeout in minutes for peer server (0 = disabled)")
 	connectFlag := flag.String("connect", "", "Reverse-connect outbound to a SandAnalyze server URL (e.g. https://sandanalyze.local:5050)")
-	enrollTokenFlag := flag.String("enroll-token", "", "Short Wazuh-style enrollment token from SandAnalyze (auto-fetches AES-256-GCM key & TLS pin)")
+	enrollTokenFlag := flag.String("enroll-token", "", "Short enrollment token from SandAnalyze (auto-fetches AES-256-GCM key & TLS pin)")
 	connectKeyFlag := flag.String("connect-key", "", "Optional manual 64-hex AES-256-GCM key (not needed when using -enroll-token)")
 	connectIntFlag := flag.Int("connect-interval", 3, "Poll interval in seconds for -connect reverse-beacon mode")
 	checkUpdateFlag := flag.Bool("check-update", false, "Check GitHub for newer SandAnalyze / SandAcquire releases")

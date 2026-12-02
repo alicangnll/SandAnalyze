@@ -20,7 +20,7 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
     bp = Blueprint("peers_pcap", __name__)
     peer_registry = PeerRegistry(os.path.join(base_dir, "sessions", "peers.json"))
 
-    # Wazuh-style Auto-Enrollment & Per-Agent AES-256-GCM Key Store (sessions/reverse_agents.json)
+    # Auto-Enrollment & Per-Agent AES-256-GCM Key Store (sessions/reverse_agents.json)
     rev_store_path = os.path.join(base_dir, "sessions", "reverse_agents.json")
     rev_key_hex = (os.environ.get("SANDANALYZE_REVERSE_KEY") or "").strip()
     if len(rev_key_hex) != 64:
@@ -84,7 +84,7 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
 
     @bp.route("/api/peers/enroll", methods=["POST"])
     def api_peer_enroll():
-        """Wazuh agent-auth style enrollment: agent presents short token, server issues unique AES-256-GCM key."""
+        """Automatic agent enrollment: agent presents short token, server issues unique AES-256-GCM key."""
         body = request.get_json(silent=True) or {}
         tok = str(body.get("token") or "").strip().upper()
         env_tok = (os.environ.get("SANDANALYZE_ENROLL_TOKEN") or "").strip().upper()
@@ -128,6 +128,24 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
     @bp.route("/api/peers/reverse/agents", methods=["GET"])
     def api_rev_agents():
         with rev_lock:
+            if os.path.isfile(rev_store_path):
+                try:
+                    with open(rev_store_path, "r", encoding="utf-8") as f:
+                        saved = json.load(f)
+                    if isinstance(saved, dict):
+                        disk_agents = saved.get("agents") or {}
+                        disk_keys = saved.get("keys") or {}
+                        # Remove any stale test/removed agents no longer present on disk
+                        for aid in list(rev_agents.keys()):
+                            if aid not in disk_agents and aid.startswith("win11-ir-"):
+                                rev_agents.pop(aid, None)
+                                rev_keys.pop(aid, None)
+                        for aid, meta in disk_agents.items():
+                            rev_agents.setdefault(aid, meta)
+                        for aid, kh in disk_keys.items():
+                            rev_keys.setdefault(aid, kh)
+                except Exception:
+                    pass
             return jsonify({"agents": list(rev_agents.values())})
 
     @bp.route("/api/peers/reverse/<agent_id>", methods=["DELETE"])

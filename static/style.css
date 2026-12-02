@@ -3874,3 +3874,67 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   align-items: center;
   flex-wrap: wrap;
 }
+
+/* Follow Stream ASCII & 3-Column Hex Dump Viewer */
+.pcap-ascii-pre {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 220px;
+  overflow: auto;
+  background: #0a0a0d;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #e4e4e7;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.pcap-ascii-pre.nowrap {
+  white-space: pre;
+  word-break: normal;
+}
+.pcap-ascii-pre mark.pcap-hl {
+  background: rgba(245, 158, 11, 0.35);
+  color: #fef08a;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+.pcap-hex-wrap {
+  max-height: 210px;
+  overflow: auto;
+  background: #09090c;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.55;
+  padding: 6px 0;
+}
+.pcap-hex-row {
+  display: grid;
+  grid-template-columns: 78px 1fr 164px;
+  gap: 12px;
+  padding: 1px 12px;
+  align-items: center;
+}
+.pcap-hex-row:hover {
+  background: rgba(59, 130, 246, 0.08);
+}
+.pcap-hex-off {
+  color: #60a5fa;
+  user-select: none;
+}
+.pcap-hex-bytes {
+  display: flex;
+  gap: 10px;
+  white-space: pre;
+}
+.pcap-hex-ascii {
+  border-left: 1px solid var(--border);
+  padding-left: 10px;
+  white-space: pre;
+  color: #a1a1aa;
+}
+.hb-zero { color: #3f3f46; }
+.hb-print { color: #e4e4e7; }
+.hb-hi { color: #fbbf24; }
+.ha-dot { color: #3f3f46; }
+.ha-chr { color: #34d399; }
