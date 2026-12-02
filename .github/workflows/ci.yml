@@ -25,7 +25,7 @@ jobs:
       - name: Install Core Dependencies
         run: |
           python3 -m pip install --upgrade pip
-          pip install flask pefile capstone
+          pip install flask requests pefile capstone
 
       - name: Frontend JS Syntax Check
         run: |
