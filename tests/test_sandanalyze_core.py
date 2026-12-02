@@ -311,6 +311,49 @@ class TestInlineDisasmAndWebSecurity(unittest.TestCase):
             self.assertTrue(cm.delete_case("case-ir-test"))
             self.assertEqual(cm.active_case_id, "default")
 
+    def test_updater_non_git_zipball_fallback(self) -> None:
+        import io
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "sandanalyze"), exist_ok=True)
+            os.makedirs(os.path.join(tmp, "uploads"), exist_ok=True)
+            with open(os.path.join(tmp, "sandanalyze", "__init__.py"), "w", encoding="utf-8") as f:
+                f.write('__version__ = "2.1.0"\n')
+            with open(os.path.join(tmp, ".env"), "w", encoding="utf-8") as f:
+                f.write("SECRET_KEY=keepme\n")
+            with open(os.path.join(tmp, "uploads", "keep.bin"), "wb") as f:
+                f.write(b"USER_EVIDENCE_DATA")
+
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as zf:
+                zf.writestr("SandAnalyze-2.1.1/sandanalyze/__init__.py", '__version__ = "2.1.1"\n')
+                zf.writestr("SandAnalyze-2.1.1/app.py", "# updated app\n")
+            zip_payload = buf.getvalue()
+
+            class _FakeResp:
+                status = 200
+                def read(self, _n: int = -1) -> bytes:
+                    return zip_payload
+                def __enter__(self):
+                    return self
+                def __exit__(self, *args):
+                    return False
+
+            um = updater.UpdateManager(tmp)
+            um._state["latest_tag"] = "2.1.1"
+            with mock.patch("urllib.request.urlopen", return_value=_FakeResp()):
+                res = um.perform_upgrade()
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["method"], "zipball")
+            self.assertEqual(res["old_version"], "2.1.0")
+            self.assertEqual(res["new_version"], "2.1.1")
+            with open(os.path.join(tmp, ".env"), encoding="utf-8") as ef:
+                self.assertEqual(ef.read(), "SECRET_KEY=keepme\n")
+            with open(os.path.join(tmp, "uploads", "keep.bin"), "rb") as uf:
+                self.assertEqual(uf.read(), b"USER_EVIDENCE_DATA")
+
 
 if __name__ == "__main__":
     unittest.main()

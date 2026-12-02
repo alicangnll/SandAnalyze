@@ -251,16 +251,24 @@ class UpdateManager:
         logs.append(f"Downloaded {len(zip_bytes)} bytes from {used_url}")
 
         req_path = os.path.join(self.project_root, "requirements.txt")
-        old_req_hash = hashlib.sha256(open(req_path, "rb").read()).hexdigest() if os.path.isfile(req_path) else ""
+        old_req_hash = ""
+        if os.path.isfile(req_path):
+            with open(req_path, "rb") as rf:
+                old_req_hash = hashlib.sha256(rf.read()).hexdigest()
 
         _SYNC_FILES = ("app.py", "requirements.txt", "README.md")
         _SYNC_DIRS = ("sandanalyze", "static", "templates", "tests")
         copied = 0
 
         with tempfile.TemporaryDirectory(prefix="sa_upgrade_") as tmp:
+            tmp_real = os.path.realpath(tmp)
             with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
-                zf.extractall(tmp)
-            entries = [os.path.join(tmp, e) for e in os.listdir(tmp) if os.path.isdir(os.path.join(tmp, e))]
+                for info in zf.infolist():
+                    target_path = os.path.realpath(os.path.join(tmp_real, info.filename))
+                    if not (target_path == tmp_real or target_path.startswith(tmp_real + os.sep)):
+                        return {"ok": False, "error": "Unsafe path detected in downloaded archive.", "log": "\n".join(logs)}
+                zf.extractall(tmp_real)
+            entries = [os.path.join(tmp_real, e) for e in os.listdir(tmp_real) if os.path.isdir(os.path.join(tmp_real, e))]
             if not entries:
                 return {"ok": False, "error": "Downloaded archive has unexpected layout.", "log": "\n".join(logs)}
             src_root = entries[0]
@@ -288,7 +296,10 @@ class UpdateManager:
         logs.append(f"Synced {copied} application files (user data & .env preserved).")
 
         pip_updated = False
-        new_req_hash = hashlib.sha256(open(req_path, "rb").read()).hexdigest() if os.path.isfile(req_path) else ""
+        new_req_hash = ""
+        if os.path.isfile(req_path):
+            with open(req_path, "rb") as rf:
+                new_req_hash = hashlib.sha256(rf.read()).hexdigest()
         if new_req_hash and new_req_hash != old_req_hash:
             try:
                 p = subprocess.run(
