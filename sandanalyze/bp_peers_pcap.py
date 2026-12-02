@@ -130,6 +130,17 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
         with rev_lock:
             return jsonify({"agents": list(rev_agents.values())})
 
+    @bp.route("/api/peers/reverse/<agent_id>", methods=["DELETE"])
+    def api_rev_delete(agent_id: str):
+        with rev_lock:
+            if agent_id not in rev_agents and agent_id not in rev_keys:
+                return jsonify({"error": "Agent not found"}), 404
+            rev_agents.pop(agent_id, None)
+            rev_keys.pop(agent_id, None)
+            _save_rev_store()
+        case_manager.log_audit("peer_reverse_removed", f"agent={agent_id}")
+        return jsonify({"ok": True})
+
     @bp.route("/api/peers/reverse/poll", methods=["POST"])
     def api_rev_poll():
         try:

@@ -79,29 +79,48 @@
       </div>`;
     document.body.appendChild(backdrop);
 
+    let _listRefreshTimer = null;
     const closeModal = () => {
       if (_peerJobTimer) { clearInterval(_peerJobTimer); _peerJobTimer = null; }
+      if (_listRefreshTimer) { clearInterval(_listRefreshTimer); _listRefreshTimer = null; }
       backdrop.remove();
     };
     backdrop.querySelector("#peer-wb-close").addEventListener("click", closeModal);
     backdrop.addEventListener("click", (e) => { if (e.target === backdrop) closeModal(); });
 
+    const _peerCall = (peer, cmd, payload = {}) => {
+      if (peer.mode === "reverse") {
+        return _req(`/api/peers/reverse/${encodeURIComponent(peer.id)}/exec`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cmd, payload }),
+        });
+      }
+      return _req(`/api/peers/${encodeURIComponent(peer.id)}/${cmd}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    };
+
     const renderPeerList = () => {
       const box = backdrop.querySelector("#peer-list-box");
       if (!_peers.length) {
-        box.innerHTML = `<div class="muted mono" style="padding:8px;font-size:11px;">No paired endpoints yet. Start SandAcquire in Peer Mode and paste the Pairing Bundle above.</div>`;
+        box.innerHTML = `<div class="muted mono" style="padding:8px;font-size:11px;">No paired endpoints yet. Generate an Auto-Enroll token above or pair a direct peer.</div>`;
         return;
       }
       box.innerHTML = _peers.map((p) => `
         <div class="peer-item" data-id="${_esc(p.id)}" style="padding:7px 8px;border-radius:3px;border:1px solid ${p.id === _activePeerId ? "#3b82f6" : "var(--border)"};background:${p.id === _activePeerId ? "rgba(59,130,246,0.12)" : "var(--bg)"};cursor:pointer;display:flex;flex-direction:column;gap:3px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <strong class="mono" style="font-size:11.5px;">${_esc(p.name)}</strong>
+            <strong class="mono" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${_esc(p.name)}</strong>
             <span class="kbn-src-badge">${_esc(p.os || "?")}/${_esc(p.arch || "?")}</span>
           </div>
-          <div class="mono muted" style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${_esc(p.url)}</div>
+          <div class="mono muted" style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${p.mode === "reverse" ? `Agent: ${_esc(p.id)}` : _esc(p.url)}</div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px;">
-            <span class="mono muted" style="font-size:9.5px;">TLS: ${_esc((p.tls_fingerprint || "").slice(0, 12))}…</span>
-            <button type="button" class="btn-xs peer-del-btn" data-id="${_esc(p.id)}">Remove</button>
+            ${p.mode === "reverse"
+              ? `<span class="rh-status-pill valid" style="font-size:9px;padding:1px 5px;">AUTO-ENROLLED</span>`
+              : `<span class="mono muted" style="font-size:9.5px;">TLS: ${_esc((p.tls_fingerprint || "").slice(0, 12))}…</span>`}
+            <button type="button" class="btn-xs peer-del-btn" data-id="${_esc(p.id)}" data-mode="${_esc(p.mode || "direct")}">Remove</button>
           </div>
         </div>`).join("");
 
@@ -116,12 +135,15 @@
       box.querySelectorAll(".peer-del-btn").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const id = btn.dataset.id;
+          const mode = btn.dataset.mode;
           try {
-            const r = await _req(`/api/peers/${encodeURIComponent(id)}`, { method: "DELETE" });
-            _peers = r.peers || [];
-            if (_activePeerId === id) _activePeerId = _peers[0]?.id || null;
-            renderPeerList();
-            renderActivePeer();
+            if (mode === "reverse") {
+              await _req(`/api/peers/reverse/${encodeURIComponent(id)}`, { method: "DELETE" });
+            } else {
+              await _req(`/api/peers/${encodeURIComponent(id)}`, { method: "DELETE" });
+            }
+            if (_activePeerId === id) _activePeerId = null;
+            await loadPeers(true);
           } catch (err) {
             _toast(err.message);
           }
@@ -168,7 +190,7 @@
           <div id="ra-job-box"></div>`;
 
         try {
-          const d = await _req(`/api/peers/${encodeURIComponent(peer.id)}/devices`, { method: "POST" });
+          const d = await _peerCall(peer, "devices", {});
           const all = [...(d.disks || []), ...(d.memory || [])];
           const db = body.querySelector("#peer-devs-box");
           db.style.padding = "0";
@@ -211,8 +233,8 @@
                 </div>
                 <div id="ra-post-box" style="padding:8px 10px;"></div>
               </div>`;
-            jb.querySelector("#ra-local-insp-btn").addEventListener("click", () => runLocalInspect(peer.id, m.output_file, jb.querySelector("#ra-post-box")));
-            jb.querySelector("#ra-pull-btn").addEventListener("click", () => runPullToSandAnalyze(peer.id, m.output_file, jb.querySelector("#ra-post-box"), closeModal));
+            jb.querySelector("#ra-local-insp-btn").addEventListener("click", () => runLocalInspect(peer, m.output_file, jb.querySelector("#ra-post-box")));
+            jb.querySelector("#ra-pull-btn").addEventListener("click", () => runPullToSandAnalyze(peer, m.output_file, jb.querySelector("#ra-post-box"), closeModal));
           } else if (job.status === "error") {
             jb.innerHTML = `<div class="fa-card sev-high"><div class="fa-head"><span class="fa-badge sev-high">ERROR</span><span class="fa-type">Remote Acquisition Failed</span></div><div class="fa-detail mono">${_esc(job.error)}</div></div>`;
           }
@@ -220,26 +242,22 @@
 
         body.querySelector("#ra-start-btn").addEventListener("click", async () => {
           try {
-            const res = await _req(`/api/peers/${encodeURIComponent(peer.id)}/acquire`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                mode: body.querySelector("#ra-mode").value,
-                source: body.querySelector("#ra-src").value.trim() || "auto",
-                out_path: body.querySelector("#ra-out").value.trim(),
-                max_mb: Number(body.querySelector("#ra-max").value) || 0,
-                skip_errors: true,
-              }),
+            const res = await _peerCall(peer, "acquire", {
+              mode: body.querySelector("#ra-mode").value,
+              source: body.querySelector("#ra-src").value.trim() || "auto",
+              out_path: body.querySelector("#ra-out").value.trim(),
+              max_mb: Number(body.querySelector("#ra-max").value) || 0,
+              skip_errors: true,
             });
             renderRemoteJob(res.job);
             if (_peerJobTimer) clearInterval(_peerJobTimer);
             _peerJobTimer = setInterval(async () => {
               try {
-                const jr = await _req(`/api/peers/${encodeURIComponent(peer.id)}/job`);
+                const jr = await _peerCall(peer, "job", {});
                 renderRemoteJob(jr.job);
                 if (jr.job && jr.job.status !== "running") { clearInterval(_peerJobTimer); _peerJobTimer = null; }
               } catch (_) {}
-            }, 600);
+            }, 900);
           } catch (err) {
             _toast(err.message);
           }
@@ -265,11 +283,7 @@
           const tb = body.querySelector("#rfs-tbl-box");
           tb.innerHTML = `<span class="muted mono" style="padding:8px;display:block;">Listing ${_esc(p || "(cwd)")}...</span>`;
           try {
-            const d = await _req(`/api/peers/${encodeURIComponent(peer.id)}/fs/list`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ path: p }),
-            });
+            const d = await _peerCall(peer, "fs/list", { path: p });
             body.querySelector("#rfs-path").value = d.path || p;
             curParent = d.parent || "";
             const rows = d.entries || [];
@@ -279,11 +293,11 @@
                 <td class="mono">${e.is_dir ? `<a href="#" class="rfs-dir-link" data-path="${_esc(e.path)}" style="color:#60a5fa;text-decoration:none;font-weight:600;">[DIR] ${_esc(e.name)}</a>` : _esc(e.name)}</td>
                 <td class="mono muted">${e.is_dir ? "—" : _fmtB(e.size)}</td>
                 <td class="mono kbn-ts">${_esc((e.mtime || "").replace("T", " ").replace("Z", ""))}</td>
-                <td>${e.is_dir ? "" : `<button type="button" class="btn-xs rfs-insp-btn" data-path="${_esc(e.path)}">Inspect Locally</button> <button type="button" class="btn-xs btn-primary rfs-pull-btn" data-path="${_esc(e.path)}">Pull</button>`}</td>
+                <td>${e.is_dir ? "" : `<button type="button" class="btn-xs rfs-insp-btn" data-path="${_esc(e.path)}">Inspect Locally</button>${peer.mode === "reverse" ? "" : ` <button type="button" class="btn-xs btn-primary rfs-pull-btn" data-path="${_esc(e.path)}">Pull</button>`}`}</td>
               </tr>`).join("")}</tbody></table>`;
             tb.querySelectorAll(".rfs-dir-link").forEach((a) => a.addEventListener("click", (ev) => { ev.preventDefault(); loadDir(a.dataset.path); }));
-            tb.querySelectorAll(".rfs-insp-btn").forEach((b) => b.addEventListener("click", () => runLocalInspect(peer.id, b.dataset.path, body.querySelector("#rfs-insp-box"))));
-            tb.querySelectorAll(".rfs-pull-btn").forEach((b) => b.addEventListener("click", () => runPullToSandAnalyze(peer.id, b.dataset.path, body.querySelector("#rfs-insp-box"), closeModal)));
+            tb.querySelectorAll(".rfs-insp-btn").forEach((b) => b.addEventListener("click", () => runLocalInspect(peer, b.dataset.path, body.querySelector("#rfs-insp-box"))));
+            tb.querySelectorAll(".rfs-pull-btn").forEach((b) => b.addEventListener("click", () => runPullToSandAnalyze(peer, b.dataset.path, body.querySelector("#rfs-insp-box"), closeModal)));
           } catch (err) {
             tb.innerHTML = `<div class="mono" style="color:#f87171;padding:8px;">${_esc(err.message)}</div>`;
           }
@@ -299,15 +313,11 @@
       showAcqTab();
     };
 
-    const runLocalInspect = async (peerId, rpath, box) => {
+    const runLocalInspect = async (peer, rpath, box) => {
       if (!box) return;
       box.innerHTML = `<div class="ui-loading-box" style="max-width:none;width:100%;"><div class="ui-loading-top"><span class="ui-spinner"></span><span class="ui-loading-label">Running local triage on endpoint (${_esc(rpath)})...</span></div></div>`;
       try {
-        const d = await _req(`/api/peers/${encodeURIComponent(peerId)}/fs/inspect`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ path: rpath }),
-        });
+        const d = await _peerCall(peer, "fs/inspect", { path: rpath });
         box.innerHTML = `
           <div class="activity-block kbn-table-card" style="margin:0;">
             <div class="pane-head kbn-table-head">Endpoint Local Triage — ${_esc(d.name)} <span class="kbn-src-badge">${_esc(d.magic)}</span></div>
@@ -324,12 +334,16 @@
       }
     };
 
-    const runPullToSandAnalyze = async (peerId, rpath, box, onDoneClose) => {
+    const runPullToSandAnalyze = async (peer, rpath, box, onDoneClose) => {
+      if (peer.mode === "reverse") {
+        _toast("Reverse-connect pull: inspect locally or enable direct peer listener for large streaming pulls.");
+        return;
+      }
       if (box) {
         box.innerHTML = `<div class="ui-loading-box" style="max-width:none;width:100%;"><div class="ui-loading-top"><span class="ui-spinner"></span><span class="ui-loading-label">Streaming ${_esc(rpath)} over TLS + AES-256-GCM into SandAnalyze uploads/...</span></div><div class="ui-loading-bar-row"><div class="ui-loading-bar-track"><div class="ui-loading-bar-fill" style="width:55%;"></div></div><span class="ui-loading-pct">TLS</span></div></div>`;
       }
       try {
-        const res = await _req(`/api/peers/${encodeURIComponent(peerId)}/fs/pull`, {
+        const res = await _req(`/api/peers/${encodeURIComponent(peer.id)}/fs/pull`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ path: rpath }),
@@ -345,13 +359,29 @@
       }
     };
 
-    const loadPeers = async () => {
+    const loadPeers = async (rerenderDetail = true) => {
       try {
-        const r = await _req("/api/peers");
-        _peers = r.peers || [];
+        const [rDirect, rRev] = await Promise.all([
+          _req("/api/peers"),
+          _req("/api/peers/reverse/agents").catch(() => ({ agents: [] })),
+        ]);
+        const directPeers = (rDirect.peers || []).map((p) => ({ ...p, mode: "direct" }));
+        const revPeers = (rRev.agents || []).map((a) => ({
+          id: a.agent_id,
+          name: a.hostname || a.agent_id,
+          url: `reverse://${a.agent_id}`,
+          os: a.os,
+          arch: a.arch,
+          version: a.version,
+          cwd: a.cwd,
+          last_seen_utc: a.last_seen_utc,
+          mode: "reverse",
+        }));
+        const prevCount = _peers.length;
+        _peers = [...revPeers, ...directPeers];
         if (!_activePeerId && _peers.length) _activePeerId = _peers[0].id;
         renderPeerList();
-        renderActivePeer();
+        if (rerenderDetail || (prevCount === 0 && _peers.length > 0)) renderActivePeer();
       } catch (err) {
         _toast(`Failed to load peers: ${err.message}`);
       }
@@ -413,7 +443,8 @@
       }
     });
 
-    loadPeers();
+    loadPeers(true);
+    _listRefreshTimer = setInterval(() => loadPeers(false), 5000);
   }
 
   document.addEventListener("DOMContentLoaded", () => {

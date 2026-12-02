@@ -4323,30 +4323,117 @@ async function openPcapFlowModal(flowId) {
     const d = await api(`/api/pcap/${encodeURIComponent(state.selectedSample)}/flow?id=${encodeURIComponent(flowId)}`);
     const body = backdrop.querySelector("#pcap-flow-body");
     if (body) {
+      const pkts = d.packets || [];
+      const clientSrc = pkts.length ? pkts[0].src : "";
+      const maxPktLen = Math.max(1, ...pkts.map((p) => Number(p.len) || 0));
+      const ent = Number(d.entropy || 0);
       body.innerHTML = `
-        <div class="entropy-stats-row" style="margin-bottom:10px;">
-          <div class="entropy-stat"><span class="k">Flow ID</span><span class="v mono">${escapeHtml(d.flow_id)}</span></div>
-          <div class="entropy-stat"><span class="k">Packets</span><span class="v">${d.packet_count}</span></div>
-          <div class="entropy-stat"><span class="k">Payload Size</span><span class="v mono">${formatBytes(d.payload_bytes || 0)}</span></div>
-          <div class="entropy-stat"><span class="k">Shannon Entropy</span><span class="v mono">${d.entropy}</span></div>
+        <div class="activity-block kbn-table-card" style="margin-bottom:10px;">
+          <div class="rh-meta-grid" style="border-bottom:none;">
+            <div class="rh-meta-cell"><span class="rh-meta-k">Flow ID</span><span class="rh-meta-v" title="${escapeHtml(d.flow_id)}">${escapeHtml(d.flow_id)}</span></div>
+            <div class="rh-meta-cell"><span class="rh-meta-k">Packets</span><span class="rh-meta-v">${d.packet_count}</span></div>
+            <div class="rh-meta-cell"><span class="rh-meta-k">Payload Size</span><span class="rh-meta-v">${formatBytes(d.payload_bytes || 0)}</span></div>
+            <div class="rh-meta-cell"><span class="rh-meta-k">Shannon Entropy</span><span class="rh-meta-v ${ent >= 7.5 ? "bad" : "ok"}">${d.entropy} / 8.0</span></div>
+          </div>
         </div>
-        <div class="activity-block" style="margin-bottom:8px;">
-          <div class="pane-head">Reassembled Stream (ASCII Preview)</div>
-          <pre style="margin:0;padding:8px 10px;max-height:200px;overflow:auto;white-space:pre-wrap;word-break:break-all;">${escapeHtml(d.ascii_preview || "(no payload)")}</pre>
+        <div class="activity-block kbn-table-card" style="margin-bottom:10px;">
+          <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>Reassembled Stream (ASCII Preview)</span>
+            <button type="button" class="btn-xs" id="pcap-flow-copy-ascii">Copy ASCII</button>
+          </div>
+          <pre class="upd-notes-pre" style="max-height:200px;">${escapeHtml(d.ascii_preview || "(no payload)")}</pre>
         </div>
-        <div class="activity-block" style="margin-bottom:8px;">
-          <div class="pane-head">Raw Payload Hex Dump (first 512 bytes)</div>
-          <pre style="margin:0;padding:8px 10px;max-height:170px;overflow:auto;">${escapeHtml(formatHexRows(d.hex_head))}</pre>
+        <div class="activity-block kbn-table-card" style="margin-bottom:10px;">
+          <div class="pane-head kbn-table-head">Raw Payload Hex Dump (first 512 bytes)</div>
+          <pre class="upd-log-pre" style="max-height:170px;">${escapeHtml(formatHexRows(d.hex_head))}</pre>
         </div>
-        <div class="activity-block">
-          <div class="pane-head">Packet Timeline (${(d.packets || []).length})</div>
-          <table class="data-table">
-            <thead><tr><th>No.</th><th>Timestamp</th><th>Source</th><th>Destination</th><th>Payload</th><th>Flags</th></tr></thead>
-            <tbody>
-              ${(d.packets || []).map((p) => `<tr><td class="mono muted">${p.no}</td><td class="mono muted">${escapeHtml(p.timestamp)}</td><td class="mono">${escapeHtml(p.src)}</td><td class="mono">${escapeHtml(p.dst)}</td><td class="mono muted">${p.len} B</td><td class="mono muted">${escapeHtml(p.flags || "—")}</td></tr>`).join("")}
-            </tbody>
-          </table>
+        <div class="activity-block kbn-table-card" style="margin:0;">
+          <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="display:inline-flex;align-items:center;gap:8px;">
+              <span>Packet Timeline (${pkts.length})</span>
+              <span class="kbn-hits-badge" id="pcap-ftml-cnt">${pkts.length} pkts</span>
+            </span>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <div class="kbn-seg-group" id="pcap-ftml-dir-grp">
+                <button type="button" class="kbn-seg-btn active" data-dir="all">All</button>
+                <button type="button" class="kbn-seg-btn" data-dir="c2s">C &rarr; S</button>
+                <button type="button" class="kbn-seg-btn" data-dir="s2c">S &rarr; C</button>
+                <button type="button" class="kbn-seg-btn" data-dir="data">Payload &gt; 0</button>
+              </div>
+              <input type="text" id="pcap-ftml-filter" class="kbn-search-input" placeholder="Filter flags, IP, #..." style="width:150px;height:23px;padding:1px 7px;background:var(--bg);border:1px solid var(--border);border-radius:3px;" />
+            </div>
+          </div>
+          <div class="kbn-table-scroll" style="max-height:300px;">
+            <table class="kbn-table">
+              <thead>
+                <tr>
+                  <th style="width:54px;">No.</th>
+                  <th style="width:68px;">Dir</th>
+                  <th style="width:148px;">Timestamp</th>
+                  <th>Source &rarr; Destination</th>
+                  <th style="width:145px;">Payload</th>
+                  <th style="width:92px;">Flags</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${pkts.map((p) => {
+                  const isC2S = !clientSrc || p.src === clientSrc;
+                  const dir = isC2S ? "c2s" : "s2c";
+                  const plen = Number(p.len) || 0;
+                  const pct = plen > 0 ? Math.max(5, Math.round((plen / maxPktLen) * 100)) : 0;
+                  const fl = String(p.flags || "—");
+                  const isRst = fl.includes("RST") || fl.includes("FIN");
+                  const sb = `${p.no} ${p.timestamp} ${p.src} ${p.dst} ${fl}`.toLowerCase();
+                  return `
+                    <tr class="kbn-row ${isRst ? "sev-high" : (plen > 0 ? "sev-info" : "")} pcap-ftml-row" data-dir="${dir}" data-len="${plen}" data-search="${escapeHtml(sb)}">
+                      <td class="mono muted">${p.no}</td>
+                      <td><span class="${isC2S ? "kbn-src-badge" : "rh-status-pill valid"}" style="font-size:9.5px;padding:1px 5px;">${isC2S ? "C&rarr;S" : "S&rarr;C"}</span></td>
+                      <td class="mono kbn-ts">${escapeHtml(p.timestamp)}</td>
+                      <td class="mono" style="font-size:11px;">${escapeHtml(p.src)} <span class="muted">&rarr;</span> ${escapeHtml(p.dst)}</td>
+                      <td>
+                        <div class="rh-count-cell">
+                          <span class="rh-count-num" style="min-width:46px;">${plen} B</span>
+                          <div class="rh-bar-track"><div class="rh-bar-fill" style="width:${pct}%;background:${isC2S ? "#3b82f6" : "#10b981"};"></div></div>
+                        </div>
+                      </td>
+                      <td><span class="${isRst ? "fa-badge sev-high" : "kbn-cat-badge"}">${escapeHtml(fl)}</span></td>
+                    </tr>`;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
         </div>`;
+
+      body.querySelector("#pcap-flow-copy-ascii")?.addEventListener("click", () => {
+        navigator.clipboard?.writeText(d.ascii_preview || "").catch(() => {});
+        showToast("Copied reassembled stream ASCII preview");
+      });
+
+      let activeDir = "all";
+      const applyFtmlFilter = () => {
+        const q = (body.querySelector("#pcap-ftml-filter")?.value || "").trim().toLowerCase();
+        let vis = 0;
+        body.querySelectorAll(".pcap-ftml-row").forEach((r) => {
+          const okDir = activeDir === "all"
+            || (activeDir === "data" && Number(r.dataset.len) > 0)
+            || r.dataset.dir === activeDir;
+          const okTxt = !q || (r.dataset.search || "").includes(q);
+          const show = okDir && okTxt;
+          r.classList.toggle("hidden", !show);
+          if (show) vis++;
+        });
+        const cntEl = body.querySelector("#pcap-ftml-cnt");
+        if (cntEl) cntEl.textContent = `${vis} / ${pkts.length} pkts`;
+      };
+      body.querySelectorAll("#pcap-ftml-dir-grp .kbn-seg-btn").forEach((b) =>
+        b.addEventListener("click", () => {
+          body.querySelectorAll("#pcap-ftml-dir-grp .kbn-seg-btn").forEach((x) => x.classList.remove("active"));
+          b.classList.add("active");
+          activeDir = b.dataset.dir;
+          applyFtmlFilter();
+        })
+      );
+      body.querySelector("#pcap-ftml-filter")?.addEventListener("input", applyFtmlFilter);
     }
   } catch (err) {
     const body = backdrop.querySelector("#pcap-flow-body");

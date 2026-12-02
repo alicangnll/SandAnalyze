@@ -421,19 +421,73 @@ function renderPivotGraph(pg) {
           <span class="tml-leg-item"><i style="background:#f59e0b;"></i>Shared Domain</span>
           <span class="tml-leg-item"><i style="background:#10b981;"></i>Rich Header MD5</span>
           <span class="tml-leg-item"><i style="background:#a78bfa;"></i>Imphash</span>
+          <span class="tml-leg-item"><i style="background:#06b6d4;"></i>TLS JA3 MD5</span>
           <span class="tml-leg-item"><i style="background:#f472b6;"></i>CTPH Fuzzy &ge;55%</span>
         </div>
       </div>
-      ${pg.shared_entities?.length ? `
-        <div class="activity-block">
-          <div class="pane-head">Shared Cross-Sample Indicators (${pg.shared_entities.length})</div>
-          <table class="kbn-table">
-            <thead><tr><th>Type</th><th>Indicator / Fingerprint</th><th>Linked Samples</th></tr></thead>
-            <tbody>
-              ${pg.shared_entities.map((se) => `<tr><td><span class="kbn-src-badge">${escapeHtml(se.kind)}</span></td><td class="mono">${escapeHtml(se.value)}</td><td class="mono">${se.sample_count}</td></tr>`).join("")}
-            </tbody>
-          </table>
-        </div>` : ""}
+      ${pg.shared_entities?.length ? (() => {
+        const nodeById = {};
+        (pg.nodes || []).forEach((n) => { nodeById[n.id] = n; });
+        const totalSamples = Math.max(1, (pg.summary?.sample_count || (pg.nodes || []).filter((n) => n.kind === "sample").length));
+        const kindMeta = {
+          ip: { label: "SHARED IP", color: "#ef4444", sev: "sev-high" },
+          domain: { label: "DOMAIN / SNI", color: "#f59e0b", sev: "sev-medium" },
+          rich_md5: { label: "RICH MD5", color: "#10b981", sev: "sev-info" },
+          imphash: { label: "IMPHASH", color: "#a78bfa", sev: "sev-info" },
+          ja3: { label: "TLS JA3", color: "#06b6d4", sev: "sev-medium" },
+        };
+        return `
+        <div class="activity-block kbn-table-card">
+          <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="display:inline-flex;align-items:center;gap:8px;">
+              <span>Shared Cross-Sample Indicators (${pg.shared_entities.length})</span>
+              <span class="kbn-hits-badge" id="pivot-ind-cnt">${pg.shared_entities.length} hits</span>
+            </span>
+            <input type="text" id="pivot-ind-filter" class="kbn-search-input" placeholder="Filter type, indicator, sample..." style="width:210px;height:24px;padding:2px 8px;background:var(--bg);border:1px solid var(--border);border-radius:3px;" />
+          </div>
+          <div class="kbn-table-scroll" style="max-height:320px;">
+            <table class="kbn-table">
+              <thead>
+                <tr>
+                  <th style="width:128px;">Indicator Type</th>
+                  <th>Indicator / Fingerprint (click to copy)</th>
+                  <th style="width:145px;">Coverage</th>
+                  <th>Linked Samples (click to inspect)</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${pg.shared_entities.map((se) => {
+                  const eid = `${se.kind}:${se.value}`;
+                  const linked = (pg.edges || [])
+                    .filter((e) => e.target === eid && nodeById[e.source])
+                    .map((e) => nodeById[e.source]);
+                  const km = kindMeta[se.kind] || { label: String(se.kind || "IOC").toUpperCase(), color: "#60a5fa", sev: "sev-info" };
+                  const pct = Math.min(100, Math.max(8, Math.round(((se.sample_count || linked.length) / totalSamples) * 100)));
+                  const sb = `${se.kind} ${se.value} ${linked.map((x) => x.full_name || x.label).join(" ")}`.toLowerCase();
+                  return `
+                    <tr class="kbn-row ${km.sev} pivot-ind-row" data-search="${escapeHtml(sb)}">
+                      <td><span class="kbn-cat-badge" style="border-color:${km.color}55;color:${km.color};font-weight:700;">${escapeHtml(km.label)}</span></td>
+                      <td class="mono pivot-copy-ind" data-copy="${escapeHtml(se.value)}" style="cursor:pointer;color:#e4e4e7;" title="Click to copy indicator">${escapeHtml(se.value)}</td>
+                      <td>
+                        <div class="rh-count-cell">
+                          <span class="rh-count-num">${se.sample_count}/${totalSamples}</span>
+                          <div class="rh-bar-track"><div class="rh-bar-fill" style="width:${pct}%;background:${km.color};"></div></div>
+                        </div>
+                      </td>
+                      <td>
+                        <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                          ${linked.length
+                            ? linked.map((sn) => `<button type="button" class="btn-xs pivot-open-sample" data-sample="${escapeHtml(sn.full_name || sn.label)}" title="Open ${escapeHtml(sn.full_name || sn.label)}">${escapeHtml(sn.label)}</button>`).join("")
+                            : `<span class="mono muted">${se.sample_count} sample(s)</span>`}
+                        </div>
+                      </td>
+                    </tr>`;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+      })() : ""}
     </div>`;
 
   $("#pivot-refresh-btn")?.addEventListener("click", loadPivotGraph);
@@ -443,5 +497,30 @@ function renderPivotGraph(pg) {
       if (fn) selectSample(fn);
     })
   );
+  host.querySelectorAll(".pivot-open-sample").forEach((b) =>
+    b.addEventListener("click", () => {
+      const fn = b.dataset.sample;
+      if (fn) selectSample(fn);
+    })
+  );
+  host.querySelectorAll(".pivot-copy-ind").forEach((td) =>
+    td.addEventListener("click", () => {
+      const val = td.dataset.copy || "";
+      if (!val) return;
+      navigator.clipboard?.writeText(val).catch(() => {});
+      showToast(`Copied indicator: ${val}`);
+    })
+  );
+  host.querySelector("#pivot-ind-filter")?.addEventListener("input", (e) => {
+    const q = (e.target.value || "").trim().toLowerCase();
+    let vis = 0;
+    host.querySelectorAll(".pivot-ind-row").forEach((r) => {
+      const hide = Boolean(q && !r.dataset.search.includes(q));
+      r.classList.toggle("hidden", hide);
+      if (!hide) vis++;
+    });
+    const cnt = host.querySelector("#pivot-ind-cnt");
+    if (cnt) cnt.textContent = `${vis} hits`;
+  });
 }
 
