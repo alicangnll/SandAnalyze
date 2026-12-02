@@ -11,11 +11,23 @@ __pycache__/
 venv/
 env/
 
-# Uploaded binaries, generated reports, QDB sessions, YARA rules & local samples
+# Uploaded binaries, generated reports, QDB sessions, YARA rules & runtime data
 uploads/
 reports/
 sessions/
 yara/
+annotations/
+cases/
+symbols/
+
+# SandAcquire credentials, cross-compiled dist binaries & local forensic dumps
+.sandacquire_keys.json
+tools/sandacquire/dist/
+mem_*.raw
+mem_*.raw.*
+disk_*.raw
+disk_*.raw.*
+capture_*.pcap
 
 # Local config & logs
 .env
@@ -26,22 +38,8 @@ yara/
 Thumbs.db
 .vscode/
 .idea/
-
 
 # Collected OS rootfs DLLs/dylibs/registry
 examples/rootfs/x86_windows/
 examples/rootfs/x8664_windows/
 examples/rootfs/arm64_ios/usr/
-
-# Local config & logs
-.env
-*.log
-
-# OS & editor files
-.DS_Store
-Thumbs.db
-.vscode/
-.idea/
-annotations/
-cases/*_audit.jsonl
-tools/sandacquire/dist/
