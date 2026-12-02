@@ -4033,74 +4033,114 @@ function renderPcap(pc) {
     panes.dns.push(`<div class="activity-block kbn-table-card"><div class="pane-head kbn-table-head">DNS Queries &amp; Answers (0)</div><div style="padding:10px 12px;" class="muted mono">No DNS traffic captured.</div></div>`);
   }
 
-  // --- TAB 4: TLS ClientHello (SNI & JA3) + HTTP/1.x Transactions ---
-  if (pc.tls?.length) {
+  // --- TAB 4: HTTP & TLS (Spacious Dedicated Sub-Views + KPI Summary) ---
+  const tlsList = pc.tls || [];
+  const httpList = pc.http || [];
+  if (tlsList.length || httpList.length) {
+    const uniqSnis = new Set(tlsList.map((t) => t.sni).filter(Boolean)).size;
+    const uniqJa3 = new Set(tlsList.map((t) => t.ja3).filter(Boolean)).size;
+    const uniqHosts = new Set(httpList.map((h) => h.host || `${h.dst_ip}:${h.dst_port}`).filter(Boolean)).size;
+    const defaultHtView = tlsList.length ? "tls" : "http";
+
     panes.httptls.push(`
-      <div class="activity-block kbn-table-card">
-        <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span>TLS ClientHello Handshakes — SNI &amp; JA3 Fingerprints (${pc.tls.length})</span>
-          <input type="text" id="pcap-tls-filter" class="kbn-search-input" placeholder="Filter SNI, JA3, IP..." style="width:220px;height:24px;padding:2px 8px;background:var(--bg);border:1px solid var(--border);border-radius:3px;" />
+      <div class="activity-block kbn-table-card" style="margin-bottom:10px;">
+        <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div class="kbn-seg-group" id="pcap-ht-seg">
+            <button type="button" class="kbn-seg-btn${defaultHtView === "tls" ? " active" : ""}" data-ht="tls">TLS / JA3 (${tlsList.length})</button>
+            <button type="button" class="kbn-seg-btn${defaultHtView === "http" ? " active" : ""}" data-ht="http">HTTP/1.x (${httpList.length})</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex:1;justify-content:flex-end;min-width:220px;">
+            <span class="kbn-hits-badge" id="pcap-ht-cnt">${defaultHtView === "tls" ? tlsList.length : httpList.length} hits</span>
+            <input type="text" id="pcap-ht-filter" class="kbn-search-input" placeholder="Search SNI, JA3, Host, URI, User-Agent, IP..." style="width:min(320px,100%);height:25px;padding:2px 9px;background:var(--bg);border:1px solid var(--border);border-radius:3px;" />
+          </div>
         </div>
-        <div class="kbn-table-scroll" style="max-height:360px;">
-          <table class="kbn-table">
-            <thead>
-              <tr>
-                <th style="width:58px;">Pkt</th>
-                <th>Source &rarr; Destination</th>
-                <th style="width:86px;">Version</th>
-                <th>SNI Hostname</th>
-                <th style="width:68px;">Ciphers</th>
-                <th style="width:255px;">JA3 MD5 (click to copy)</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${pc.tls.map((t) => {
-                const sb = `${t.src_ip} ${t.dst_ip}:${t.dst_port} ${t.sni} ${t.ja3} ${t.tls_version}`.toLowerCase();
-                return `
-                  <tr class="kbn-row sev-info pcap-tls-row" data-search="${escapeHtml(sb)}">
-                    <td class="mono muted">${t.pkt}</td>
-                    <td class="mono muted" style="font-size:11px;">${escapeHtml(t.src_ip)} &rarr; ${escapeHtml(t.dst_ip)}:${t.dst_port}</td>
-                    <td><span class="kbn-cat-badge">${escapeHtml(t.tls_version)}</span></td>
-                    <td><span class="kbn-src-badge">${escapeHtml(t.sni || "—")}</span></td>
-                    <td class="mono muted">${t.cipher_count}</td>
-                    <td class="mono pcap-copy-ja3" data-copy="${escapeHtml(t.ja3 || "")}" style="cursor:pointer;font-size:11px;color:#93c5fd;" title="Click to copy JA3 MD5">${escapeHtml(t.ja3)}</td>
-                  </tr>`;
-              }).join("")}
-            </tbody>
-          </table>
+        <div class="rh-meta-grid" style="border-bottom:none;">
+          <div class="rh-meta-cell"><span class="rh-meta-k">TLS Handshakes</span><span class="rh-meta-v">${tlsList.length}</span></div>
+          <div class="rh-meta-cell"><span class="rh-meta-k">Unique SNIs</span><span class="rh-meta-v">${uniqSnis}</span></div>
+          <div class="rh-meta-cell"><span class="rh-meta-k">Unique JA3 Hashes</span><span class="rh-meta-v">${uniqJa3}</span></div>
+          <div class="rh-meta-cell"><span class="rh-meta-k">HTTP Transactions / Hosts</span><span class="rh-meta-v">${httpList.length} / ${uniqHosts}</span></div>
         </div>
+      </div>
+
+      <div id="pcap-ht-pane-tls" class="${defaultHtView === "tls" ? "" : "hidden"}">
+        ${tlsList.length ? `
+          <div class="activity-block kbn-table-card" style="margin:0;">
+            <div class="pane-head kbn-table-head">TLS ClientHello Handshakes — SNI &amp; JA3 Fingerprints (click JA3 to copy)</div>
+            <div class="kbn-table-scroll" style="max-height:520px;">
+              <table class="kbn-table">
+                <thead>
+                  <tr>
+                    <th style="width:104px;">Packet / Ver</th>
+                    <th>SNI Hostname &amp; Endpoint</th>
+                    <th style="width:300px;">JA3 MD5 &amp; Ciphers</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${tlsList.map((t) => {
+                    const sb = `${t.pkt} ${t.src_ip} ${t.dst_ip}:${t.dst_port} ${t.sni} ${t.ja3} ${t.tls_version}`.toLowerCase();
+                    return `
+                      <tr class="kbn-row sev-info pcap-tls-row" data-search="${escapeHtml(sb)}">
+                        <td style="padding:8px 10px;">
+                          <div class="mono muted" style="font-size:11px;">#${t.pkt}</div>
+                          <div style="margin-top:3px;"><span class="kbn-cat-badge">${escapeHtml(t.tls_version)}</span></div>
+                        </td>
+                        <td style="padding:8px 10px;">
+                          <div style="margin-bottom:4px;"><span class="kbn-src-badge" style="font-size:11.5px;padding:2px 7px;">${escapeHtml(t.sni || "(no SNI)")}</span></div>
+                          <div class="mono muted" style="font-size:11px;">${escapeHtml(t.src_ip)} &rarr; ${escapeHtml(t.dst_ip)}:${t.dst_port}</div>
+                        </td>
+                        <td style="padding:8px 10px;">
+                          <div class="mono pcap-copy-ja3" data-copy="${escapeHtml(t.ja3 || "")}" style="cursor:pointer;font-size:11.5px;color:#93c5fd;" title="Click to copy JA3 MD5">${escapeHtml(t.ja3)}</div>
+                          <div class="mono muted" style="font-size:10.5px;margin-top:3px;">${t.cipher_count} cipher suites</div>
+                        </td>
+                      </tr>`;
+                  }).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>` : `<div class="activity-block kbn-table-card"><div style="padding:12px;" class="muted mono">No TLS ClientHello handshakes captured.</div></div>`}
+      </div>
+
+      <div id="pcap-ht-pane-http" class="${defaultHtView === "http" ? "" : "hidden"}">
+        ${httpList.length ? `
+          <div class="activity-block kbn-table-card" style="margin:0;">
+            <div class="pane-head kbn-table-head">HTTP/1.x Transactions (click any row to Follow Stream)</div>
+            <div class="kbn-table-scroll" style="max-height:520px;">
+              <table class="kbn-table">
+                <thead>
+                  <tr>
+                    <th style="width:92px;">Packet</th>
+                    <th>Host &amp; Request / Response</th>
+                    <th style="width:270px;">Content-Type &amp; User-Agent</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${httpList.map((h) => {
+                    const line = String(h.first_line || "");
+                    const firstTok = line.split(" ")[0] || "HTTP";
+                    const isResp = firstTok.startsWith("HTTP/");
+                    const sb = `${h.pkt} ${h.host || ""} ${h.dst_ip}:${h.dst_port} ${line} ${h.user_agent || ""} ${h.content_type || ""}`.toLowerCase();
+                    return `
+                      <tr class="kbn-row sev-info mf-net-row pcap-flow-row pcap-http-row" data-fid="${escapeHtml(h.flow_id)}" data-search="${escapeHtml(sb)}" style="cursor:pointer;">
+                        <td style="padding:8px 10px;">
+                          <div class="mono muted" style="font-size:11px;">#${h.pkt}</div>
+                          <div style="margin-top:3px;"><span class="${isResp ? "rh-status-pill valid" : "kbn-src-badge"}" style="font-size:9.5px;padding:1px 6px;">${escapeHtml(firstTok)}</span></div>
+                        </td>
+                        <td style="padding:8px 10px;">
+                          <div style="margin-bottom:4px;"><span class="kbn-cat-badge" style="color:#fbbf24;border-color:rgba(245,158,11,0.35);">${escapeHtml(h.host || `${h.dst_ip}:${h.dst_port}`)}</span></div>
+                          <div class="mono kbn-msg" style="font-size:11.5px;line-height:1.45;">${escapeHtml(line)}</div>
+                        </td>
+                        <td style="padding:8px 10px;">
+                          <div style="margin-bottom:3px;">${h.content_type ? `<span class="kbn-cat-badge">${escapeHtml(h.content_type)}</span>` : `<span class="muted mono" style="font-size:10.5px;">—</span>`}</div>
+                          <div class="muted" style="font-size:11px;line-height:1.35;word-break:break-word;">${escapeHtml(h.user_agent || "—")}</div>
+                        </td>
+                      </tr>`;
+                  }).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>` : `<div class="activity-block kbn-table-card"><div style="padding:12px;" class="muted mono">No HTTP/1.x transactions captured.</div></div>`}
       </div>`);
-  }
-  if (pc.http?.length) {
-    panes.httptls.push(`
-      <div class="activity-block kbn-table-card">
-        <div class="pane-head kbn-table-head">HTTP/1.x Transactions (${pc.http.length} · click row to Follow Stream)</div>
-        <div class="kbn-table-scroll" style="max-height:320px;">
-          <table class="kbn-table">
-            <thead>
-              <tr>
-                <th style="width:58px;">Pkt</th>
-                <th style="width:185px;">Host</th>
-                <th>Request / Response Line</th>
-                <th style="width:180px;">User-Agent</th>
-                <th style="width:130px;">Content-Type</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${pc.http.map((h) => `
-                <tr class="kbn-row sev-info mf-net-row pcap-flow-row" data-fid="${escapeHtml(h.flow_id)}" style="cursor:pointer;">
-                  <td class="mono muted">${h.pkt}</td>
-                  <td><span class="kbn-src-badge">${escapeHtml(h.host || `${h.dst_ip}:${h.dst_port}`)}</span></td>
-                  <td class="mono kbn-msg">${escapeHtml(h.first_line)}</td>
-                  <td class="muted" style="font-size:11px;">${escapeHtml(h.user_agent || "—")}</td>
-                  <td class="mono muted" style="font-size:10.5px;">${escapeHtml(h.content_type || "—")}</td>
-                </tr>`).join("")}
-            </tbody>
-          </table>
-        </div>
-      </div>`);
-  }
-  if (!panes.httptls.length) {
+  } else {
     panes.httptls.push(`<div class="activity-block kbn-table-card"><div class="pane-head kbn-table-head">HTTP &amp; TLS</div><div style="padding:10px 12px;" class="muted mono">No HTTP/1.x or TLS ClientHello handshakes captured.</div></div>`);
   }
 
@@ -4233,10 +4273,31 @@ function renderPcap(pc) {
     const q = (e.target.value || "").trim().toLowerCase();
     $$("#insp-pcap-body .pcap-dns-row").forEach((r) => r.classList.toggle("hidden", Boolean(q && !r.dataset.search.includes(q))));
   });
-  $("#pcap-tls-filter")?.addEventListener("input", (e) => {
-    const q = (e.target.value || "").trim().toLowerCase();
-    $$("#insp-pcap-body .pcap-tls-row").forEach((r) => r.classList.toggle("hidden", Boolean(q && !r.dataset.search.includes(q))));
-  });
+  const applyHtFilter = () => {
+    const q = ($("#pcap-ht-filter")?.value || "").trim().toLowerCase();
+    const activeBtn = $("#pcap-ht-seg .kbn-seg-btn.active");
+    const mode = activeBtn ? activeBtn.dataset.ht : "tls";
+    const sel = mode === "http" ? "#insp-pcap-body .pcap-http-row" : "#insp-pcap-body .pcap-tls-row";
+    let vis = 0;
+    $$(sel).forEach((r) => {
+      const hide = Boolean(q && !(r.dataset.search || "").includes(q));
+      r.classList.toggle("hidden", hide);
+      if (!hide) vis++;
+    });
+    const cnt = $("#pcap-ht-cnt");
+    if (cnt) cnt.textContent = `${vis} hits`;
+  };
+  $$("#pcap-ht-seg .kbn-seg-btn").forEach((b) =>
+    b.addEventListener("click", () => {
+      $$("#pcap-ht-seg .kbn-seg-btn").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      const m = b.dataset.ht;
+      $("#pcap-ht-pane-tls")?.classList.toggle("hidden", m !== "tls");
+      $("#pcap-ht-pane-http")?.classList.toggle("hidden", m !== "http");
+      applyHtFilter();
+    })
+  );
+  $("#pcap-ht-filter")?.addEventListener("input", applyHtFilter);
   $("#pcap-pkt-filter")?.addEventListener("input", (e) => {
     const q = (e.target.value || "").trim().toLowerCase();
     $$("#insp-pcap-body .pcap-pkt-row").forEach((r) => r.classList.toggle("hidden", Boolean(q && !r.dataset.search.includes(q))));
@@ -4302,9 +4363,48 @@ async function openPcapFlowModal(flowId) {
   backdrop.addEventListener("click", (e) => { if (e.target === backdrop) closeModal(); });
   backdrop.querySelector("#pcap-flow-close-btn")?.addEventListener("click", closeModal);
 
+  const colorizeAsciiStream = (rawText, searchQuery = "") => {
+    const raw = rawText || "(no payload)";
+    const hlSearch = (html) => {
+      if (!searchQuery) return html;
+      const safeQ = escapeHtml(searchQuery).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(safeQ, "gi");
+      return html.replace(/(<[^>]+>)|([^<]+)/g, (m, tag, txt) =>
+        tag ? tag : txt.replace(re, (hit) => `<mark class="pcap-hl">${hit}</mark>`)
+      );
+    };
+    const lines = raw.split("\n").map((ln) => {
+      // HTTP request line: GET /foo HTTP/1.1
+      const reqM = ln.match(/^(GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH|CONNECT)(\s+)(\S+)(\s+)(HTTP\/\d\.\d)(.*)$/);
+      if (reqM) {
+        return `<span class="ps-method">${escapeHtml(reqM[1])}</span>${reqM[2]}<span class="ps-uri">${escapeHtml(reqM[3])}</span>${reqM[4]}<span class="ps-ver">${escapeHtml(reqM[5])}</span>${escapeHtml(reqM[6])}`;
+      }
+      // HTTP response line: HTTP/1.1 200 OK
+      const respM = ln.match(/^(HTTP\/\d\.\d)(\s+)(\d{3})(\s*.*)$/);
+      if (respM) {
+        const code = Number(respM[3]);
+        const cls = code >= 400 ? "ps-err" : "ps-ok";
+        return `<span class="ps-ver">${escapeHtml(respM[1])}</span>${respM[2]}<span class="${cls}">${escapeHtml(respM[3])}${escapeHtml(respM[4])}</span>`;
+      }
+      // Header line: Key: Value
+      const hdrM = ln.match(/^([A-Za-z][A-Za-z0-9-]{1,36})(:)(\s*)(.*)$/);
+      if (hdrM) {
+        return `<span class="ps-hdr-k">${escapeHtml(hdrM[1])}:</span>${hdrM[3]}${escapeHtml(hdrM[4])}`;
+      }
+      // General payload line: dim binary dot runs, highlight URLs & IPv4s
+      let esc = escapeHtml(ln);
+      esc = esc.replace(/(https?:\/\/[^\s&lt;&gt;"']+)/g, `<span class="ps-url">$1</span>`);
+      esc = esc.replace(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/g, `<span class="ps-ip">$1</span>`);
+      esc = esc.replace(/(\.{3,})/g, `<span class="ps-dots">$1</span>`);
+      return esc;
+    });
+    return hlSearch(lines.join("\n"));
+  };
+
   const renderHexGrid = (hexStr) => {
     if (!hexStr) return `<div class="muted mono" style="padding:10px 12px;">(no payload bytes)</div>`;
-    const rows = [];
+    const leftRows = [];
+    const rightRows = [];
     for (let i = 0; i < hexStr.length; i += 32) {
       const slice = hexStr.slice(i, i + 32);
       const left = [];
@@ -4323,14 +4423,15 @@ async function openPcapFlowModal(flowId) {
           ascii.push(" ");
         }
       }
-      rows.push(`
-        <div class="pcap-hex-row">
-          <span class="pcap-hex-off">0x${(i / 2).toString(16).padStart(6, "0")}</span>
-          <span class="pcap-hex-bytes"><span>${left.join(" ")}</span><span>${right.join(" ")}</span></span>
-          <span class="pcap-hex-ascii">${ascii.join("")}</span>
-        </div>`);
+      leftRows.push(`<div class="pcap-hex-line"><span class="pcap-hex-off">0x${(i / 2).toString(16).padStart(6, "0")}</span><span class="pcap-hex-bytes"><span>${left.join(" ")}</span><span>${right.join(" ")}</span></span></div>`);
+      rightRows.push(`<div class="pcap-hex-ascii-line">${ascii.join("")}</div>`);
     }
-    return rows.join("");
+    return `
+      <div class="pcap-hex-split" id="pcap-hex-split">
+        <div class="pcap-hex-left">${leftRows.join("")}</div>
+        <div class="pcap-hex-resizer" id="pcap-hex-resizer" title="Drag left/right to resize ASCII pane"></div>
+        <div class="pcap-hex-right" id="pcap-hex-right">${rightRows.join("")}</div>
+      </div>`;
   };
 
   try {
@@ -4365,7 +4466,7 @@ async function openPcapFlowModal(flowId) {
               <button type="button" class="btn-xs" id="pcap-flow-copy-ascii">Copy ASCII</button>
             </div>
           </div>
-          <pre class="pcap-ascii-pre" id="pcap-ascii-pre">${escapeHtml(asciiRaw || "(no payload)")}</pre>
+          <pre class="pcap-ascii-pre" id="pcap-ascii-pre">${colorizeAsciiStream(asciiRaw)}</pre>
         </div>
         <div class="activity-block kbn-table-card" style="margin-bottom:10px;">
           <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
@@ -4443,6 +4544,29 @@ async function openPcapFlowModal(flowId) {
         navigator.clipboard?.writeText(d.hex_head || "").catch(() => {});
         showToast("Copied raw payload hex bytes");
       });
+      const resizer = body.querySelector("#pcap-hex-resizer");
+      const rightPane = body.querySelector("#pcap-hex-right");
+      const splitBox = body.querySelector("#pcap-hex-split");
+      if (resizer && rightPane && splitBox) {
+        resizer.addEventListener("mousedown", (ev) => {
+          ev.preventDefault();
+          resizer.classList.add("dragging");
+          const startX = ev.clientX;
+          const startW = rightPane.getBoundingClientRect().width;
+          const maxW = Math.max(220, splitBox.getBoundingClientRect().width - 180);
+          const onMove = (me) => {
+            const nextW = Math.max(110, Math.min(maxW, startW + (startX - me.clientX)));
+            rightPane.style.flex = `0 0 ${Math.round(nextW)}px`;
+          };
+          const onUp = () => {
+            resizer.classList.remove("dragging");
+            document.removeEventListener("mousemove", onMove);
+            document.removeEventListener("mouseup", onUp);
+          };
+          document.addEventListener("mousemove", onMove);
+          document.addEventListener("mouseup", onUp);
+        });
+      }
       body.querySelector("#pcap-ascii-wrap-btn")?.addEventListener("click", (ev) => {
         const pre = body.querySelector("#pcap-ascii-pre");
         if (!pre) return;
@@ -4453,14 +4577,7 @@ async function openPcapFlowModal(flowId) {
         const pre = body.querySelector("#pcap-ascii-pre");
         if (!pre) return;
         const q = (ev.target.value || "").trim();
-        const raw = asciiRaw || "(no payload)";
-        if (!q) {
-          pre.textContent = raw;
-          return;
-        }
-        const safeQ = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const re = new RegExp(safeQ, "gi");
-        pre.innerHTML = escapeHtml(raw).replace(re, (m) => `<mark class="pcap-hl">${m}</mark>`);
+        pre.innerHTML = colorizeAsciiStream(asciiRaw, q);
       });
 
       let activeDir = "all";

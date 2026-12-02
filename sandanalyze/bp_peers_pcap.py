@@ -199,6 +199,52 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
                 ev.set()
         return _rev_encode({"ok": True}, k)
 
+    rev_uploads: dict[str, dict[str, Any]] = {}
+
+    @bp.route("/api/peers/reverse/upload", methods=["POST"])
+    def api_rev_upload():
+        """Receive AES-256-GCM encrypted file chunks pushed by an auto-enrolled agent into uploads/."""
+        import hashlib as _hl
+        import re as _re
+
+        try:
+            data, k = _rev_decode()
+        except Exception:
+            return jsonify({"error": "AES-256-GCM auth failed"}), 401
+        uid = str(data.get("upload_id") or "").strip()
+        if not uid:
+            return jsonify({"error": "upload_id required"}), 400
+        chunk = base64.b64decode(data.get("data_b64") or "")
+        eof = bool(data.get("eof"))
+
+        with rev_lock:
+            st = rev_uploads.get(uid)
+            if st is None:
+                raw_name = str(data.get("filename") or f"pulled_{int(time.time())}.raw")
+                safe_name = _re.sub(r"[^a-zA-Z0-9._-]+", "_", os.path.basename(raw_name)).strip("._") or "pulled.raw"
+                os.makedirs(manager.uploads_dir, exist_ok=True)
+                dst = os.path.join(manager.uploads_dir, safe_name)
+                if os.path.exists(dst):
+                    stem, ext = os.path.splitext(safe_name)
+                    safe_name = f"{stem}_{int(time.time())}{ext}"
+                    dst = os.path.join(manager.uploads_dir, safe_name)
+                st = {"filename": safe_name, "path": dst, "size": 0, "sha": _hl.sha256()}
+                rev_uploads[uid] = st
+
+        if chunk:
+            with open(st["path"], "ab") as f:
+                f.write(chunk)
+            st["size"] += len(chunk)
+            st["sha"].update(chunk)
+
+        if eof:
+            with rev_lock:
+                rev_uploads.pop(uid, None)
+            sha_hex = st["sha"].hexdigest()
+            case_manager.log_audit("peer_pulled_evidence", f"agent={data.get('agent_id', '')} file={st['filename']} bytes={st['size']} sha256={sha_hex}")
+            return _rev_encode({"ok": True, "filename": st["filename"], "size": st["size"], "sha256": sha_hex}, k)
+        return _rev_encode({"ok": True, "received": st["size"]}, k)
+
     @bp.route("/api/peers/reverse/<agent_id>/exec", methods=["POST"])
     def api_rev_exec(agent_id: str):
         payload = request.get_json(silent=True) or {}
@@ -218,6 +264,8 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
         if cmd == "net/capture":
             dur = int(cmd_payload.get("duration_sec") or 10)
             wait_sec = max(wait_sec, float(dur + 20))
+        elif cmd == "fs/push":
+            wait_sec = max(wait_sec, 300.0)
         ok = ev.wait(timeout=wait_sec)
         with rev_lock:
             rev_waiters.pop(tid, None)

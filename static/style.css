@@ -3899,39 +3899,88 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   border-radius: 2px;
   padding: 0 1px;
 }
+.ps-method { color: #60a5fa; font-weight: 700; }
+.ps-uri { color: #34d399; }
+.ps-ver { color: #a78bfa; }
+.ps-ok { color: #34d399; font-weight: 700; }
+.ps-err { color: #f87171; font-weight: 700; }
+.ps-hdr-k { color: #93c5fd; font-weight: 600; }
+.ps-url { color: #fbbf24; }
+.ps-ip { color: #22d3ee; }
+.ps-dots { color: #3f3f46; }
 .pcap-hex-wrap {
-  max-height: 210px;
-  overflow: auto;
+  max-height: 220px;
+  overflow-y: auto;
+  overflow-x: hidden;
   background: #09090c;
   font-family: var(--mono);
   font-size: 11px;
   line-height: 1.55;
   padding: 6px 0;
 }
-.pcap-hex-row {
-  display: grid;
-  grid-template-columns: 78px 1fr 164px;
-  gap: 12px;
-  padding: 1px 12px;
-  align-items: center;
+.pcap-hex-split {
+  display: flex;
+  align-items: stretch;
+  min-height: 100%;
 }
-.pcap-hex-row:hover {
+.pcap-hex-left {
+  flex: 1 1 auto;
+  min-width: 160px;
+  overflow-x: auto;
+}
+.pcap-hex-resizer {
+  flex: 0 0 6px;
+  cursor: col-resize;
+  position: relative;
+  user-select: none;
+  background: transparent;
+}
+.pcap-hex-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: var(--border);
+  transition: background 0.12s ease;
+}
+.pcap-hex-resizer:hover::after,
+.pcap-hex-resizer.dragging::after {
+  background: #3b82f6;
+}
+.pcap-hex-right {
+  flex: 0 0 190px;
+  min-width: 110px;
+  overflow-x: auto;
+}
+.pcap-hex-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 1px 10px;
+  white-space: pre;
+}
+.pcap-hex-line:hover {
   background: rgba(59, 130, 246, 0.08);
 }
 .pcap-hex-off {
   color: #60a5fa;
   user-select: none;
+  flex: 0 0 auto;
 }
 .pcap-hex-bytes {
-  display: flex;
+  display: inline-flex;
   gap: 10px;
   white-space: pre;
 }
-.pcap-hex-ascii {
-  border-left: 1px solid var(--border);
-  padding-left: 10px;
+.pcap-hex-ascii-line {
+  padding: 1px 10px;
   white-space: pre;
   color: #a1a1aa;
+}
+.pcap-hex-ascii-line:hover {
+  background: rgba(59, 130, 246, 0.08);
 }
 .hb-zero { color: #3f3f46; }
 .hb-print { color: #e4e4e7; }

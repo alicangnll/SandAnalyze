@@ -1087,7 +1087,12 @@ func runReverseLoop(creds EnrolledCreds, stopCh chan struct{}) error {
 			}
 			if json.Unmarshal(rawResp, &pollRes) == nil {
 				for _, t := range pollRes.Tasks {
-					res := executeLocalPeerTask(t.Cmd, t.Payload)
+					var res map[string]any
+					if t.Cmd == "fs/push" {
+						res = pushFileToServer(t.Payload, creds.AgentID, postEncrypted)
+					} else {
+						res = executeLocalPeerTask(t.Cmd, t.Payload)
+					}
 					_, _ = postEncrypted("/api/peers/reverse/result", map[string]any{
 						"agent_id": creds.AgentID, "task_id": t.ID, "result": res,
 					})
@@ -1100,6 +1105,71 @@ func runReverseLoop(creds EnrolledCreds, stopCh chan struct{}) error {
 		case <-time.After(time.Duration(creds.PollInterval) * time.Second):
 		}
 	}
+}
+
+func pushFileToServer(rawPayload json.RawMessage, agentID string, postEncrypted func(string, any) ([]byte, error)) map[string]any {
+	var req struct {
+		Path  string `json:"path"`
+		MaxMB int64  `json:"max_mb"`
+	}
+	_ = json.Unmarshal(rawPayload, &req)
+	p := strings.TrimSpace(req.Path)
+	if p == "" {
+		return map[string]any{"ok": false, "error": "path is required"}
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return map[string]any{"ok": false, "error": err.Error()}
+	}
+	defer f.Close()
+
+	uid := fmt.Sprintf("up_%d", time.Now().UnixNano())
+	fname := filepath.Base(p)
+	buf := make([]byte, 2*1024*1024) // 2 MiB encrypted chunks
+	var sent int64
+	maxBytes := req.MaxMB * 1024 * 1024
+	var lastResp []byte
+
+	for {
+		toRead := len(buf)
+		if maxBytes > 0 {
+			rem := maxBytes - sent
+			if rem <= 0 {
+				break
+			}
+			if rem < int64(toRead) {
+				toRead = int(rem)
+			}
+		}
+		n, rerr := f.Read(buf[:toRead])
+		eof := rerr == io.EOF || (maxBytes > 0 && sent+int64(n) >= maxBytes)
+		if n > 0 || eof {
+			respB, perr := postEncrypted("/api/peers/reverse/upload", map[string]any{
+				"agent_id":  agentID,
+				"upload_id": uid,
+				"filename":  fname,
+				"eof":       eof,
+				"data_b64":  base64.StdEncoding.EncodeToString(buf[:n]),
+			})
+			if perr != nil {
+				return map[string]any{"ok": false, "error": fmt.Sprintf("chunk upload failed: %v", perr)}
+			}
+			sent += int64(n)
+			lastResp = respB
+		}
+		if eof {
+			break
+		}
+		if rerr != nil {
+			return map[string]any{"ok": false, "error": rerr.Error()}
+		}
+	}
+
+	var out map[string]any
+	if err := json.Unmarshal(lastResp, &out); err == nil && out["ok"] == true {
+		return out
+	}
+	return map[string]any{"ok": true, "filename": fname, "size": sent}
 }
 
 func startReverseEnrollAsync(serverURL, enrollToken string) (EnrolledCreds, error) {

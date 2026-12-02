@@ -455,6 +455,21 @@ class TestInlineDisasmAndWebSecurity(unittest.TestCase):
             self.assertEqual(rp.status_code, 200)
             agents = json.loads(client.get("/api/peers/reverse/agents").data)["agents"]
             self.assertTrue(any(a["agent_id"] == enr_d["agent_id"] for a in agents))
+
+            # Verify AES-256-GCM chunked upload (/api/peers/reverse/upload) saves straight into uploads/
+            from sandanalyze.peer_client import aes256_gcm_decrypt
+            chunk_payload = b"MZ" + b"\x90" * 1024
+            enc_up = base64.b64encode(aes256_gcm_encrypt(rkey, json.dumps({
+                "agent_id": enr_d["agent_id"], "upload_id": "ut_up_1", "filename": "ut_rev_mem.raw",
+                "eof": True, "data_b64": base64.b64encode(chunk_payload).decode()
+            }).encode())).decode()
+            ru = client.post("/api/peers/reverse/upload", json={"agent_id": enr_d["agent_id"], "enc": enc_up})
+            self.assertEqual(ru.status_code, 200)
+            up_res = json.loads(aes256_gcm_decrypt(rkey, base64.b64decode(json.loads(ru.data)["enc"])).decode())
+            self.assertTrue(up_res["ok"] and up_res["size"] == len(chunk_payload))
+            saved_p = os.path.join(web_app.manager.uploads_dir, up_res["filename"])
+            self.assertTrue(os.path.isfile(saved_p))
+            os.remove(saved_p)
         finally:
             client.delete(f"/api/peers/reverse/{enr_d['agent_id']}")
 

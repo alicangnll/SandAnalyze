@@ -254,7 +254,10 @@
               </div>
             </div>
             <div style="padding:8px 10px;border-top:1px solid var(--border);background:#101013;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="muted mono" style="font-size:10.5px;">ISO/IEC 27037 post-write SHA-256 verification + read-only lock enabled.</span>
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:11px;color:var(--text);" class="mono">
+                <input type="checkbox" id="ra-autopull-chk" checked />
+                <span>Auto-transfer to Binaries &amp; Inspect on completion</span>
+              </label>
               <button type="button" class="btn btn-sm btn-primary" id="ra-start-btn">Start Remote Acquisition</button>
             </div>
           </div>
@@ -277,20 +280,34 @@
           pModal.className = "ui-modal-backdrop ra-proc-modal-backdrop";
           pModal.style.zIndex = "10010";
           pModal.innerHTML = `
-            <div class="ui-modal" style="width:min(860px,calc(100vw - 36px));max-height:82vh;" role="dialog" aria-modal="true">
-              <div class="ui-modal-head" style="height:38px;padding:0 12px;">
+            <div class="ui-modal" style="width:min(960px,calc(100vw - 32px));max-height:86vh;" role="dialog" aria-modal="true">
+              <div class="ui-modal-head" style="height:40px;padding:0 14px;">
                 <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-                  <span class="ui-modal-title mono">Live Processes on ${_esc(peer.name)}</span>
-                  <span class="kbn-hits-badge" id="ra-proc-cnt">Loading...</span>
+                  <span class="ui-modal-title mono">Live Processes — ${_esc(peer.name)}</span>
+                  <span class="kbn-src-badge">${_esc(peer.os || "?")}/${_esc(peer.arch || "?")}</span>
                 </div>
                 <div style="display:flex;gap:6px;align-items:center;">
-                  <input id="ra-proc-filter" type="text" class="kbn-search-input" placeholder="Filter PID, name, user..." style="width:190px;height:24px;padding:2px 8px;background:var(--bg);border:1px solid var(--border);border-radius:3px;" />
                   <button type="button" class="btn-xs" id="ra-proc-refresh">Refresh</button>
                   <button type="button" class="btn-xs" id="ra-proc-close">Close</button>
                 </div>
               </div>
-              <div class="ui-modal-body" id="ra-proc-body" style="padding:0;overflow:auto;min-height:260px;">
-                <div style="padding:14px;">
+              <div style="padding:10px 12px;background:var(--bg);border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <div class="kbn-search-box" style="flex:1;min-width:240px;">
+                    <span class="kbn-search-tag">FILTER</span>
+                    <input id="ra-proc-filter" type="text" class="kbn-search-input" placeholder="Search PID, process name, user, or command path..." />
+                    <span class="kbn-hits-badge mono" id="ra-proc-cnt">Loading...</span>
+                  </div>
+                  <div class="kbn-seg-group" id="ra-proc-sort-grp">
+                    <button type="button" class="kbn-seg-btn active" data-sort="rss">Sort: RSS</button>
+                    <button type="button" class="kbn-seg-btn" data-sort="pid">PID</button>
+                    <button type="button" class="kbn-seg-btn" data-sort="name">Name</button>
+                  </div>
+                </div>
+                <div class="rh-meta-grid" id="ra-proc-kpis" style="padding:0;background:transparent;border:none;"></div>
+              </div>
+              <div class="ui-modal-body" id="ra-proc-body" style="padding:0;overflow:auto;min-height:300px;">
+                <div style="padding:16px;">
                   <div class="ui-loading-box" style="max-width:none;width:100%;"><div class="ui-loading-top"><span class="ui-spinner"></span><span class="ui-loading-label">Listing live processes on ${_esc(peer.name)}...</span></div></div>
                 </div>
               </div>
@@ -306,64 +323,107 @@
           pModal.querySelector("#ra-proc-close")?.addEventListener("click", closeProcModal);
           pModal.addEventListener("click", (e) => { if (e.target === pModal) closeProcModal(); });
 
-          const loadProcs = async () => {
+          let rawList = [];
+          let sortBy = "rss";
+
+          const renderProcTable = () => {
             const pBody = pModal.querySelector("#ra-proc-body");
             const cntEl = pModal.querySelector("#ra-proc-cnt");
-            pBody.innerHTML = `<div style="padding:14px;"><div class="ui-loading-box" style="max-width:none;width:100%;"><div class="ui-loading-top"><span class="ui-spinner"></span><span class="ui-loading-label">Listing live processes on ${_esc(peer.name)}...</span></div></div></div>`;
+            const q = (pModal.querySelector("#ra-proc-filter")?.value || "").trim().toLowerCase();
+            const list = [...rawList].sort((a, b) => {
+              if (sortBy === "pid") return (a.pid || 0) - (b.pid || 0);
+              if (sortBy === "name") return String(a.name || "").localeCompare(String(b.name || ""));
+              return (b.rss_kb || 0) - (a.rss_kb || 0);
+            });
+            const filtered = q
+              ? list.filter((p) => `${p.pid} ${p.ppid || ""} ${p.name} ${p.user || ""} ${p.cmd || ""}`.toLowerCase().includes(q))
+              : list;
+            if (cntEl) cntEl.textContent = `${filtered.length} / ${rawList.length} procs`;
+            const maxRss = Math.max(1, ...rawList.map((p) => Number(p.rss_kb) || 0));
+
+            pBody.innerHTML = `
+              <div class="kbn-table-scroll" style="max-height:58vh;">
+                <table class="kbn-table">
+                  <thead>
+                    <tr>
+                      <th style="width:96px;">PID / PPID</th>
+                      <th>Process &amp; Command Path</th>
+                      <th style="width:115px;">User</th>
+                      <th style="width:175px;">Memory (RSS)</th>
+                      <th style="width:76px;">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${filtered.length ? filtered.map((p) => {
+                      const rssKb = Number(p.rss_kb) || 0;
+                      const pct = rssKb > 0 ? Math.max(4, Math.round((rssKb / maxRss) * 100)) : 0;
+                      return `
+                        <tr class="kbn-row sev-info ra-proc-row" data-pid="${p.pid}" data-name="${_esc(p.name)}" style="cursor:pointer;" title="Click to select pid:${p.pid}">
+                          <td style="padding:8px 10px;">
+                            <div><span class="kbn-src-badge">${p.pid}</span></div>
+                            <div class="mono muted" style="font-size:10px;margin-top:3px;">PPID ${p.ppid ?? "—"}</div>
+                          </td>
+                          <td style="padding:8px 10px;">
+                            <div class="mono" style="font-weight:700;font-size:12px;color:var(--text);">${_esc(p.name)}</div>
+                            <div class="mono muted" style="font-size:10.5px;margin-top:2px;word-break:break-all;line-height:1.35;">${_esc(p.cmd || "—")}</div>
+                          </td>
+                          <td style="padding:8px 10px;"><span class="kbn-cat-badge">${_esc(p.user || "—")}</span></td>
+                          <td style="padding:8px 10px;">
+                            <div class="rh-count-cell">
+                              <span class="rh-count-num" style="min-width:66px;">${rssKb ? _fmtB(rssKb * 1024) : "—"}</span>
+                              <div class="rh-bar-track"><div class="rh-bar-fill" style="width:${pct}%;"></div></div>
+                            </div>
+                          </td>
+                          <td style="padding:8px 10px;"><button type="button" class="btn-xs btn-primary">Select</button></td>
+                        </tr>`;
+                    }).join("") : `<tr><td colspan="5" class="muted mono" style="padding:14px;">No processes match "${_esc(q)}".</td></tr>`}
+                  </tbody>
+                </table>
+              </div>`;
+
+            pBody.querySelectorAll(".ra-proc-row").forEach((tr) =>
+              tr.addEventListener("click", () => {
+                body.querySelector("#ra-src").value = `pid:${tr.dataset.pid}`;
+                setRaMode("mem");
+                _toast(`Selected PID ${tr.dataset.pid} (${tr.dataset.name})`);
+                closeProcModal();
+              })
+            );
+          };
+
+          const loadProcs = async () => {
+            const pBody = pModal.querySelector("#ra-proc-body");
+            const kpis = pModal.querySelector("#ra-proc-kpis");
+            pBody.innerHTML = `<div style="padding:16px;"><div class="ui-loading-box" style="max-width:none;width:100%;"><div class="ui-loading-top"><span class="ui-spinner"></span><span class="ui-loading-label">Listing live processes on ${_esc(peer.name)}...</span></div></div></div>`;
             try {
               const pr = await _peerCall(peer, "procs", {});
-              const list = pr.processes || [];
-              if (cntEl) cntEl.textContent = `${list.length} procs`;
-              pBody.innerHTML = `
-                <div class="kbn-table-scroll" style="max-height:66vh;">
-                  <table class="kbn-table">
-                    <thead><tr><th style="width:74px;">PID</th><th style="width:185px;">Process</th><th style="width:100px;">User</th><th style="width:92px;">RSS</th><th>Command</th></tr></thead>
-                    <tbody>
-                      ${list.map((p) => {
-                        const sb = `${p.pid} ${p.name} ${p.user || ""} ${p.cmd || ""}`.toLowerCase();
-                        return `
-                          <tr class="kbn-row sev-info ra-proc-row" data-pid="${p.pid}" data-name="${_esc(p.name)}" data-search="${_esc(sb)}" style="cursor:pointer;" title="Click to select pid:${p.pid}">
-                            <td><span class="kbn-src-badge">${p.pid}</span></td>
-                            <td class="mono" style="font-weight:600;">${_esc(p.name)}</td>
-                            <td class="mono muted" style="font-size:11px;">${_esc(p.user || "—")}</td>
-                            <td class="mono muted" style="font-size:11px;">${p.rss_kb ? _fmtB(p.rss_kb * 1024) : "—"}</td>
-                            <td class="mono muted" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:320px;" title="${_esc(p.cmd || "")}">${_esc(p.cmd || "—")}</td>
-                          </tr>`;
-                      }).join("")}
-                    </tbody>
-                  </table>
-                </div>`;
-              pBody.querySelectorAll(".ra-proc-row").forEach((tr) =>
-                tr.addEventListener("click", () => {
-                  body.querySelector("#ra-src").value = `pid:${tr.dataset.pid}`;
-                  setRaMode("mem");
-                  _toast(`Selected PID ${tr.dataset.pid} (${tr.dataset.name})`);
-                  closeProcModal();
-                })
-              );
-              const flt = pModal.querySelector("#ra-proc-filter");
-              if (flt) {
-                flt.focus();
-                const q = flt.value.trim().toLowerCase();
-                if (q) pBody.querySelectorAll(".ra-proc-row").forEach((r) => r.classList.toggle("hidden", !r.dataset.search.includes(q)));
+              rawList = pr.processes || [];
+              const totalRss = rawList.reduce((acc, p) => acc + (Number(p.rss_kb) || 0), 0);
+              const uniqUsers = new Set(rawList.map((p) => p.user).filter(Boolean)).size;
+              const topProc = rawList[0];
+              if (kpis) {
+                kpis.innerHTML = `
+                  <div class="rh-meta-cell"><span class="rh-meta-k">Processes</span><span class="rh-meta-v">${rawList.length}</span></div>
+                  <div class="rh-meta-cell"><span class="rh-meta-k">Total RSS</span><span class="rh-meta-v">${_fmtB(totalRss * 1024)}</span></div>
+                  <div class="rh-meta-cell"><span class="rh-meta-k">Users</span><span class="rh-meta-v">${uniqUsers || "—"}</span></div>
+                  <div class="rh-meta-cell"><span class="rh-meta-k">Top Memory</span><span class="rh-meta-v">${topProc ? `${_esc(topProc.name)} (${topProc.pid})` : "—"}</span></div>`;
               }
+              renderProcTable();
+              pModal.querySelector("#ra-proc-filter")?.focus();
             } catch (err) {
-              if (cntEl) cntEl.textContent = "Error";
-              pBody.innerHTML = `<div class="mono" style="color:#f87171;padding:14px;">Failed to list remote processes: ${_esc(err.message)}</div>`;
+              pBody.innerHTML = `<div class="mono" style="color:#f87171;padding:16px;">Failed to list remote processes: ${_esc(err.message)}</div>`;
             }
           };
 
-          pModal.querySelector("#ra-proc-filter")?.addEventListener("input", (ev) => {
-            const q = (ev.target.value || "").trim().toLowerCase();
-            let vis = 0;
-            pModal.querySelectorAll(".ra-proc-row").forEach((r) => {
-              const hide = Boolean(q && !r.dataset.search.includes(q));
-              r.classList.toggle("hidden", hide);
-              if (!hide) vis++;
-            });
-            const cntEl = pModal.querySelector("#ra-proc-cnt");
-            if (cntEl) cntEl.textContent = `${vis} procs`;
-          });
+          pModal.querySelector("#ra-proc-filter")?.addEventListener("input", renderProcTable);
+          pModal.querySelectorAll("#ra-proc-sort-grp .kbn-seg-btn").forEach((b) =>
+            b.addEventListener("click", () => {
+              pModal.querySelectorAll("#ra-proc-sort-grp .kbn-seg-btn").forEach((x) => x.classList.remove("active"));
+              b.classList.add("active");
+              sortBy = b.dataset.sort;
+              renderProcTable();
+            })
+          );
           pModal.querySelector("#ra-proc-refresh")?.addEventListener("click", loadProcs);
           loadProcs();
         };
@@ -393,18 +453,22 @@
           body.querySelector("#peer-devs-box").innerHTML = `<div class="mono" style="color:#f87171;">${_esc(err.message)}</div>`;
         }
 
+        let _jobFinishedRendered = false;
         const renderRemoteJob = (job) => {
           const jb = body.querySelector("#ra-job-box");
           if (!jb || !job || job.status === "idle") return;
           if (job.status === "running") {
+            _jobFinishedRendered = false;
             const pct = job.percent > 0 ? Math.min(100, Math.round(job.percent)) : 30;
             jb.innerHTML = `<div class="ui-loading-box" style="max-width:none;width:100%;"><div class="ui-loading-top"><span class="ui-spinner"></span><span class="ui-loading-label">Remote acquiring ${_esc(job.source)} (${_fmtB(job.bytes_written)} · ${(job.speed_mbps || 0).toFixed(1)} MB/s)</span></div><div class="ui-loading-bar-row"><div class="ui-loading-bar-track"><div class="ui-loading-bar-fill" style="width:${pct}%;"></div></div><span class="ui-loading-pct">${pct}%</span></div></div>`;
           } else if (job.status === "done" && job.manifest) {
+            if (_jobFinishedRendered) return;
+            _jobFinishedRendered = true;
             const m = job.manifest;
             jb.innerHTML = `
               <div class="activity-block kbn-table-card" style="margin:0;">
-                <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;">
-                  <span style="color:#34d399;">Remote Acquisition Complete (${_fmtB(m.bytes_written)})</span>
+                <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span style="color:#34d399;">Remote Acquisition Complete (${_fmtB(m.bytes_written)}${m.verified ? " · SHA-256 Verified" : ""})</span>
                   <div style="display:flex;gap:6px;">
                     <button type="button" class="btn-xs" id="ra-local-insp-btn">Inspect Locally on Endpoint</button>
                     <button type="button" class="btn-xs btn-primary" id="ra-pull-btn">Pull to SandAnalyze &amp; Inspect</button>
@@ -417,14 +481,22 @@
                 </div>
                 <div id="ra-post-box" style="padding:8px 10px;"></div>
               </div>`;
-            jb.querySelector("#ra-local-insp-btn").addEventListener("click", () => runLocalInspect(peer, m.output_file, jb.querySelector("#ra-post-box")));
-            jb.querySelector("#ra-pull-btn").addEventListener("click", () => runPullToSandAnalyze(peer, m.output_file, jb.querySelector("#ra-post-box"), closeModal));
+            const postBox = jb.querySelector("#ra-post-box");
+            jb.querySelector("#ra-local-insp-btn").addEventListener("click", () => runLocalInspect(peer, m.output_file, postBox));
+            jb.querySelector("#ra-pull-btn").addEventListener("click", () => runPullToSandAnalyze(peer, m.output_file, postBox, closeModal));
+            if (body.querySelector("#ra-autopull-chk")?.checked && m.output_file) {
+              runPullToSandAnalyze(peer, m.output_file, postBox, closeModal);
+            }
           } else if (job.status === "error") {
+            if (_jobFinishedRendered) return;
+            _jobFinishedRendered = true;
             jb.innerHTML = `<div class="fa-card sev-high"><div class="fa-head"><span class="fa-badge sev-high">ERROR</span><span class="fa-type">Remote Acquisition Failed</span></div><div class="fa-detail mono">${_esc(job.error)}</div></div>`;
           }
         };
 
         body.querySelector("#ra-start-btn").addEventListener("click", async () => {
+          _jobFinishedRendered = false;
+          if (_peerJobTimer) { clearTimeout(_peerJobTimer); _peerJobTimer = null; }
           try {
             const res = await _peerCall(peer, "acquire", {
               mode: raMode,
@@ -434,14 +506,23 @@
               skip_errors: true,
             });
             renderRemoteJob(res.job);
-            if (_peerJobTimer) clearInterval(_peerJobTimer);
-            _peerJobTimer = setInterval(async () => {
+            const pollNext = async () => {
+              if (!document.body.contains(backdrop)) return;
               try {
                 const jr = await _peerCall(peer, "job", {});
                 renderRemoteJob(jr.job);
-                if (jr.job && jr.job.status !== "running") { clearInterval(_peerJobTimer); _peerJobTimer = null; }
-              } catch (_) {}
-            }, 900);
+                if (jr.job && jr.job.status === "running") {
+                  _peerJobTimer = setTimeout(pollNext, 1200);
+                } else {
+                  _peerJobTimer = null;
+                }
+              } catch (_) {
+                _peerJobTimer = setTimeout(pollNext, 2000);
+              }
+            };
+            if (!res.job || res.job.status === "running") {
+              _peerJobTimer = setTimeout(pollNext, 1200);
+            }
           } catch (err) {
             _toast(err.message);
           }
@@ -477,7 +558,7 @@
                 <td class="mono">${e.is_dir ? `<a href="#" class="rfs-dir-link" data-path="${_esc(e.path)}" style="color:#60a5fa;text-decoration:none;font-weight:600;">[DIR] ${_esc(e.name)}</a>` : _esc(e.name)}</td>
                 <td class="mono muted">${e.is_dir ? "—" : _fmtB(e.size)}</td>
                 <td class="mono kbn-ts">${_esc((e.mtime || "").replace("T", " ").replace("Z", ""))}</td>
-                <td>${e.is_dir ? "" : `<button type="button" class="btn-xs rfs-insp-btn" data-path="${_esc(e.path)}">Inspect Locally</button>${peer.mode === "reverse" ? "" : ` <button type="button" class="btn-xs btn-primary rfs-pull-btn" data-path="${_esc(e.path)}">Pull</button>`}`}</td>
+                <td>${e.is_dir ? "" : `<button type="button" class="btn-xs rfs-insp-btn" data-path="${_esc(e.path)}">Inspect Locally</button> <button type="button" class="btn-xs btn-primary rfs-pull-btn" data-path="${_esc(e.path)}">Pull</button>`}</td>
               </tr>`).join("")}</tbody></table>`;
             tb.querySelectorAll(".rfs-dir-link").forEach((a) => a.addEventListener("click", (ev) => { ev.preventDefault(); loadDir(a.dataset.path); }));
             tb.querySelectorAll(".rfs-insp-btn").forEach((b) => b.addEventListener("click", () => runLocalInspect(peer, b.dataset.path, body.querySelector("#rfs-insp-box"))));
@@ -617,22 +698,24 @@
     };
 
     const runPullToSandAnalyze = async (peer, rpath, box, onDoneClose) => {
-      if (peer.mode === "reverse") {
-        _toast("Reverse-connect pull: inspect locally or enable direct peer listener for large streaming pulls.");
-        return;
-      }
       if (box) {
-        box.innerHTML = `<div class="ui-loading-box" style="max-width:none;width:100%;"><div class="ui-loading-top"><span class="ui-spinner"></span><span class="ui-loading-label">Streaming ${_esc(rpath)} over TLS + AES-256-GCM into SandAnalyze uploads/...</span></div><div class="ui-loading-bar-row"><div class="ui-loading-bar-track"><div class="ui-loading-bar-fill" style="width:55%;"></div></div><span class="ui-loading-pct">TLS</span></div></div>`;
+        box.innerHTML = `<div class="ui-loading-box" style="max-width:none;width:100%;"><div class="ui-loading-top"><span class="ui-spinner"></span><span class="ui-loading-label">Transferring ${_esc(rpath)} over AES-256-GCM into SandAnalyze uploads/...</span></div><div class="ui-loading-bar-row"><div class="ui-loading-bar-track"><div class="ui-loading-bar-fill" style="width:45%;"></div></div><span class="ui-loading-pct">AES-256</span></div></div>`;
       }
       try {
-        const res = await _req(`/api/peers/${encodeURIComponent(peer.id)}/fs/pull`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ path: rpath }),
-        });
-        _toast(`Pulled ${res.filename} (${_fmtB(res.size)}) over TLS + AES-256-GCM`);
+        let res;
+        if (peer.mode === "reverse") {
+          res = await _peerCall(peer, "fs/push", { path: rpath });
+          if (!res || !res.ok) throw new Error(res?.error || "Reverse transfer failed");
+        } else {
+          res = await _req(`/api/peers/${encodeURIComponent(peer.id)}/fs/pull`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: rpath }),
+          });
+        }
+        _toast(`Transferred ${res.filename} (${_fmtB(res.size)}) — opening in Inspector...`);
         if (typeof loadSamples === "function") await loadSamples();
-        if (typeof selectSample === "function") {
+        if (typeof selectSample === "function" && res.filename) {
           onDoneClose();
           await selectSample(res.filename);
         }
