@@ -354,6 +354,30 @@ class TestInlineDisasmAndWebSecurity(unittest.TestCase):
             with open(os.path.join(tmp, "uploads", "keep.bin"), "rb") as uf:
                 self.assertEqual(uf.read(), b"USER_EVIDENCE_DATA")
 
+    def test_peer_aes256_gcm_and_api(self) -> None:
+        from sandanalyze.peer_client import PEER_AAD, _pure_aes256_gcm_crypt, aes256_gcm_decrypt, aes256_gcm_encrypt
+
+        key = bytes(range(32))
+        pt = b'{"cmd":"acquire","mode":"mem","source":"pid:1234"}'
+        blob = aes256_gcm_encrypt(key, pt)
+        self.assertEqual(aes256_gcm_decrypt(key, blob), pt)
+
+        # Verify pure-Python NIST AES-256-GCM produces exact same ciphertext/tag as C-accelerated path
+        nonce, ct, tag = blob[:12], blob[12:-16], blob[-16:]
+        pt2, _ = _pure_aes256_gcm_crypt(key, nonce, ct, PEER_AAD, encrypt=False, tag=tag)
+        self.assertEqual(pt2, pt)
+
+        # Verify tampered ciphertext is rejected
+        bad = bytearray(blob)
+        bad[-1] ^= 0xFF
+        with self.assertRaises(ValueError):
+            aes256_gcm_decrypt(key, bytes(bad))
+
+        client = web_app.app.test_client()
+        r = client.get("/api/peers")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("peers", json.loads(r.data))
+
 
 if __name__ == "__main__":
     unittest.main()

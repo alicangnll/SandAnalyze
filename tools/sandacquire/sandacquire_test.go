@@ -63,3 +63,35 @@ func TestStreamAcquireAndProgressCallback(t *testing.T) {
 		t.Fatalf("OnProgress mismatch: got %d want %d", lastWritten, len(payload))
 	}
 }
+
+func TestPeerCryptoTLSAndLocalInspect(t *testing.T) {
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+	pt := []byte(`{"mode":"mem","source":"pid:42"}`)
+	blob, err := aesGCMEncrypt(key, pt)
+	if err != nil {
+		t.Fatalf("encrypt failed: %v", err)
+	}
+	got, err := aesGCMDecrypt(key, blob)
+	if err != nil || string(got) != string(pt) {
+		t.Fatalf("decrypt mismatch: %v / %s", err, string(got))
+	}
+	blob[len(blob)-1] ^= 0xFF
+	if _, err := aesGCMDecrypt(key, blob); err == nil {
+		t.Fatal("expected tampered ciphertext to fail authentication")
+	}
+
+	cert, fp, err := generateSelfSignedTLS()
+	if err != nil || len(cert.Certificate) == 0 || len(fp) != 64 {
+		t.Fatalf("TLS cert generation failed: err=%v fp=%s", err, fp)
+	}
+
+	p := filepath.Join(t.TempDir(), "test.exe")
+	_ = os.WriteFile(p, append([]byte("MZ\x90\x00"), make([]byte, 256)...), 0o600)
+	res, err := inspectLocalFile(p)
+	if err != nil || res["magic"] != "PE / Windows Executable (MZ)" {
+		t.Fatalf("inspectLocalFile failed: err=%v res=%v", err, res)
+	}
+}

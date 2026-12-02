@@ -74,6 +74,9 @@ func main() {
 	guiFlag := flag.Bool("gui", false, "Launch SandAcquire Desktop Web UI (default when started with no arguments)")
 	listenFlag := flag.String("listen", "127.0.0.1:0", "Listen address for Desktop GUI (default: 127.0.0.1:0 auto port)")
 	noBrowserFlag := flag.Bool("no-browser", false, "Do not auto-open browser/app window in -gui mode")
+	peerFlag := flag.Bool("peer", false, "Start TLS 1.2/1.3 + AES-256-GCM encrypted peer server for remote SandAnalyze control")
+	peerListenFlag := flag.String("peer-listen", "0.0.0.0:8766", "Listen address for encrypted peer server (default: 0.0.0.0:8766)")
+	peerKeyFlag := flag.String("peer-key", "", "Optional 64-hex AES-256-GCM pairing key (auto-generated if empty)")
 	checkUpdateFlag := flag.Bool("check-update", false, "Check GitHub for newer SandAnalyze / SandAcquire releases")
 	listFlag := flag.Bool("list", false, "List available disks, partitions, and memory sources on this host")
 	jsonFlag := flag.Bool("json", false, "Output -list results as JSON")
@@ -124,8 +127,33 @@ func main() {
 		return
 	}
 
+	if *peerFlag && !*guiFlag {
+		info, err := globalPeer.Start(*peerListenFlag, *peerKeyFlag)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[!] Peer server failed: %v\n", err)
+			os.Exit(1)
+		}
+		bundle, _ := json.Marshal(map[string]string{
+			"name":            info.Hostname,
+			"url":             info.URL,
+			"key_hex":         info.KeyHex,
+			"tls_fingerprint": info.TLSFP,
+		})
+		fmt.Fprintf(os.Stderr, "[+] SandAcquire Encrypted Peer Server (TLS + AES-256-GCM) running\n")
+		fmt.Fprintf(os.Stderr, "    URL            : %s\n", info.URL)
+		fmt.Fprintf(os.Stderr, "    AES-256 Key    : %s\n", info.KeyHex)
+		fmt.Fprintf(os.Stderr, "    TLS SHA-256 FP : %s\n", info.TLSFP)
+		fmt.Fprintf(os.Stderr, "    Pairing Bundle : %s\n", string(bundle))
+		select {}
+	}
+
 	// Launch Desktop GUI when -gui is specified OR when double-clicked with no CLI arguments
 	if *guiFlag || (len(os.Args) == 1 && !*listFlag && strings.TrimSpace(*modeFlag) == "") {
+		if *peerFlag {
+			if _, err := globalPeer.Start(*peerListenFlag, *peerKeyFlag); err != nil {
+				fmt.Fprintf(os.Stderr, "[!] Peer server warning: %v\n", err)
+			}
+		}
 		if err := startDesktopUI(*listenFlag, !*noBrowserFlag); err != nil {
 			fmt.Fprintf(os.Stderr, "[!] Desktop UI error: %v\n", err)
 			os.Exit(1)

@@ -305,6 +305,20 @@ pre.notes {
           <div class="muted mono" style="font-size:11.5px;">Select a disk or memory source on the left and click "Start Acquisition".</div>
         </div>
       </div>
+
+      <!-- SandAnalyze Encrypted Peer Card (TLS + AES-256-GCM) -->
+      <div class="card" id="peer-card">
+        <div class="card-head">
+          <span>SandAnalyze Remote Peer (TLS + AES-256-GCM)</span>
+          <span style="display:inline-flex;align-items:center;gap:6px;">
+            <span class="pill" id="peer-pill">STOPPED</span>
+            <button type="button" class="btn btn-xs btn-primary" id="peer-toggle-btn">Start Peer Server</button>
+          </span>
+        </div>
+        <div class="card-body" id="peer-body">
+          <div class="muted" style="font-size:11.5px;">Enable encrypted TLS + AES-256-GCM peering so SandAnalyze WebUI can remotely browse files, inspect images locally, or acquire disk/RAM over the network.</div>
+        </div>
+      </div>
     </section>
   </main>
 
@@ -373,7 +387,64 @@ async function loadInfo() {
   $("#sys-host").textContent = d.hostname || "";
   if (d.update) renderUpdatePill(d.update);
   if (d.job && d.job.status !== "idle") renderJob(d.job);
+  if (d.peer) renderPeer(d.peer);
 }
+
+let lastPeerInfo = null;
+function renderPeer(p) {
+  lastPeerInfo = p || {};
+  const pill = $("#peer-pill");
+  const btn = $("#peer-toggle-btn");
+  const body = $("#peer-body");
+  if (p && p.running) {
+    pill.className = "pill ok";
+    pill.textContent = "TLS + AES-256-GCM";
+    btn.className = "btn btn-xs";
+    btn.textContent = "Stop Peer";
+    const bundle = JSON.stringify({ name: p.hostname, url: p.url, key_hex: p.key_hex, tls_fingerprint: p.tls_fingerprint });
+    body.innerHTML = `
+      <div class="kv-grid">
+        <div class="kv-cell copyable" onclick="copyText('Peer URL', '${esc(p.url)}')" title="Click to copy"><span class="kv-k">Peer HTTPS URL</span><span class="kv-v">${esc(p.url)}</span></div>
+        <div class="kv-cell copyable" onclick="copyText('AES-256 Key', '${esc(p.key_hex)}')" title="Click to copy"><span class="kv-k">AES-256-GCM Key</span><span class="kv-v">${esc(p.key_hex)}</span></div>
+        <div class="kv-cell copyable" onclick="copyText('TLS Fingerprint', '${esc(p.tls_fingerprint)}')" title="Click to copy"><span class="kv-k">TLS Cert SHA-256</span><span class="kv-v">${esc(p.tls_fingerprint)}</span></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span class="muted" style="font-size:11px;">Paste the Pairing Bundle into SandAnalyze &rarr; Live Peers.</span>
+        <button type="button" class="btn btn-xs btn-primary" id="copy-bundle-btn">Copy Pairing Bundle</button>
+      </div>`;
+    $("#copy-bundle-btn")?.addEventListener("click", () => copyText("Pairing Bundle", bundle));
+  } else {
+    pill.className = "pill";
+    pill.textContent = "STOPPED";
+    btn.className = "btn btn-xs btn-primary";
+    btn.textContent = "Start Peer Server";
+    body.innerHTML = `<div class="muted" style="font-size:11.5px;">Enable encrypted TLS + AES-256-GCM peering so SandAnalyze WebUI can remotely browse files, inspect images locally, or acquire disk/RAM over the network.</div>`;
+  }
+}
+
+$("#peer-toggle-btn").addEventListener("click", async () => {
+  const btn = $("#peer-toggle-btn");
+  btn.disabled = true;
+  try {
+    if (lastPeerInfo && lastPeerInfo.running) {
+      const r = await fetch("/api/peer/stop", { method: "POST" });
+      renderPeer(await r.json());
+      toast("Encrypted peer server stopped.");
+    } else {
+      const r = await fetch("/api/peer/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ listen_addr: "0.0.0.0:8766" }),
+      });
+      const d = await r.json();
+      if (!r.ok) { toast(d.error || "Failed to start peer server"); return; }
+      renderPeer(d);
+      toast("TLS + AES-256-GCM peer server started.");
+    }
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 async function loadDevices() {
   const tbody = $("#dev-tbody");

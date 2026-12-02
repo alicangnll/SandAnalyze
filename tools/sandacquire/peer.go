@@ -1,0 +1,609 @@
+package main
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/md5"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"math/big"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const peerAAD = "sandacquire-peer-v1"
+
+// PeerInfo holds runtime pairing credentials & status for the TLS + AES-256-GCM peer server.
+type PeerInfo struct {
+	Running     bool   `json:"running"`
+	ListenAddr  string `json:"listen_addr"`
+	URL         string `json:"url"`
+	KeyHex      string `json:"key_hex"`
+	TLSFP       string `json:"tls_fingerprint"`
+	Hostname    string `json:"hostname"`
+	OS          string `json:"os"`
+	Arch        string `json:"arch"`
+	Version     string `json:"version"`
+}
+
+type peerServer struct {
+	mu      sync.RWMutex
+	running bool
+	srv     *http.Server
+	key     []byte
+	info    PeerInfo
+}
+
+var globalPeer = &peerServer{}
+
+func (p *peerServer) Info() PeerInfo {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.info
+}
+
+// generateSelfSignedTLS creates an in-memory ECDSA P-256 TLS certificate and returns it + its SHA-256 fingerprint.
+func generateSelfSignedTLS() (tls.Certificate, string, error) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, "", err
+	}
+	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	host, _ := os.Hostname()
+
+	ips := []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range addrs {
+			if ipnet, ok := a.(*net.IPNet); ok && !ipnet.IP.IsLoopback() {
+				if ip4 := ipnet.IP.To4(); ip4 != nil {
+					ips = append(ips, ip4)
+				}
+			}
+		}
+	}
+
+	tmpl := x509.Certificate{
+		SerialNumber: serial,
+		Subject: pkix.Name{
+			CommonName:   "SandAcquire-Peer-" + host,
+			Organization: []string{"SandAnalyze DFIR"},
+		},
+		NotBefore:             time.Now().Add(-5 * time.Minute),
+		NotAfter:              time.Now().Add(365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		DNSNames:              []string{"localhost", host},
+		IPAddresses:           ips,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		return tls.Certificate{}, "", err
+	}
+	fp := sha256.Sum256(der)
+	cert := tls.Certificate{
+		Certificate: [][]byte{der},
+		PrivateKey:  priv,
+	}
+	return cert, hex.EncodeToString(fp[:]), nil
+}
+
+func aesGCMEncrypt(key, plaintext []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return nil, err
+	}
+	ct := gcm.Seal(nil, nonce, plaintext, []byte(peerAAD))
+	out := make([]byte, 0, len(nonce)+len(ct))
+	out = append(out, nonce...)
+	out = append(out, ct...)
+	return out, nil
+}
+
+func aesGCMDecrypt(key, blob []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	ns := gcm.NonceSize()
+	if len(blob) < ns+gcm.Overhead() {
+		return nil, fmt.Errorf("ciphertext too short")
+	}
+	return gcm.Open(nil, blob[:ns], blob[ns:], []byte(peerAAD))
+}
+
+func (p *peerServer) decodeEncryptedJSON(r *http.Request, dst any) error {
+	var env struct {
+		Enc string `json:"enc"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4*1024*1024)).Decode(&env); err != nil {
+		return err
+	}
+	raw, err := base64.StdEncoding.DecodeString(env.Enc)
+	if err != nil {
+		return err
+	}
+	plain, err := aesGCMDecrypt(p.key, raw)
+	if err != nil {
+		return fmt.Errorf("AES-256-GCM authentication failed")
+	}
+	if dst == nil || len(plain) == 0 {
+		return nil
+	}
+	return json.Unmarshal(plain, dst)
+}
+
+func (p *peerServer) writeEncryptedJSON(w http.ResponseWriter, code int, v any) {
+	plain, err := json.Marshal(v)
+	if err != nil {
+		http.Error(w, "marshal error", 500)
+		return
+	}
+	blob, err := aesGCMEncrypt(p.key, plain)
+	if err != nil {
+		http.Error(w, "encrypt error", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-SandAcquire-Cipher", "AES-256-GCM")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"enc": base64.StdEncoding.EncodeToString(blob),
+	})
+}
+
+func detectPreferredIP() string {
+	addrs, err := net.InterfaceAddrs()
+	if err == nil {
+		for _, a := range addrs {
+			if ipnet, ok := a.(*net.IPNet); ok && !ipnet.IP.IsLoopback() {
+				if ip4 := ipnet.IP.To4(); ip4 != nil {
+					return ip4.String()
+				}
+			}
+		}
+	}
+	return "127.0.0.1"
+}
+
+func (p *peerServer) Start(listenAddr, keyHex string) (PeerInfo, error) {
+	p.mu.Lock()
+	if p.running {
+		info := p.info
+		p.mu.Unlock()
+		return info, nil
+	}
+	p.mu.Unlock()
+
+	if strings.TrimSpace(listenAddr) == "" {
+		listenAddr = "0.0.0.0:8766"
+	}
+
+	var key []byte
+	if strings.TrimSpace(keyHex) != "" {
+		dec, err := hex.DecodeString(strings.TrimSpace(keyHex))
+		if err != nil || len(dec) != 32 {
+			return PeerInfo{}, fmt.Errorf("peer key must be 64 hex chars (32 bytes / AES-256)")
+		}
+		key = dec
+	} else {
+		key = make([]byte, 32)
+		if _, err := io.ReadFull(rand.Reader, key); err != nil {
+			return PeerInfo{}, err
+		}
+		keyHex = hex.EncodeToString(key)
+	}
+
+	cert, fp, err := generateSelfSignedTLS()
+	if err != nil {
+		return PeerInfo{}, err
+	}
+
+	tlsCfg := &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{cert},
+	}
+
+	rawLn, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return PeerInfo{}, fmt.Errorf("cannot bind peer TLS listener %s: %w", listenAddr, err)
+	}
+	tlsLn := tls.NewListener(rawLn, tlsCfg)
+
+	host, _ := os.Hostname()
+	actualAddr := rawLn.Addr().String()
+	_, port, _ := net.SplitHostPort(actualAddr)
+	dispHost := detectPreferredIP()
+	if strings.HasPrefix(listenAddr, "127.0.0.1") || strings.HasPrefix(listenAddr, "localhost") {
+		dispHost = "127.0.0.1"
+	}
+
+	info := PeerInfo{
+		Running:    true,
+		ListenAddr: actualAddr,
+		URL:        fmt.Sprintf("https://%s:%s", dispHost, port),
+		KeyHex:     keyHex,
+		TLSFP:      fp,
+		Hostname:   host,
+		OS:         runtime.GOOS,
+		Arch:       runtime.GOARCH,
+		Version:    appVersion,
+	}
+
+	mux := http.NewServeMux()
+	p.mu.Lock()
+	p.key = key
+	p.info = info
+	p.running = true
+	p.mu.Unlock()
+
+	p.registerRoutes(mux)
+
+	srv := &http.Server{Handler: mux}
+	p.mu.Lock()
+	p.srv = srv
+	p.mu.Unlock()
+
+	go func() {
+		_ = srv.Serve(tlsLn)
+		p.mu.Lock()
+		p.running = false
+		p.info.Running = false
+		p.mu.Unlock()
+	}()
+
+	return info, nil
+}
+
+func (p *peerServer) Stop() {
+	p.mu.Lock()
+	srv := p.srv
+	p.running = false
+	p.info.Running = false
+	p.mu.Unlock()
+	if srv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	}
+}
+
+func (p *peerServer) registerRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("/peer/v1/ping", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST required", 405)
+			return
+		}
+		if err := p.decodeEncryptedJSON(r, nil); err != nil {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		cwd, _ := os.Getwd()
+		info := p.Info()
+		p.writeEncryptedJSON(w, 200, map[string]any{
+			"ok":         true,
+			"tool":       "SandAcquire",
+			"version":    appVersion,
+			"hostname":   info.Hostname,
+			"os":         runtime.GOOS,
+			"arch":       runtime.GOARCH,
+			"cwd":        cwd,
+			"tls_fp":     info.TLSFP,
+			"active_job": globalJob.Get(),
+		})
+	})
+
+	mux.HandleFunc("/peer/v1/devices", func(w http.ResponseWriter, r *http.Request) {
+		if err := p.decodeEncryptedJSON(r, nil); err != nil {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		p.writeEncryptedJSON(w, 200, map[string]any{
+			"disks":  listDiskSources(),
+			"memory": listMemorySources(),
+		})
+	})
+
+	mux.HandleFunc("/peer/v1/fs/list", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Path string `json:"path"`
+		}
+		if err := p.decodeEncryptedJSON(r, &req); err != nil {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		dirPath := strings.TrimSpace(req.Path)
+		if dirPath == "" {
+			if cwd, err := os.Getwd(); err == nil {
+				dirPath = cwd
+			} else {
+				dirPath = "/"
+			}
+		}
+		entries, err := os.ReadDir(dirPath)
+		if err != nil {
+			p.writeEncryptedJSON(w, 400, map[string]any{"ok": false, "error": err.Error(), "path": dirPath})
+			return
+		}
+		type fsEntry struct {
+			Name  string `json:"name"`
+			Path  string `json:"path"`
+			IsDir bool   `json:"is_dir"`
+			Size  int64  `json:"size"`
+			Mtime string `json:"mtime"`
+			Mode  string `json:"mode"`
+		}
+		out := make([]fsEntry, 0, len(entries))
+		for _, e := range entries {
+			info, _ := e.Info()
+			var sz int64
+			var mt, mode string
+			if info != nil {
+				sz = info.Size()
+				mt = info.ModTime().UTC().Format(time.RFC3339)
+				mode = info.Mode().String()
+			}
+			out = append(out, fsEntry{
+				Name:  e.Name(),
+				Path:  filepath.Join(dirPath, e.Name()),
+				IsDir: e.IsDir(),
+				Size:  sz,
+				Mtime: mt,
+				Mode:  mode,
+			})
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].IsDir != out[j].IsDir {
+				return out[i].IsDir
+			}
+			return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+		})
+		parent := filepath.Dir(dirPath)
+		p.writeEncryptedJSON(w, 200, map[string]any{
+			"ok":      true,
+			"path":    dirPath,
+			"parent":  parent,
+			"entries": out,
+		})
+	})
+
+	// Local triage on endpoint without transferring multi-GB file over network
+	mux.HandleFunc("/peer/v1/fs/inspect", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Path string `json:"path"`
+		}
+		if err := p.decodeEncryptedJSON(r, &req); err != nil {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		res, err := inspectLocalFile(req.Path)
+		if err != nil {
+			p.writeEncryptedJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		p.writeEncryptedJSON(w, 200, res)
+	})
+
+	// Encrypted framed streaming pull: [4B big-endian frame len][AES-256-GCM(nonce||ct||tag)]... [4B 0x00000000 EOF]
+	mux.HandleFunc("/peer/v1/fs/pull", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Path  string `json:"path"`
+			MaxMB int64  `json:"max_mb"`
+		}
+		if err := p.decodeEncryptedJSON(r, &req); err != nil {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		f, err := os.Open(req.Path)
+		if err != nil {
+			p.writeEncryptedJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		defer f.Close()
+
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("X-SandAcquire-Stream", "AES-256-GCM-FRAMED")
+		w.Header().Set("X-SandAcquire-Filename", filepath.Base(req.Path))
+		w.WriteHeader(200)
+
+		buf := make([]byte, 512*1024)
+		var sent int64
+		maxBytes := req.MaxMB * 1024 * 1024
+		var lenBuf [4]byte
+
+		for {
+			toRead := len(buf)
+			if maxBytes > 0 {
+				rem := maxBytes - sent
+				if rem <= 0 {
+					break
+				}
+				if rem < int64(toRead) {
+					toRead = int(rem)
+				}
+			}
+			n, rerr := f.Read(buf[:toRead])
+			if n > 0 {
+				enc, eerr := aesGCMEncrypt(p.key, buf[:n])
+				if eerr != nil {
+					return
+				}
+				binary.BigEndian.PutUint32(lenBuf[:], uint32(len(enc)))
+				if _, werr := w.Write(lenBuf[:]); werr != nil {
+					return
+				}
+				if _, werr := w.Write(enc); werr != nil {
+					return
+				}
+				sent += int64(n)
+			}
+			if rerr != nil {
+				break
+			}
+		}
+		// EOF frame marker (0 length)
+		binary.BigEndian.PutUint32(lenBuf[:], 0)
+		_, _ = w.Write(lenBuf[:])
+	})
+
+	mux.HandleFunc("/peer/v1/acquire", func(w http.ResponseWriter, r *http.Request) {
+		var req acquireReq
+		if err := p.decodeEncryptedJSON(r, &req); err != nil {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		st, code, errMsg := startAcquireJob(req)
+		if errMsg != "" {
+			p.writeEncryptedJSON(w, code, map[string]any{"ok": false, "error": errMsg})
+			return
+		}
+		p.writeEncryptedJSON(w, 202, map[string]any{"ok": true, "job": st})
+	})
+
+	mux.HandleFunc("/peer/v1/job", func(w http.ResponseWriter, r *http.Request) {
+		if err := p.decodeEncryptedJSON(r, nil); err != nil {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		p.writeEncryptedJSON(w, 200, map[string]any{"ok": true, "job": globalJob.Get()})
+	})
+}
+
+func inspectLocalFile(path string) (map[string]any, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if st.IsDir() {
+		return nil, fmt.Errorf("path is a directory")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	// Read first 256 KiB for magic, entropy, and hex preview; hash up to 64 MiB for fast remote triage
+	hdr := make([]byte, 256*1024)
+	hn, _ := io.ReadFull(f, hdr)
+	hdr = hdr[:hn]
+
+	magic := detectMagicBytes(hdr)
+	ent := shannonEntropy(hdr)
+
+	hMD5 := md5.New()
+	hSHA256 := sha256.New()
+	_, _ = hMD5.Write(hdr)
+	_, _ = hSHA256.Write(hdr)
+	hashedAll := true
+	const maxHashBytes = 64 * 1024 * 1024
+	if st.Size() > int64(hn) {
+		rem := st.Size() - int64(hn)
+		if rem > maxHashBytes {
+			rem = maxHashBytes
+			hashedAll = false
+		}
+		_, _ = io.CopyN(io.MultiWriter(hMD5, hSHA256), f, rem)
+	}
+
+	previewLen := 128
+	if len(hdr) < previewLen {
+		previewLen = len(hdr)
+	}
+	return map[string]any{
+		"ok":           true,
+		"path":         path,
+		"name":         filepath.Base(path),
+		"size":         st.Size(),
+		"mtime":        st.ModTime().UTC().Format(time.RFC3339),
+		"magic":        magic,
+		"entropy":      math.Round(ent*1000) / 1000,
+		"md5":          hexSum(hMD5),
+		"sha256":       hexSum(hSHA256),
+		"hash_partial": !hashedAll,
+		"header_hex":   hex.EncodeToString(hdr[:previewLen]),
+	}, nil
+}
+
+func detectMagicBytes(b []byte) string {
+	if len(b) < 4 {
+		return "Raw / Small Binary"
+	}
+	switch {
+	case b[0] == 'M' && b[1] == 'Z':
+		return "PE / Windows Executable (MZ)"
+	case b[0] == 0x7f && b[1] == 'E' && b[2] == 'L' && b[3] == 'F':
+		return "ELF Binary"
+	case (b[0] == 0xcf && b[1] == 0xfa && b[2] == 0xed && b[3] == 0xfe) || (b[0] == 0xfe && b[1] == 0xed && b[2] == 0xfa && b[3] == 0xcf):
+		return "Mach-O 64-bit Binary"
+	case b[0] == 'M' && b[1] == 'D' && b[2] == 'M' && b[3] == 'P':
+		return "Windows MiniDump (MDMP)"
+	case b[0] == 'P' && b[1] == 'K' && b[2] == 0x03 && b[3] == 0x04:
+		return "ZIP / APK / OOXML Archive"
+	case b[0] == '%' && b[1] == 'P' && b[2] == 'D' && b[3] == 'F':
+		return "PDF Document"
+	case b[0] == 0x1f && b[1] == 0x8b:
+		return "Gzip Compressed Stream"
+	case b[0] == 'r' && b[1] == 'e' && b[2] == 'g' && b[3] == 'f':
+		return "Windows Registry Hive (regf)"
+	case len(b) >= 512 && b[510] == 0x55 && b[511] == 0xAA:
+		if len(b) >= 1024 && string(b[512:520]) == "EFI PART" {
+			return "GPT Disk Image"
+		}
+		return "MBR / FAT / NTFS Disk Image"
+	default:
+		return "Raw Binary / Memory Dump"
+	}
+}
+
+func shannonEntropy(b []byte) float64 {
+	if len(b) == 0 {
+		return 0
+	}
+	var counts [256]int
+	for _, c := range b {
+		counts[c]++
+	}
+	n := float64(len(b))
+	ent := 0.0
+	for _, cnt := range counts {
+		if cnt == 0 {
+			continue
+		}
+		p := float64(cnt) / n
+		ent -= p * math.Log2(p)
+	}
+	return ent
+}

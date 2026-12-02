@@ -1577,6 +1577,129 @@ def api_yara_scan(filename: str):
         return jsonify({"error": f"YARA scan failed: {exc}"}), 500
 
 
+# ---------------------------------------------------------------------------
+# SandAcquire Remote Endpoint Peering (TLS 1.2/1.3 + AES-256-GCM)
+# ---------------------------------------------------------------------------
+from sandanalyze.peer_client import PeerRegistry, peer_pull_stream, peer_rpc
+
+peer_registry = PeerRegistry(os.path.join(BASE_DIR, "sessions", "peers.json"))
+
+
+@app.route("/api/peers", methods=["GET", "POST"])
+def api_peers():
+    if request.method == "GET":
+        return jsonify({"peers": peer_registry.list_peers()})
+    payload = request.get_json(silent=True) or {}
+    # Support pasting a 1-click JSON pairing bundle from SandAcquire
+    if isinstance(payload.get("bundle"), str) and payload["bundle"].strip():
+        try:
+            b = json.loads(payload["bundle"])
+            payload = {**b, **{k: v for k, v in payload.items() if k != "bundle" and v}}
+        except Exception:
+            return jsonify({"error": "Invalid JSON pairing bundle"}), 400
+    url = (payload.get("url") or "").strip()
+    key_hex = (payload.get("key_hex") or "").strip()
+    name = (payload.get("name") or "").strip()
+    tls_fp = (payload.get("tls_fingerprint") or payload.get("tls_fp") or "").strip()
+    if not url or not key_hex:
+        return jsonify({"error": "url and key_hex are required"}), 400
+    try:
+        rec = peer_registry.pair_peer(name=name, url=url, key_hex=key_hex, tls_fp=tls_fp)
+        case_manager.record_audit("peer_paired", {"peer_id": rec["id"], "url": rec["url"], "os": rec.get("os")})
+        return jsonify({"peer": rec, "peers": peer_registry.list_peers()}), 201
+    except Exception as exc:
+        return jsonify({"error": f"Pairing failed: {exc}"}), 400
+
+
+@app.route("/api/peers/<peer_id>", methods=["DELETE"])
+def api_peer_delete(peer_id: str):
+    if not peer_registry.remove_peer(peer_id):
+        return jsonify({"error": "Peer not found"}), 404
+    case_manager.record_audit("peer_removed", {"peer_id": peer_id})
+    return jsonify({"ok": True, "peers": peer_registry.list_peers()})
+
+
+def _call_registered_peer(peer_id: str, endpoint: str, payload: dict | None = None, timeout: int = 25):
+    peer = peer_registry.get_peer(peer_id)
+    if not peer:
+        return None, (jsonify({"error": "Peer not found"}), 404)
+    try:
+        res, _ = peer_rpc(peer["url"], peer["key_hex"], endpoint, payload or {}, tls_fp=peer.get("tls_fingerprint", ""), timeout=timeout)
+        return res, None
+    except Exception as exc:
+        return None, (jsonify({"error": str(exc)}), 502)
+
+
+@app.route("/api/peers/<peer_id>/ping", methods=["POST"])
+def api_peer_ping(peer_id: str):
+    res, err = _call_registered_peer(peer_id, "/peer/v1/ping", {}, timeout=10)
+    return err if err else jsonify(res)
+
+
+@app.route("/api/peers/<peer_id>/devices", methods=["POST"])
+def api_peer_devices(peer_id: str):
+    res, err = _call_registered_peer(peer_id, "/peer/v1/devices", {}, timeout=20)
+    return err if err else jsonify(res)
+
+
+@app.route("/api/peers/<peer_id>/fs/list", methods=["POST"])
+def api_peer_fs_list(peer_id: str):
+    payload = request.get_json(silent=True) or {}
+    res, err = _call_registered_peer(peer_id, "/peer/v1/fs/list", {"path": payload.get("path", "")}, timeout=20)
+    return err if err else jsonify(res)
+
+
+@app.route("/api/peers/<peer_id>/fs/inspect", methods=["POST"])
+def api_peer_fs_inspect(peer_id: str):
+    payload = request.get_json(silent=True) or {}
+    rpath = (payload.get("path") or "").strip()
+    if not rpath:
+        return jsonify({"error": "path is required"}), 400
+    res, err = _call_registered_peer(peer_id, "/peer/v1/fs/inspect", {"path": rpath}, timeout=60)
+    return err if err else jsonify(res)
+
+
+@app.route("/api/peers/<peer_id>/fs/pull", methods=["POST"])
+def api_peer_fs_pull(peer_id: str):
+    peer = peer_registry.get_peer(peer_id)
+    if not peer:
+        return jsonify({"error": "Peer not found"}), 404
+    payload = request.get_json(silent=True) or {}
+    rpath = (payload.get("path") or "").strip()
+    max_mb = int(payload.get("max_mb") or 0)
+    if not rpath:
+        return jsonify({"error": "path is required"}), 400
+    try:
+        res = peer_pull_stream(
+            peer["url"],
+            peer["key_hex"],
+            rpath,
+            manager.uploads_dir,
+            tls_fp=peer.get("tls_fingerprint", ""),
+            max_mb=max_mb,
+        )
+        case_manager.record_audit("peer_pulled_evidence", {"peer_id": peer_id, "remote_path": rpath, "filename": res["filename"], "sha256": res["sha256"]})
+        return jsonify(res), 201
+    except Exception as exc:
+        return jsonify({"error": f"Encrypted pull failed: {exc}"}), 502
+
+
+@app.route("/api/peers/<peer_id>/acquire", methods=["POST"])
+def api_peer_acquire(peer_id: str):
+    payload = request.get_json(silent=True) or {}
+    res, err = _call_registered_peer(peer_id, "/peer/v1/acquire", payload, timeout=20)
+    if err:
+        return err
+    case_manager.record_audit("peer_acquire_started", {"peer_id": peer_id, "mode": payload.get("mode"), "source": payload.get("source")})
+    return jsonify(res), 202
+
+
+@app.route("/api/peers/<peer_id>/job", methods=["GET", "POST"])
+def api_peer_job(peer_id: str):
+    res, err = _call_registered_peer(peer_id, "/peer/v1/job", {}, timeout=15)
+    return err if err else jsonify(res)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="SandAnalyze WebUI Server")
     parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))

@@ -106,7 +106,31 @@ func startDesktopUI(listenAddr string, openBrowser bool) error {
 			"url":      url,
 			"job":      globalJob.Get(),
 			"update":   globalUpdater.GetStatus(),
+			"peer":     globalPeer.Info(),
 		})
+	})
+
+	mux.HandleFunc("/api/peer/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, globalPeer.Info())
+	})
+
+	mux.HandleFunc("/api/peer/start", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ListenAddr string `json:"listen_addr"`
+			KeyHex     string `json:"key_hex"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		info, err := globalPeer.Start(req.ListenAddr, req.KeyHex)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, info)
+	})
+
+	mux.HandleFunc("/api/peer/stop", func(w http.ResponseWriter, r *http.Request) {
+		globalPeer.Stop()
+		writeJSON(w, 200, globalPeer.Info())
 	})
 
 	mux.HandleFunc("/api/devices", func(w http.ResponseWriter, r *http.Request) {
@@ -130,151 +154,12 @@ func startDesktopUI(listenAddr string, openBrowser bool) error {
 			writeJSON(w, 400, map[string]string{"error": "Invalid JSON body"})
 			return
 		}
-		mode := strings.ToLower(strings.TrimSpace(req.Mode))
-		if mode != "disk" && mode != "mem" && mode != "both" {
-			writeJSON(w, 400, map[string]string{"error": "mode must be disk, mem, or both"})
+		st, code, errMsg := startAcquireJob(req)
+		if errMsg != "" {
+			writeJSON(w, code, map[string]string{"error": errMsg})
 			return
 		}
-		outPath := strings.TrimSpace(req.OutPath)
-		if outPath == "" {
-			cwd, _ := os.Getwd()
-			ts := time.Now().UTC().Format("20060102_150405Z")
-			if mode == "both" {
-				outPath = filepath.Join(cwd, "sandacquire_"+ts)
-			} else {
-				outPath = filepath.Join(cwd, fmt.Sprintf("%s_%s.raw", mode, ts))
-			}
-		}
-		if req.Compress && mode != "both" && !strings.HasSuffix(strings.ToLower(outPath), ".gz") {
-			outPath += ".gz"
-		}
-		bs := req.BlockSize
-		if bs < 512 {
-			bs = 1024 * 1024
-		}
-
-		globalJob.mu.Lock()
-		if globalJob.state.Status == "running" {
-			globalJob.mu.Unlock()
-			writeJSON(w, 409, map[string]string{"error": "An acquisition job is already running"})
-			return
-		}
-		globalJob.state = acquireJobState{
-			Status:    "running",
-			Mode:      mode,
-			Source:    req.Source,
-			OutPath:   outPath,
-			StartedAt: time.Now().UTC().Format(time.RFC3339),
-		}
-		globalJob.mu.Unlock()
-
-		go func() {
-			onProg := func(written, expected int64, mbps float64) {
-				pct := 0.0
-				if expected > 0 {
-					pct = float64(written) * 100.0 / float64(expected)
-					if pct > 100 {
-						pct = 100
-					}
-				} else if req.MaxMB > 0 {
-					pct = float64(written) * 100.0 / float64(req.MaxMB*1024*1024)
-					if pct > 100 {
-						pct = 100
-					}
-				}
-				globalJob.mu.Lock()
-				globalJob.state.BytesWritten = written
-				globalJob.state.ExpectedBytes = expected
-				globalJob.state.Percent = pct
-				globalJob.state.SpeedMBps = mbps
-				globalJob.mu.Unlock()
-			}
-
-			opts := AcquireOptions{
-				Mode:       mode,
-				Source:     req.Source,
-				OutPath:    outPath,
-				BlockSize:  bs,
-				MaxBytes:   req.MaxMB * 1024 * 1024,
-				SkipErrors: req.SkipErrors,
-				Compress:   req.Compress,
-				OnProgress: onProg,
-			}
-
-			var (
-				manifest *AcquireManifest
-				aerr     error
-				mPath    string
-			)
-			if mode == "disk" {
-				manifest, aerr = acquireDisk(opts)
-				if aerr == nil {
-					mPath = outPath + ".manifest.json"
-					_ = writeManifest(mPath, manifest)
-				}
-			} else if mode == "mem" {
-				manifest, aerr = acquireMemory(opts)
-				if aerr == nil {
-					mPath = outPath + ".manifest.json"
-					_ = writeManifest(mPath, manifest)
-				}
-			} else {
-				if err := os.MkdirAll(outPath, 0o755); err != nil {
-					aerr = err
-				} else {
-					ts := time.Now().UTC().Format("20060102_150405Z")
-					dOut := filepath.Join(outPath, fmt.Sprintf("disk_%s.raw", ts))
-					mOut := filepath.Join(outPath, fmt.Sprintf("memory_%s.raw", ts))
-					if req.Compress {
-						dOut += ".gz"
-						mOut += ".gz"
-					}
-					dOpts := opts
-					dOpts.Mode = "disk"
-					dOpts.OutPath = dOut
-					dm, derr := acquireDisk(dOpts)
-					if derr == nil {
-						_ = writeManifest(dOut+".manifest.json", dm)
-					}
-					mOpts := opts
-					mOpts.Mode = "mem"
-					mOpts.Source = req.MemSource
-					if mOpts.Source == "" {
-						mOpts.Source = "auto"
-					}
-					mOpts.OutPath = mOut
-					mm, merr := acquireMemory(mOpts)
-					if merr == nil {
-						mPath = mOut + ".manifest.json"
-						_ = writeManifest(mPath, mm)
-						manifest = mm
-					} else if derr == nil {
-						mPath = dOut + ".manifest.json"
-						manifest = dm
-					} else {
-						aerr = fmt.Errorf("disk: %v | mem: %v", derr, merr)
-					}
-				}
-			}
-
-			globalJob.mu.Lock()
-			globalJob.state.FinishedAt = time.Now().UTC().Format(time.RFC3339)
-			if aerr != nil {
-				globalJob.state.Status = "error"
-				globalJob.state.Error = aerr.Error()
-			} else {
-				globalJob.state.Status = "done"
-				globalJob.state.Percent = 100
-				globalJob.state.Manifest = manifest
-				globalJob.state.ManifestPath = mPath
-				if manifest != nil {
-					globalJob.state.BytesWritten = manifest.BytesWritten
-				}
-			}
-			globalJob.mu.Unlock()
-		}()
-
-		writeJSON(w, 202, globalJob.Get())
+		writeJSON(w, code, st)
 	})
 
 	mux.HandleFunc("/api/update", func(w http.ResponseWriter, r *http.Request) {
@@ -305,6 +190,152 @@ func startDesktopUI(listenAddr string, openBrowser bool) error {
 		return err
 	}
 	return nil
+}
+
+func startAcquireJob(req acquireReq) (acquireJobState, int, string) {
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode != "disk" && mode != "mem" && mode != "both" {
+		return acquireJobState{}, 400, "mode must be disk, mem, or both"
+	}
+	outPath := strings.TrimSpace(req.OutPath)
+	if outPath == "" {
+		cwd, _ := os.Getwd()
+		ts := time.Now().UTC().Format("20060102_150405Z")
+		if mode == "both" {
+			outPath = filepath.Join(cwd, "sandacquire_"+ts)
+		} else {
+			outPath = filepath.Join(cwd, fmt.Sprintf("%s_%s.raw", mode, ts))
+		}
+	}
+	if req.Compress && mode != "both" && !strings.HasSuffix(strings.ToLower(outPath), ".gz") {
+		outPath += ".gz"
+	}
+	bs := req.BlockSize
+	if bs < 512 {
+		bs = 1024 * 1024
+	}
+
+	globalJob.mu.Lock()
+	if globalJob.state.Status == "running" {
+		globalJob.mu.Unlock()
+		return acquireJobState{}, 409, "An acquisition job is already running"
+	}
+	globalJob.state = acquireJobState{
+		Status:    "running",
+		Mode:      mode,
+		Source:    req.Source,
+		OutPath:   outPath,
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	globalJob.mu.Unlock()
+
+	go func() {
+		onProg := func(written, expected int64, mbps float64) {
+			pct := 0.0
+			if expected > 0 {
+				pct = float64(written) * 100.0 / float64(expected)
+				if pct > 100 {
+					pct = 100
+				}
+			} else if req.MaxMB > 0 {
+				pct = float64(written) * 100.0 / float64(req.MaxMB*1024*1024)
+				if pct > 100 {
+					pct = 100
+				}
+			}
+			globalJob.mu.Lock()
+			globalJob.state.BytesWritten = written
+			globalJob.state.ExpectedBytes = expected
+			globalJob.state.Percent = pct
+			globalJob.state.SpeedMBps = mbps
+			globalJob.mu.Unlock()
+		}
+
+		opts := AcquireOptions{
+			Mode:       mode,
+			Source:     req.Source,
+			OutPath:    outPath,
+			BlockSize:  bs,
+			MaxBytes:   req.MaxMB * 1024 * 1024,
+			SkipErrors: req.SkipErrors,
+			Compress:   req.Compress,
+			OnProgress: onProg,
+		}
+
+		var (
+			manifest *AcquireManifest
+			aerr     error
+			mPath    string
+		)
+		if mode == "disk" {
+			manifest, aerr = acquireDisk(opts)
+			if aerr == nil {
+				mPath = outPath + ".manifest.json"
+				_ = writeManifest(mPath, manifest)
+			}
+		} else if mode == "mem" {
+			manifest, aerr = acquireMemory(opts)
+			if aerr == nil {
+				mPath = outPath + ".manifest.json"
+				_ = writeManifest(mPath, manifest)
+			}
+		} else {
+			if err := os.MkdirAll(outPath, 0o755); err != nil {
+				aerr = err
+			} else {
+				ts := time.Now().UTC().Format("20060102_150405Z")
+				dOut := filepath.Join(outPath, fmt.Sprintf("disk_%s.raw", ts))
+				mOut := filepath.Join(outPath, fmt.Sprintf("memory_%s.raw", ts))
+				if req.Compress {
+					dOut += ".gz"
+					mOut += ".gz"
+				}
+				dOpts := opts
+				dOpts.Mode = "disk"
+				dOpts.OutPath = dOut
+				dm, derr := acquireDisk(dOpts)
+				if derr == nil {
+					_ = writeManifest(dOut+".manifest.json", dm)
+				}
+				mOpts := opts
+				mOpts.Mode = "mem"
+				mOpts.Source = req.MemSource
+				if mOpts.Source == "" {
+					mOpts.Source = "auto"
+				}
+				mOpts.OutPath = mOut
+				mm, merr := acquireMemory(mOpts)
+				if merr == nil {
+					mPath = mOut + ".manifest.json"
+					_ = writeManifest(mPath, mm)
+					manifest = mm
+				} else if derr == nil {
+					mPath = dOut + ".manifest.json"
+					manifest = dm
+				} else {
+					aerr = fmt.Errorf("disk: %v | mem: %v", derr, merr)
+				}
+			}
+		}
+
+		globalJob.mu.Lock()
+		globalJob.state.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+		if aerr != nil {
+			globalJob.state.Status = "error"
+			globalJob.state.Error = aerr.Error()
+		} else {
+			globalJob.state.Status = "done"
+			globalJob.state.Percent = 100
+			globalJob.state.Manifest = manifest
+			globalJob.state.ManifestPath = mPath
+			if manifest != nil {
+				globalJob.state.BytesWritten = manifest.BytesWritten
+			}
+		}
+		globalJob.mu.Unlock()
+	}()
+
+	return globalJob.Get(), 202, ""
 }
 
 // openDesktopWindow launches a frameless app window (Edge/Chrome --app=) when available,
