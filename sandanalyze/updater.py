@@ -7,15 +7,20 @@ Checks GitHub Releases + active branch HEAD in the background and performs safe
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from typing import Any
 
 from sandanalyze import __version__
@@ -154,13 +159,16 @@ class UpdateManager:
         online = False
 
         # 1. Check GitHub Latest Release
+        latest_tag = ""
         code_rel, rel_data = _github_get_json(f"https://api.github.com/repos/{repo}/releases/latest")
         if code_rel == 200 and isinstance(rel_data, dict):
             online = True
-            tag = str(rel_data.get("tag_name") or "").lstrip("vV")
+            raw_tag = str(rel_data.get("tag_name") or "").strip()
+            tag = raw_tag.lstrip("vV")
             if tag and _parse_semver(tag) > _parse_semver(cur_ver):
                 update_available = True
                 latest_ver = tag
+                latest_tag = raw_tag
                 release_url = str(rel_data.get("html_url") or release_url)
                 release_notes = str(rel_data.get("body") or rel_data.get("name") or "")[:1200]
                 published_at = str(rel_data.get("published_at") or "")
@@ -198,6 +206,7 @@ class UpdateManager:
                 "update_available": update_available,
                 "current_version": cur_ver,
                 "latest_version": latest_ver,
+                "latest_tag": latest_tag,
                 "current_sha": cur_sha,
                 "latest_sha": latest_sha,
                 "branch": branch,
@@ -210,16 +219,132 @@ class UpdateManager:
             })
             return dict(self._state)
 
+    def _upgrade_via_zipball(self, repo: str, branch: str, latest_tag: str, old_ver: str) -> dict[str, Any]:
+        """Fallback upgrader for Docker / ZIP installs where `.git` is not present.
+        Downloads the GitHub Release/Branch ZIP archive and updates code files while
+        strictly preserving user data (`uploads/`, `cases/`, `reports/`, `sessions/`, `yara/`, `annotations/`, `symbols/`, `.env`).
+        """
+        urls = []
+        if latest_tag:
+            urls.append(f"https://github.com/{repo}/archive/refs/tags/{latest_tag}.zip")
+        urls.append(f"https://github.com/{repo}/archive/refs/heads/{branch}.zip")
+
+        logs: list[str] = ["No .git directory detected (Docker / Release ZIP install) — using GitHub ZIP archive updater."]
+        zip_bytes = b""
+        used_url = ""
+        for u in urls:
+            try:
+                req = urllib.request.Request(u, headers={"User-Agent": f"SandAnalyze/{old_ver}"})
+                with urllib.request.urlopen(req, timeout=45) as resp:
+                    if resp.status == 200:
+                        zip_bytes = resp.read(64 * 1024 * 1024)
+                        used_url = u
+                        break
+            except Exception as exc:
+                logs.append(f"Download attempt failed ({u}): {exc}")
+
+        if not zip_bytes:
+            with self._lock:
+                self._state["status"] = "update_available"
+            return {"ok": False, "error": "Could not download GitHub release/branch ZIP archive.", "log": "\n".join(logs)}
+
+        logs.append(f"Downloaded {len(zip_bytes)} bytes from {used_url}")
+
+        req_path = os.path.join(self.project_root, "requirements.txt")
+        old_req_hash = hashlib.sha256(open(req_path, "rb").read()).hexdigest() if os.path.isfile(req_path) else ""
+
+        _SYNC_FILES = ("app.py", "requirements.txt", "README.md")
+        _SYNC_DIRS = ("sandanalyze", "static", "templates", "tests")
+        copied = 0
+
+        with tempfile.TemporaryDirectory(prefix="sa_upgrade_") as tmp:
+            with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+                zf.extractall(tmp)
+            entries = [os.path.join(tmp, e) for e in os.listdir(tmp) if os.path.isdir(os.path.join(tmp, e))]
+            if not entries:
+                return {"ok": False, "error": "Downloaded archive has unexpected layout.", "log": "\n".join(logs)}
+            src_root = entries[0]
+
+            for fname in _SYNC_FILES:
+                sf = os.path.join(src_root, fname)
+                if os.path.isfile(sf):
+                    shutil.copy2(sf, os.path.join(self.project_root, fname))
+                    copied += 1
+
+            for dname in _SYNC_DIRS:
+                sd = os.path.join(src_root, dname)
+                if not os.path.isdir(sd):
+                    continue
+                for root, _dirs, files in os.walk(sd):
+                    rel = os.path.relpath(root, src_root)
+                    dst_dir = os.path.join(self.project_root, rel)
+                    os.makedirs(dst_dir, exist_ok=True)
+                    for fn in files:
+                        if fn.endswith(".pyc"):
+                            continue
+                        shutil.copy2(os.path.join(root, fn), os.path.join(dst_dir, fn))
+                        copied += 1
+
+        logs.append(f"Synced {copied} application files (user data & .env preserved).")
+
+        pip_updated = False
+        new_req_hash = hashlib.sha256(open(req_path, "rb").read()).hexdigest() if os.path.isfile(req_path) else ""
+        if new_req_hash and new_req_hash != old_req_hash:
+            try:
+                p = subprocess.run(
+                    [sys.executable, "-m", "pip", "install", "-r", req_path, "--quiet"],
+                    cwd=self.project_root,
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                )
+                pip_updated = p.returncode == 0
+                logs.append(f"$ pip install -r requirements.txt\n{p.stdout.strip() or p.stderr.strip() or 'OK'}")
+            except Exception as exc:
+                logs.append(f"$ pip install failed: {exc}")
+
+        new_ver = _read_version_from_disk(self.project_root)
+        with self._lock:
+            self._state.update({
+                "status": "upgraded",
+                "update_available": False,
+                "current_version": new_ver,
+                "latest_version": new_ver,
+                "restart_required": True,
+                "checked_at": int(time.time()),
+                "error": "",
+            })
+        return {
+            "ok": True,
+            "updated": True,
+            "method": "zipball",
+            "old_version": old_ver,
+            "new_version": new_ver,
+            "old_sha": "",
+            "new_sha": latest_tag or branch,
+            "pip_updated": pip_updated,
+            "restart_required": True,
+            "log": "\n".join(logs),
+            "message": f"Updated {old_ver} -> {new_ver} via GitHub ZIP archive. Restart server to apply.",
+        }
+
     def perform_upgrade(self) -> dict[str, Any]:
-        """Pull latest changes from GitHub (`git pull --ff-only`) and update pip deps if needed."""
+        """Pull latest changes from GitHub (`git pull --ff-only`, or GitHub ZIP fallback if `.git` is absent)."""
         if not self._upgrade_lock.acquire(blocking=False):
             return {"ok": False, "error": "Upgrade already in progress."}
         try:
             with self._lock:
                 self._state["status"] = "upgrading"
                 branch = self._state.get("branch") or "main"
+                repo = self._state.get("repo") or _DEFAULT_REPO
+                latest_tag = self._state.get("latest_tag") or ""
 
             old_ver = _read_version_from_disk(self.project_root)
+
+            # Docker / Release ZIP installation (no .git folder) -> use safe GitHub ZIP archive updater
+            if not os.path.isdir(os.path.join(self.project_root, ".git")):
+                return self._upgrade_via_zipball(repo, branch, latest_tag, old_ver)
+
             _, old_sha, _ = _run_git(self.project_root, ["rev-parse", "--short", "HEAD"], timeout=5)
             _, old_full, _ = _run_git(self.project_root, ["rev-parse", "HEAD"], timeout=5)
             logs: list[str] = []
