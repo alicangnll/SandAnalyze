@@ -9651,6 +9651,7 @@ function initTabCompletions() {
 
 function initPaneSplitters() {
   const specs = [
+    { splitSel: ".workbench", leftSel: ".rail", defW: 248, minW: 190, maxW: 640, storageKey: "sandanalyze_rail_width" },
     { splitSel: ".graph-split", leftSel: ".graph-funcs-pane", defW: 240, minW: 150 },
     { splitSel: ".apk-java-split", leftSel: ".apk-java-files", defW: 240, minW: 150 },
     { splitSel: ".die-split", leftSel: ".die-tree", defW: 176, minW: 130 },
@@ -9661,6 +9662,16 @@ function initPaneSplitters() {
       const leftEl = splitEl.querySelector(`:scope > ${spec.leftSel}`);
       if (!leftEl || leftEl.querySelector(":scope > .pane-splitter")) return;
       if (getComputedStyle(leftEl).position === "static") leftEl.style.position = "relative";
+
+      if (spec.storageKey) {
+        try {
+          const saved = parseInt(localStorage.getItem(spec.storageKey) || "", 10);
+          if (Number.isFinite(saved) && saved >= spec.minW && saved <= (spec.maxW || 720)) {
+            splitEl.style.gridTemplateColumns = `${saved}px minmax(0, 1fr)`;
+          }
+        } catch {}
+      }
+
       const handle = document.createElement("div");
       handle.className = "pane-splitter";
       handle.title = "Drag to resize panel (double-click to reset)";
@@ -9668,20 +9679,26 @@ function initPaneSplitters() {
 
       handle.addEventListener("dblclick", () => {
         splitEl.style.gridTemplateColumns = `${spec.defW}px minmax(0, 1fr)`;
+        if (spec.storageKey) {
+          try { localStorage.removeItem(spec.storageKey); } catch {}
+        }
+        if (spec.splitSel === ".workbench" && state.cfgData) requestAnimationFrame(fitCfgToViewport);
       });
 
       handle.addEventListener("mousedown", (e) => {
         e.preventDefault();
         const startX = e.clientX;
         const startW = leftEl.getBoundingClientRect().width;
-        const maxW = Math.max(spec.minW + 80, Math.min(720, splitEl.getBoundingClientRect().width - 200));
+        const maxCap = spec.maxW || 720;
+        const maxW = Math.max(spec.minW + 80, Math.min(maxCap, splitEl.getBoundingClientRect().width - 200));
+        let lastW = Math.round(startW);
         handle.classList.add("dragging");
         document.body.style.cursor = "col-resize";
         document.body.style.userSelect = "none";
 
         const onMove = (ev) => {
-          const nextW = Math.max(spec.minW, Math.min(maxW, Math.round(startW + (ev.clientX - startX))));
-          splitEl.style.gridTemplateColumns = `${nextW}px minmax(0, 1fr)`;
+          lastW = Math.max(spec.minW, Math.min(maxW, Math.round(startW + (ev.clientX - startX))));
+          splitEl.style.gridTemplateColumns = `${lastW}px minmax(0, 1fr)`;
         };
         const onUp = () => {
           handle.classList.remove("dragging");
@@ -9689,6 +9706,10 @@ function initPaneSplitters() {
           document.body.style.userSelect = "";
           window.removeEventListener("mousemove", onMove);
           window.removeEventListener("mouseup", onUp);
+          if (spec.storageKey) {
+            try { localStorage.setItem(spec.storageKey, String(lastW)); } catch {}
+          }
+          if (spec.splitSel === ".workbench" && state.cfgData) requestAnimationFrame(fitCfgToViewport);
         };
         window.addEventListener("mousemove", onMove);
         window.addEventListener("mouseup", onUp);

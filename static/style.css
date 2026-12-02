@@ -186,10 +186,12 @@ code, .mono { font-family: var(--mono); }
 
 /* Left Rail */
 .rail {
+  position: relative;
   background: var(--surface);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -252,6 +254,8 @@ code, .mono { font-family: var(--mono); }
 .file-name {
   font-family: var(--mono);
   font-size: 12px;
+  min-width: 0;
+  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -364,7 +368,7 @@ code, .mono { font-family: var(--mono); }
 }
 
 .workbench.rail-collapsed {
-  grid-template-columns: 1fr;
+  grid-template-columns: 1fr !important;
 }
 .workbench.rail-collapsed .rail {
   display: none;
