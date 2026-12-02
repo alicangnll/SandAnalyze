@@ -20,19 +20,7 @@ import zlib
 from typing import Any
 
 
-def _shannon_entropy(data: bytes) -> float:
-    if not data:
-        return 0.0
-    counts = [0] * 256
-    for b in data:
-        counts[b] += 1
-    n = len(data)
-    ent = 0.0
-    for c in counts:
-        if c:
-            p = c / n
-            ent -= p * math.log2(p)
-    return round(ent, 3)
+from sandanalyze.fast_scan import fast_shannon_entropy as _shannon_entropy
 
 
 def _detect_magic_label(data: bytes) -> str:

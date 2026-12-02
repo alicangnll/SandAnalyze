@@ -1903,50 +1903,69 @@ function renderMemForensics(mf) {
       </div>`);
   }
 
-  // --- TAB 2: Processes (pstree + double-click inspector + psscan) ---
+  // --- TAB 2: Processes (Kibana-style pstree + live filter + psscan) ---
   panes.processes.push(`<div id="mf-proc-detail" class="activity-block hidden"></div>`);
   if (mf.process_tree?.length) {
     const renderTreeRows = (nodes, depth = 0) =>
       nodes
         .map((n) => {
-          const pad = "&nbsp;".repeat(depth * 4) + (depth > 0 ? "└─ " : "");
+          const indentPx = depth * 18;
+          const branch = depth > 0 ? `<span class="muted" style="margin-right:4px;">└─</span>` : "";
+          const hasPeb = Boolean(n.cr3 && n.peb);
           const kids = n.children?.length ? renderTreeRows(n.children, depth + 1) : "";
+          const srch = `${n.name || ""} ${n.pid ?? ""} ${n.ppid ?? ""} ${n.create_time || ""} ${n.offset || ""}`.toLowerCase();
           return `
-            <tr class="mf-proc-row" data-off="${escapeHtml(n.offset)}" data-name="${escapeHtml(n.name)}" title="Double-click to inspect process memory &amp; artifacts" style="cursor:pointer;">
-              <td class="mono">${pad}${escapeHtml(n.name)}</td>
-              <td class="mono muted">${n.pid ?? "—"}</td>
-              <td class="mono muted">${n.ppid ?? "—"}</td>
-              <td class="muted">${escapeHtml(n.create_time || "—")}</td>
-              <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(n.offset)}" style="text-decoration:underline dotted;">${escapeHtml(n.offset)}</td>
+            <tr class="kbn-row sev-info mf-proc-row" data-off="${escapeHtml(n.offset)}" data-name="${escapeHtml(n.name)}" data-search="${escapeHtml(srch)}" title="Click to inspect process (PEB.Ldr, malfind, live procdump)" style="cursor:pointer;">
+              <td class="mono" style="padding-left:${10 + indentPx}px;white-space:nowrap;">${branch}<strong>${escapeHtml(n.name)}</strong>${hasPeb ? ` <span class="kbn-src-badge" style="margin-left:4px;">PEB</span>` : ""}</td>
+              <td class="mono" style="white-space:nowrap;"><span class="kbn-cat-badge">${n.pid ?? "—"}</span></td>
+              <td class="mono muted" style="white-space:nowrap;">${n.ppid ?? "—"}</td>
+              <td class="mono kbn-ts">${escapeHtml(n.create_time || "—")}</td>
+              <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(n.offset)}" style="white-space:nowrap;text-decoration:underline dotted;">${escapeHtml(n.offset)}</td>
+              <td style="white-space:nowrap;"><button type="button" class="btn-xs mf-proc-inspect-btn" data-name="${escapeHtml(n.name)}" data-off="${escapeHtml(n.offset)}">Inspect</button></td>
             </tr>${kids}`;
         })
         .join("");
 
     panes.processes.push(`
-      <div class="activity-block">
-        <div class="pane-head">pstree — Process Tree (${mf.processes?.length || 0} processes · double-click any process to inspect)</div>
-        <table class="data-table">
-          <thead><tr><th>Process</th><th>PID</th><th>PPID</th><th>Create Time (UTC)</th><th>Offset</th></tr></thead>
-          <tbody>${renderTreeRows(mf.process_tree)}</tbody>
-        </table>
+      <div class="kbn-toolbar" style="margin-bottom:8px;">
+        <div class="kbn-query-row">
+          <div class="kbn-search-box">
+            <span class="kbn-search-tag">PSTREE</span>
+            <input type="text" id="mf-proc-filter" class="kbn-search-input" placeholder="Filter process name, PID, PPID, create time, or offset..." />
+            <span class="kbn-hits-badge mono" id="mf-proc-hits">${mf.processes?.length || 0} processes</span>
+          </div>
+        </div>
+      </div>
+      <div class="activity-block kbn-table-card">
+        <div class="pane-head kbn-table-head">
+          <span>pstree — Process Tree (${mf.processes?.length || 0} processes · click any process to inspect PEB / DLLs / malfind)</span>
+        </div>
+        <div class="kbn-table-scroll">
+          <table class="kbn-table">
+            <thead><tr><th>Process Hierarchy</th><th style="width:80px;">PID</th><th style="width:80px;">PPID</th><th style="width:175px;">Create Time (UTC)</th><th style="width:110px;">Offset</th><th style="width:76px;">Action</th></tr></thead>
+            <tbody>${renderTreeRows(mf.process_tree)}</tbody>
+          </table>
+        </div>
       </div>`);
   }
   if (mf.processes?.length) {
     panes.processes.push(`
-      <div class="activity-block">
+      <div class="activity-block kbn-table-card">
         <div class="pane-head">psscan — Discovered Processes (${mf.processes.length})</div>
-        <table class="data-table">
-          <thead><tr><th>Offset</th><th>Process</th><th>PID</th><th>Source</th></tr></thead>
-          <tbody>
-            ${mf.processes.map((p) => `
-              <tr class="mf-proc-row" data-off="${escapeHtml(p.offset)}" data-name="${escapeHtml(p.name)}" title="Double-click to inspect process" style="cursor:pointer;">
-                <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(p.offset)}" style="cursor:pointer;text-decoration:underline dotted;" title="Jump to Hex">${escapeHtml(p.offset)}</td>
-                <td class="mono">${escapeHtml(p.name)}</td>
-                <td class="mono muted">${p.pid ?? "—"}</td>
-                <td class="muted">${escapeHtml(p.source)}</td>
-              </tr>`).join("")}
-          </tbody>
-        </table>
+        <div class="kbn-table-scroll">
+          <table class="kbn-table">
+            <thead><tr><th style="width:110px;">Offset</th><th>Process</th><th style="width:80px;">PID</th><th>Source</th></tr></thead>
+            <tbody>
+              ${mf.processes.map((p) => `
+                <tr class="kbn-row sev-info mf-proc-row" data-off="${escapeHtml(p.offset)}" data-name="${escapeHtml(p.name)}" data-search="${escapeHtml(`${p.name} ${p.pid ?? ""} ${p.offset} ${p.source}`.toLowerCase())}" title="Click to inspect process" style="cursor:pointer;">
+                  <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(p.offset)}" style="cursor:pointer;white-space:nowrap;text-decoration:underline dotted;" title="Jump to Hex">${escapeHtml(p.offset)}</td>
+                  <td class="mono"><strong>${escapeHtml(p.name)}</strong></td>
+                  <td class="mono muted" style="white-space:nowrap;">${p.pid ?? "—"}</td>
+                  <td><span class="kbn-cat-badge">${escapeHtml(p.source)}</span></td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
       </div>`);
   }
   if (panes.processes.length === 1) {
@@ -1975,61 +1994,151 @@ function renderMemForensics(mf) {
     panes.files.push(`<div class="activity-block"><div class="pane-head">In-Memory Files</div><pre>No file paths recovered from this memory image.</pre></div>`);
   }
 
-  // --- TAB 4: Pattern-Free Heuristics ---
+  // --- TAB 4: Pattern-Free Heuristics (Modern Card & KPI Layout) ---
   const hScore = mh.risk_score ?? 0;
   const hVerdict = mh.verdict || "LOW_ANOMALY";
   const hColor = hScore >= 55 ? "#f87171" : hScore >= 25 ? "#fbbf24" : "#34d399";
+  const hSevCls = hScore >= 55 ? "sev-high" : hScore >= 25 ? "sev-medium" : "sev-info";
+  const hFindings = mh.findings || [];
   panes.heuristics.push(`
     <div class="activity-block">
-      <div class="pane-head">Pattern-Free Structural &amp; Behavioral Heuristics — <span style="color:${hColor};">${escapeHtml(hVerdict)} (${hScore}/100)</span></div>
-      <pre style="margin:0;padding:8px 12px;">${escapeHtml(mh.findings?.length ? mh.findings.map((f) => `[${String(f.severity || "info").toUpperCase()}] (${f.category}) ${f.title}: ${f.detail}`).join("\n") : "No pattern-free anomalies detected.")}</pre>
+      <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <span>Pattern-Free Structural &amp; Behavioral Heuristics</span>
+        <span class="fa-badge ${hSevCls}">${escapeHtml(hVerdict)} · ${hScore}/100</span>
+      </div>
+      <div class="entropy-stats-row">
+        <div class="entropy-stat"><span class="k">Risk Score</span><span class="v mono" style="color:${hColor};">${hScore} / 100</span></div>
+        <div class="entropy-stat"><span class="k">Findings</span><span class="v mono">${hFindings.length}</span></div>
+        <div class="entropy-stat"><span class="k">Headerless Code</span><span class="v mono">${(mh.headerless_code_pages || []).length}</span></div>
+        <div class="entropy-stat"><span class="k">XOR Unmasked</span><span class="v mono">${(mh.xor_pages || []).length}</span></div>
+        <div class="entropy-stat"><span class="k">Cipher Hotspots</span><span class="v mono">${(mh.encrypted_hotspots || []).length}</span></div>
+      </div>
+      <div class="fa-list" style="padding:8px;">
+        ${hFindings.length
+          ? hFindings.map((f) => {
+              const sv = f.severity === "high" ? "high" : (f.severity === "medium" ? "medium" : "info");
+              return `
+                <div class="fa-card sev-${sv}">
+                  <div class="fa-head">
+                    <span class="fa-badge sev-${sv}">${sv.toUpperCase()}</span>
+                    <span class="fa-type">${escapeHtml(f.title)}</span>
+                    <span class="kbn-cat-badge" style="margin-left:auto;">${escapeHtml(f.category || "heuristic")}</span>
+                  </div>
+                  <div class="fa-detail">${escapeHtml(f.detail)}</div>
+                </div>`;
+            }).join("")
+          : `<div class="fa-card sev-info"><div class="fa-detail">No pattern-free structural, statistical, or behavioral anomalies detected.</div></div>`}
+      </div>
     </div>`);
   if (mh.headerless_code_pages?.length) {
     panes.heuristics.push(`
-      <div class="activity-block">
-        <div class="pane-head">Headerless Executable / Shellcode Pages (${mh.headerless_code_pages.length} · Capstone verified, no MZ/ELF/Mach-O magic)</div>
-        <table class="data-table">
-          <thead><tr><th>Offset</th><th>Entropy</th><th>Decode</th><th>CF Ratio</th><th>Semantic Traits</th></tr></thead>
-          <tbody>
-            ${mh.headerless_code_pages.map((p) => `<tr><td class="asm-addr mf-hex-jump" data-off="${escapeHtml(p.offset)}" style="cursor:pointer;text-decoration:underline dotted;">${escapeHtml(p.offset)}</td><td class="mono">${p.entropy}</td><td class="mono">${Math.round((p.decode_ratio || 0) * 100)}%</td><td class="mono">${Math.round((p.cf_ratio || 0) * 100)}%</td><td>${escapeHtml((p.traits || []).join("; "))}</td></tr>`).join("")}
-          </tbody>
-        </table>
+      <div class="activity-block kbn-table-card">
+        <div class="pane-head kbn-table-head">
+          <span>Headerless Executable / Shellcode Pages (${mh.headerless_code_pages.length} · Capstone verified, no MZ/ELF/Mach-O magic)</span>
+          <span class="fa-badge sev-high">UNBACKED CODE</span>
+        </div>
+        <div class="kbn-table-scroll">
+          <table class="kbn-table">
+            <thead><tr><th style="width:110px;">Offset</th><th style="width:82px;">Entropy</th><th style="width:82px;">Decode</th><th style="width:86px;">CF Ratio</th><th>Capstone Semantic Traits</th><th style="width:90px;">Action</th></tr></thead>
+            <tbody>
+              ${mh.headerless_code_pages.map((p) => {
+                const traits = (p.traits || []).map((tr) => `<span class="kbn-cat-badge" style="margin:1px 3px 1px 0;">${escapeHtml(tr)}</span>`).join("");
+                return `
+                  <tr class="kbn-row sev-high">
+                    <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(p.offset)}" style="cursor:pointer;white-space:nowrap;text-decoration:underline dotted;">${escapeHtml(p.offset)}</td>
+                    <td class="mono" style="white-space:nowrap;">${p.entropy}</td>
+                    <td class="mono" style="white-space:nowrap;"><span class="kbn-src-badge">${Math.round((p.decode_ratio || 0) * 100)}%</span></td>
+                    <td class="mono muted" style="white-space:nowrap;">${Math.round((p.cf_ratio || 0) * 100)}%</td>
+                    <td>${traits || `<span class="muted">—</span>`}</td>
+                    <td style="white-space:nowrap;"><button type="button" class="btn-xs mf-hex-jump" data-off="${escapeHtml(p.offset)}">Hex View</button></td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
       </div>`);
   }
   if (mh.xor_pages?.length) {
     panes.heuristics.push(`
-      <div class="activity-block">
+      <div class="activity-block kbn-table-card">
         <div class="pane-head">Auto-Unmasked Modal-Byte XOR Regions (${mh.xor_pages.length} · Zero-Key Recovery)</div>
-        <pre>${escapeHtml(mh.xor_pages.map((x) => `${x.offset} [key=${x.key}, modal=${Math.round((x.modal_ratio || 0) * 100)}%, ${x.printable_jump}] ${x.kind}: ${x.preview}`).join("\n"))}</pre>
+        <div class="kbn-table-scroll">
+          <table class="kbn-table">
+            <thead><tr><th style="width:110px;">Offset</th><th style="width:74px;">Key</th><th style="width:84px;">Modal %</th><th style="width:120px;">Type</th><th>Unmasked Preview</th></tr></thead>
+            <tbody>
+              ${mh.xor_pages.map((x) => `
+                <tr class="kbn-row sev-medium">
+                  <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(x.offset)}" style="cursor:pointer;white-space:nowrap;text-decoration:underline dotted;">${escapeHtml(x.offset)}</td>
+                  <td class="mono"><span class="kbn-src-badge">${escapeHtml(x.key)}</span></td>
+                  <td class="mono muted">${Math.round((x.modal_ratio || 0) * 100)}%</td>
+                  <td><span class="kbn-cat-badge">${escapeHtml(x.kind)}</span></td>
+                  <td class="mono kbn-msg">${escapeHtml(x.preview || "")}</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
       </div>`);
   }
   if (mh.encrypted_hotspots?.length) {
     panes.heuristics.push(`
-      <div class="activity-block">
+      <div class="activity-block kbn-table-card">
         <div class="pane-head">Uniform High-Entropy Ciphertext Hotspots (${mh.encrypted_hotspots.length})</div>
-        <pre>${escapeHtml(mh.encrypted_hotspots.map((e) => `${e.offset}  H=${e.entropy}  chi2=${e.chi_square}`).join("\n"))}</pre>
+        <div class="kbn-table-scroll">
+          <table class="kbn-table">
+            <thead><tr><th style="width:115px;">Offset</th><th style="width:100px;">Shannon H</th><th>Pearson Chi-Square</th></tr></thead>
+            <tbody>
+              ${mh.encrypted_hotspots.map((e) => `
+                <tr class="kbn-row sev-medium">
+                  <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(e.offset)}" style="cursor:pointer;white-space:nowrap;text-decoration:underline dotted;">${escapeHtml(e.offset)}</td>
+                  <td class="mono" style="color:#fbbf24;">${e.entropy}</td>
+                  <td class="mono muted">${e.chi_square}</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
       </div>`);
   }
 
-  // --- TAB 5: Modules & Drivers ---
+  // --- TAB 5: Modules & Drivers (Kibana-style malfind / dlldump) ---
   if (mf.modules?.length) {
+    const suspModCnt = mf.modules.filter((m) => m.suspicious).length;
     panes.modules.push(`
-      <div class="activity-block">
-        <div class="pane-head">malfind / dlldump — In-Memory PE / ELF / Mach-O Modules (${mf.modules.length} · double-click any row to inspect)</div>
-        <table class="data-table">
-          <thead><tr><th>Name</th><th>Type</th><th>Arch</th><th>Size</th><th>Offset</th><th>Action</th></tr></thead>
-          <tbody>
-            ${mf.modules.map((m) => `
-              <tr class="mf-mod-row" data-name="${escapeHtml(m.name || "")}" data-off="${escapeHtml(m.offset)}" data-idx="${m.index}" title="Double-click to inspect module/driver details" style="cursor:pointer;">
-                <td class="mono">${escapeHtml(m.name || `module_${m.offset}`)}</td>
-                <td>${escapeHtml(m.kind)}${m.suspicious ? ' <span class="status-tag">SUSPICIOUS</span>' : ""}</td>
-                <td>${escapeHtml(m.arch)}</td>
-                <td class="muted">${m.size_of_image ? formatBytes(m.size_of_image) : "—"}</td>
-                <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(m.offset)}" style="cursor:pointer;text-decoration:underline dotted;" title="Jump to Hex">${escapeHtml(m.offset)}</td>
-                <td><button type="button" class="btn-xs mf-extract-btn" data-idx="${m.index}">Extract &amp; Load</button></td>
-              </tr>`).join("")}
-          </tbody>
-        </table>
+      <div class="kbn-toolbar" style="margin-bottom:8px;">
+        <div class="kbn-query-row">
+          <div class="kbn-search-box">
+            <span class="kbn-search-tag">MODULES</span>
+            <input type="text" id="mf-mod-filter" class="kbn-search-input" placeholder="Filter module name, type (PE/ELF/Mach-O), arch, or offset..." />
+            <span class="kbn-hits-badge mono" id="mf-mod-hits">${mf.modules.length} modules</span>
+          </div>
+          <div class="kbn-seg-group" role="group">
+            <button type="button" class="kbn-sev-btn mf-mod-kind-btn active" data-mkind="all">All (${mf.modules.length})</button>
+            <button type="button" class="kbn-sev-btn sev-high mf-mod-kind-btn" data-mkind="suspicious">Suspicious (${suspModCnt})</button>
+          </div>
+        </div>
+      </div>
+      <div class="activity-block kbn-table-card">
+        <div class="pane-head kbn-table-head">
+          <span>malfind / dlldump — In-Memory PE / ELF / Mach-O Modules (${mf.modules.length} · click any row to inspect)</span>
+        </div>
+        <div class="kbn-table-scroll">
+          <table class="kbn-table">
+            <thead><tr><th>Module Name</th><th style="width:140px;">Type</th><th style="width:88px;">Arch</th><th style="width:92px;">Size</th><th style="width:110px;">Offset</th><th style="width:120px;">Action</th></tr></thead>
+            <tbody>
+              ${mf.modules.map((m) => {
+                const srch = `${m.name || ""} ${m.kind || ""} ${m.arch || ""} ${m.offset || ""}`.toLowerCase();
+                return `
+                  <tr class="kbn-row ${m.suspicious ? "sev-high" : "sev-info"} mf-mod-row" data-name="${escapeHtml(m.name || "")}" data-off="${escapeHtml(m.offset)}" data-idx="${m.index}" data-susp="${m.suspicious ? "1" : "0"}" data-search="${escapeHtml(srch)}" title="Click to inspect module/driver details" style="cursor:pointer;">
+                    <td class="mono"><strong>${escapeHtml(m.name || `module_${m.offset}`)}</strong>${m.suspicious ? ` <span class="fa-badge sev-high" style="margin-left:4px;">SUSPICIOUS</span>` : ""}</td>
+                    <td><span class="kbn-src-badge">${escapeHtml(m.kind)}</span></td>
+                    <td><span class="kbn-cat-badge">${escapeHtml(m.arch)}</span></td>
+                    <td class="mono muted" style="white-space:nowrap;">${m.size_of_image ? formatBytes(m.size_of_image) : "—"}</td>
+                    <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(m.offset)}" style="cursor:pointer;white-space:nowrap;text-decoration:underline dotted;" title="Jump to Hex">${escapeHtml(m.offset)}</td>
+                    <td style="white-space:nowrap;"><button type="button" class="btn-xs mf-extract-btn" data-idx="${m.index}">Extract &amp; Load</button></td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
       </div>`);
   }
   const drvList = mf.driver_entries?.length
@@ -2037,20 +2146,22 @@ function renderMemForensics(mf) {
     : (mf.drivers || []).map((dn) => ({ name: dn, path: dn, offset: "", kind: "Kernel Driver" }));
   if (drvList.length) {
     panes.modules.push(`
-      <div class="activity-block">
-        <div class="pane-head">modules / drivers — Kernel Drivers (${drvList.length} · double-click any driver to inspect)</div>
-        <table class="data-table">
-          <thead><tr><th>Driver Name</th><th>Type</th><th>Path</th><th>Offset</th></tr></thead>
-          <tbody>
-            ${drvList.map((d) => `
-              <tr class="mf-mod-row" data-name="${escapeHtml(d.name)}" data-off="${escapeHtml(d.offset || "")}" data-idx="" title="Double-click to inspect driver details" style="cursor:pointer;">
-                <td class="mono">${escapeHtml(d.name)}</td>
-                <td class="muted">${escapeHtml(d.kind || "Kernel Driver")}</td>
-                <td class="mono muted" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(d.path || d.name)}">${escapeHtml(d.path || d.name)}</td>
-                <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(d.offset || "")}" style="${d.offset ? "cursor:pointer;text-decoration:underline dotted;" : ""}">${escapeHtml(d.offset || "—")}</td>
-              </tr>`).join("")}
-          </tbody>
-        </table>
+      <div class="activity-block kbn-table-card">
+        <div class="pane-head">modules / drivers — Kernel Drivers (${drvList.length} · click any driver to inspect)</div>
+        <div class="kbn-table-scroll">
+          <table class="kbn-table">
+            <thead><tr><th style="width:180px;">Driver Name</th><th style="width:120px;">Type</th><th>Path</th><th style="width:110px;">Offset</th></tr></thead>
+            <tbody>
+              ${drvList.map((d) => `
+                <tr class="kbn-row sev-info mf-mod-row" data-name="${escapeHtml(d.name)}" data-off="${escapeHtml(d.offset || "")}" data-idx="" data-susp="0" data-search="${escapeHtml(`${d.name} ${d.path || ""}`.toLowerCase())}" title="Click to inspect driver details" style="cursor:pointer;">
+                  <td class="mono"><strong>${escapeHtml(d.name)}</strong></td>
+                  <td><span class="kbn-cat-badge">${escapeHtml(d.kind || "Kernel Driver")}</span></td>
+                  <td class="mono muted kbn-msg" title="${escapeHtml(d.path || d.name)}">${escapeHtml(d.path || d.name)}</td>
+                  <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(d.offset || "")}" style="white-space:nowrap;${d.offset ? "cursor:pointer;text-decoration:underline dotted;" : ""}">${escapeHtml(d.offset || "—")}</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
       </div>`);
   }
   if (!panes.modules.length) {
@@ -2281,25 +2392,29 @@ function renderMemForensics(mf) {
 
     if (hives.length) {
       panes.registry.push(`
-        <div class="activity-block">
-          <div class="pane-head">hivescan — In-Memory Registry Hives (${hives.length} · parsed regf headers)</div>
-          <table class="data-table">
-            <thead><tr><th>Hive Type</th><th>Hive Path / Name</th><th>Owner</th><th>Size</th><th>Last Write (UTC)</th><th>Offset</th></tr></thead>
-            <tbody>
-              ${hives.map((h) => {
-                const sb = `${h.name} ${h.hive_type || ""} ${h.owner || ""} ${h.last_write_utc || ""}`.toLowerCase();
-                return `
-                  <tr class="mf-art-row" data-kind="hive" data-val="${escapeHtml(h.name)}" data-off="${escapeHtml(h.offset)}" data-risk="info" data-search="${escapeHtml(sb)}" style="cursor:pointer;" title="Click to inspect regf hive header &amp; subkey strings">
-                    <td>${escapeHtml(h.hive_type || "Registry Hive")}</td>
-                    <td class="mono mf-net-link" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(h.name)}">${escapeHtml(h.name)}</td>
-                    <td class="mono muted">${escapeHtml(h.owner || "—")}</td>
-                    <td class="mono muted">${h.size ? formatBytes(h.size) : "—"}</td>
-                    <td class="muted">${escapeHtml(h.last_write_utc || "—")}</td>
-                    <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(h.offset)}" style="cursor:pointer;text-decoration:underline dotted;">${escapeHtml(h.offset)}</td>
-                  </tr>`;
-              }).join("")}
-            </tbody>
-          </table>
+        <div class="activity-block kbn-table-card">
+          <div class="pane-head kbn-table-head">
+            <span>hivescan — In-Memory Registry Hives (${hives.length} · parsed regf headers · click any row to inspect)</span>
+          </div>
+          <div class="kbn-table-scroll">
+            <table class="kbn-table">
+              <thead><tr><th style="width:155px;">Hive Type</th><th>Hive Path / Name</th><th style="width:120px;">Owner</th><th style="width:88px;">Size</th><th style="width:175px;">Last Write (UTC)</th><th style="width:110px;">Offset</th></tr></thead>
+              <tbody>
+                ${hives.map((h) => {
+                  const sb = `${h.name} ${h.hive_type || ""} ${h.owner || ""} ${h.last_write_utc || ""}`.toLowerCase();
+                  return `
+                    <tr class="kbn-row sev-info mf-art-row" data-kind="hive" data-val="${escapeHtml(h.name)}" data-off="${escapeHtml(h.offset)}" data-risk="info" data-search="${escapeHtml(sb)}" style="cursor:pointer;" title="Click to inspect regf hive header &amp; subkey strings">
+                      <td><span class="kbn-src-badge">${escapeHtml(h.hive_type || "Registry Hive")}</span></td>
+                      <td class="mono kbn-msg" title="${escapeHtml(h.name)}">${escapeHtml(h.name)}</td>
+                      <td><span class="kbn-cat-badge">${escapeHtml(h.owner || "—")}</span></td>
+                      <td class="mono muted" style="white-space:nowrap;">${h.size ? formatBytes(h.size) : "—"}</td>
+                      <td class="mono kbn-ts">${escapeHtml(h.last_write_utc || "—")}</td>
+                      <td class="asm-addr mf-hex-jump" data-off="${escapeHtml(h.offset)}" style="cursor:pointer;white-space:nowrap;text-decoration:underline dotted;">${escapeHtml(h.offset)}</td>
+                    </tr>`;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
         </div>`);
     }
   } else {
@@ -2347,12 +2462,53 @@ function renderMemForensics(mf) {
     initLinuxFileManager(allFilePaths);
   }
 
-  // Single-click any process row in pstree / psscan to open the Process Inspector Modal
+  // Single-click any process row or Inspect button in pstree / psscan to open the Process Inspector Modal
   $$(".mf-proc-row").forEach((row) =>
     row.addEventListener("click", (e) => {
       if (e.target.closest(".mf-hex-jump, button, a")) return;
       if (!state.selectedSample) return;
       openMemProcessModal(row.dataset.name, row.dataset.off);
+    })
+  );
+  $$(".mf-proc-inspect-btn").forEach((btn) =>
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (state.selectedSample) openMemProcessModal(btn.dataset.name, btn.dataset.off);
+    })
+  );
+  $("#mf-proc-filter")?.addEventListener("input", (ev) => {
+    const q = (ev.target.value || "").trim().toLowerCase();
+    let vis = 0;
+    $$(".mf-proc-row").forEach((r) => {
+      const show = !q || (r.dataset.search || "").includes(q);
+      r.classList.toggle("hidden", !show);
+      if (show) vis++;
+    });
+    const hb = $("#mf-proc-hits");
+    if (hb) hb.textContent = `${vis} rows`;
+  });
+
+  // Live search & Suspicious filter for malfind / Modules & Drivers
+  let activeModKind = "all";
+  const applyModFilter = () => {
+    const q = ($("#mf-mod-filter")?.value || "").trim().toLowerCase();
+    let vis = 0;
+    $$(".mf-mod-row").forEach((r) => {
+      const okK = activeModKind === "all" || r.dataset.susp === "1";
+      const okQ = !q || (r.dataset.search || "").includes(q);
+      const show = okK && okQ;
+      r.classList.toggle("hidden", !show);
+      if (show) vis++;
+    });
+    const hb = $("#mf-mod-hits");
+    if (hb) hb.textContent = `${vis} modules`;
+  };
+  $("#mf-mod-filter")?.addEventListener("input", applyModFilter);
+  $$(".mf-mod-kind-btn").forEach((b) =>
+    b.addEventListener("click", () => {
+      activeModKind = b.dataset.mkind || "all";
+      $$(".mf-mod-kind-btn").forEach((x) => x.classList.toggle("active", x === b));
+      applyModFilter();
     })
   );
 
@@ -4528,333 +4684,7 @@ function renderWinArtifact(wa) {
   });
 }
 
-async function loadSuperTimeline(filename = null) {
-  const host = $("#insp-timeline-body");
-  if (!host) return;
-  const url = filename ? `/api/timeline/${encodeURIComponent(filename)}` : "/api/timeline";
-  setLoading("#subtab-timeline", true, filename ? `Building Super Timeline (${filename})...` : "Building Workspace Super Timeline...");
-  try {
-    const data = await api(url);
-    renderSuperTimeline(data, filename);
-  } catch (err) {
-    host.innerHTML = `<div class="activity-block"><div class="pane-head">Super Timeline Error</div><pre>${escapeHtml(err.message)}</pre></div>`;
-  } finally {
-    setLoading("#subtab-timeline", false);
-  }
-}
-
-function renderSuperTimeline(tl, scopeFilename) {
-  const host = $("#insp-timeline-body");
-  if (!host) return;
-  const events = tl.events || [];
-  const sources = tl.sources || [];
-
-  // Parse timestamps to epoch ms and build chronological stacked-bar buckets
-  const parseTsMs = (s) => {
-    if (!s) return NaN;
-    const norm = String(s).replace(" UTC", "Z").replace(" ", "T");
-    const ms = Date.parse(norm.endsWith("Z") ? norm : `${norm}Z`);
-    return Number.isFinite(ms) ? ms : NaN;
-  };
-  const fmtAxisTs = (ms, spanMs) => {
-    const d = new Date(ms);
-    const pad = (n) => String(n).padStart(2, "0");
-    if (spanMs <= 36 * 3600 * 1000) {
-      return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
-    }
-    if (spanMs <= 90 * 86400 * 1000) {
-      return `${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
-    }
-    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
-  };
-
-  const stamped = events.map((ev, idx) => ({ ev, idx, ms: parseTsMs(ev.timestamp) })).filter((x) => Number.isFinite(x.ms));
-  let chartHtml = "";
-  const bucketRanges = [];
-  const srcCounts = {};
-  let highCnt = 0, medCnt = 0, infoCnt = 0;
-  events.forEach((ev) => {
-    srcCounts[ev.source || "Other"] = (srcCounts[ev.source || "Other"] || 0) + 1;
-    if (ev.severity === "high") highCnt++;
-    else if (ev.severity === "medium") medCnt++;
-    else infoCnt++;
-  });
-
-  if (stamped.length) {
-    let minMs = stamped[0].ms, maxMs = stamped[0].ms;
-    stamped.forEach((x) => {
-      if (x.ms < minMs) minMs = x.ms;
-      if (x.ms > maxMs) maxMs = x.ms;
-    });
-    const spanMs = Math.max(1000, maxMs - minMs);
-    const numBuckets = stamped.length <= 8 ? Math.max(1, stamped.length) : 44;
-    const buckets = Array.from({ length: numBuckets }, (_, bi) => ({
-      bi,
-      start: minMs + (spanMs * bi) / numBuckets,
-      end: minMs + (spanMs * (bi + 1)) / numBuckets,
-      high: 0,
-      med: 0,
-      info: 0,
-      total: 0,
-    }));
-    stamped.forEach((x) => {
-      const bi = Math.min(numBuckets - 1, Math.floor(((x.ms - minMs) / spanMs) * numBuckets));
-      const b = buckets[bi];
-      b.total++;
-      if (x.ev.severity === "high") b.high++;
-      else if (x.ev.severity === "medium") b.med++;
-      else b.info++;
-    });
-    buckets.forEach((b) => bucketRanges.push({ start: b.start, end: b.end }));
-
-    const maxCnt = Math.max(1, ...buckets.map((b) => b.total));
-    const peakB = buckets.reduce((a, b) => (b.total > a.total ? b : a), buckets[0]);
-    const W = 920, H = 132, padL = 36, padR = 14, padT = 14, padB = 24;
-    const plotW = W - padL - padR;
-    const plotH = H - padT - padB;
-    const slotW = plotW / numBuckets;
-    const barW = Math.max(4, Math.min(28, slotW - 3));
-
-    const gridLines = [0, 0.5, 1].map((frac) => {
-      const y = (padT + plotH * (1 - frac)).toFixed(1);
-      const lbl = Math.round(maxCnt * frac);
-      return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(255,255,255,0.06)" stroke-dasharray="2,3" />
-              <text x="${padL - 6}" y="${Number(y) + 3}" text-anchor="end" fill="#6b7280" font-size="9" font-family="var(--mono)">${lbl}</text>`;
-    }).join("");
-
-    const barsSvg = buckets.map((b) => {
-      const cx = padL + b.bi * slotW + (slotW - barW) / 2;
-      if (!b.total) {
-        return `<rect class="tml-bar-hit" data-bi="${b.bi}" x="${cx.toFixed(1)}" y="${padT}" width="${barW.toFixed(1)}" height="${plotH}" fill="transparent" />`;
-      }
-      const hInfo = (b.info / maxCnt) * plotH;
-      const hMed = (b.med / maxCnt) * plotH;
-      const hHigh = (b.high / maxCnt) * plotH;
-      let curY = padT + plotH;
-      const segs = [];
-      if (hInfo > 0) {
-        curY -= hInfo;
-        segs.push(`<rect x="${cx.toFixed(1)}" y="${curY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1.5, hInfo).toFixed(1)}" rx="1" fill="#3b82f6" opacity="0.82" />`);
-      }
-      if (hMed > 0) {
-        curY -= hMed;
-        segs.push(`<rect x="${cx.toFixed(1)}" y="${curY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1.5, hMed).toFixed(1)}" rx="1" fill="#f59e0b" opacity="0.9" />`);
-      }
-      if (hHigh > 0) {
-        curY -= hHigh;
-        segs.push(`<rect x="${cx.toFixed(1)}" y="${curY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1.5, hHigh).toFixed(1)}" rx="1" fill="#ef4444" opacity="0.95" />`);
-      }
-      const tip = `${fmtAxisTs(b.start, spanMs)} .. ${fmtAxisTs(b.end, spanMs)} UTC · ${b.total} events (H:${b.high} M:${b.med} I:${b.info})`;
-      return `<g class="tml-bar-grp" data-bi="${b.bi}" data-tip="${escapeHtml(tip)}" style="cursor:pointer;">
-                <rect class="tml-bar-bg" x="${(cx - 1).toFixed(1)}" y="${padT}" width="${(barW + 2).toFixed(1)}" height="${plotH}" rx="2" fill="transparent" />
-                ${segs.join("")}
-              </g>`;
-    }).join("");
-
-    const ticks = [0, 0.25, 0.5, 0.75, 1].map((frac) => {
-      const x = (padL + plotW * frac).toFixed(1);
-      const anchor = frac === 0 ? "start" : frac === 1 ? "end" : "middle";
-      return `<text x="${x}" y="${H - 6}" text-anchor="${anchor}" fill="#7c8594" font-size="9" font-family="var(--mono)">${escapeHtml(fmtAxisTs(minMs + spanMs * frac, spanMs))}</text>`;
-    }).join("");
-
-    chartHtml = `
-      <div class="activity-block" style="margin-bottom:8px;">
-        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span>Chronological Event Density Chart (UTC · Click any bar to filter time slice)</span>
-          <div style="display:flex;gap:10px;align-items:center;font-size:11px;" class="mono">
-            <span id="tml-chart-hover" class="muted">Hover bar for details</span>
-            <button type="button" class="btn-xs hidden" id="tml-clear-bucket">Clear Time Filter</button>
-          </div>
-        </div>
-        <div class="entropy-stats-row">
-          <div class="entropy-stat"><span class="k">Time Range (UTC)</span><span class="v mono" style="font-size:11px;">${escapeHtml(fmtAxisTs(minMs, spanMs))} &rarr; ${escapeHtml(fmtAxisTs(maxMs, spanMs))}</span></div>
-          <div class="entropy-stat"><span class="k">Total Events</span><span class="v mono" id="tml-visible-cnt">${events.length}</span></div>
-          <div class="entropy-stat"><span class="k">Peak Bucket</span><span class="v mono">${peakB.total} <span class="muted">(${escapeHtml(fmtAxisTs(peakB.start, spanMs))})</span></span></div>
-          <div class="entropy-stat"><span class="k">Severity (H / M / I)</span><span class="v mono"><span style="color:#f87171;">${highCnt}</span> / <span style="color:#fbbf24;">${medCnt}</span> / <span style="color:#60a5fa;">${infoCnt}</span></span></div>
-        </div>
-        <div class="tml-chart-wrap">
-          <svg class="tml-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
-            ${gridLines}
-            <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="rgba(255,255,255,0.14)" />
-            ${barsSvg}
-            ${ticks}
-          </svg>
-        </div>
-        <div class="tml-legend-bar">
-          <span class="tml-leg-item"><i style="background:#ef4444;"></i>High (${highCnt})</span>
-          <span class="tml-leg-item"><i style="background:#f59e0b;"></i>Medium (${medCnt})</span>
-          <span class="tml-leg-item"><i style="background:#3b82f6;"></i>Info (${infoCnt})</span>
-          <span class="muted" style="margin:0 4px;">|</span>
-          ${Object.entries(srcCounts).map(([sn, cnt]) => `<button type="button" class="btn-xs tml-src-pill" data-src="${escapeHtml(sn)}">${escapeHtml(sn)} (${cnt})</button>`).join("")}
-        </div>
-      </div>`;
-  }
-
-  const isAllScope = !scopeFilename;
-  host.innerHTML = `
-    <div class="kbn-wrap">
-      <!-- Kibana Discover-style Query & Scope Bar -->
-      <div class="kbn-toolbar">
-        <div class="kbn-query-row">
-          <div class="kbn-search-box">
-            <span class="kbn-search-tag">FILTER</span>
-            <input type="text" id="tml-text-filter" class="kbn-search-input" placeholder="Search timestamp, source, category, process, hive, IP, detail..." />
-            <span class="kbn-hits-badge mono" id="tml-hits-badge">${events.length} hits</span>
-          </div>
-          <div class="kbn-seg-group" role="group">
-            <button type="button" class="kbn-seg-btn${!isAllScope ? " active" : ""}" id="tml-scope-single">Selected File</button>
-            <button type="button" class="kbn-seg-btn${isAllScope ? " active" : ""}" id="tml-scope-all">All Samples</button>
-          </div>
-        </div>
-        <div class="kbn-filter-row">
-          <div class="kbn-seg-group" role="group">
-            <button type="button" class="kbn-sev-btn active" data-sev="all">All (${events.length})</button>
-            <button type="button" class="kbn-sev-btn sev-high" data-sev="high">High (${highCnt})</button>
-            <button type="button" class="kbn-sev-btn sev-med" data-sev="medium">Med (${medCnt})</button>
-            <button type="button" class="kbn-sev-btn sev-info" data-sev="info">Info (${infoCnt})</button>
-          </div>
-          <select id="tml-src-filter" class="kbn-select">
-            <option value="all">Source: All (${sources.length})</option>
-            ${sources.map((sr) => `<option value="${escapeHtml(sr)}">Source: ${escapeHtml(sr)} (${srcCounts[sr] || 0})</option>`).join("")}
-          </select>
-          <span class="kbn-scope-label mono muted">${escapeHtml(scopeFilename || "Workspace Merge")}</span>
-        </div>
-      </div>
-
-      ${chartHtml}
-
-      <!-- Kibana Discover Document Table -->
-      <div class="activity-block kbn-table-card">
-        <div class="pane-head kbn-table-head">
-          <span>Timeline Events — Click any row to expand structured fields</span>
-          <span class="mono muted" id="tml-showing-label">Showing ${events.length} of ${events.length} UTC events</span>
-        </div>
-        ${events.length ? `
-          <div class="kbn-table-scroll">
-            <table class="kbn-table">
-              <thead>
-                <tr>
-                  <th style="width:26px;"></th>
-                  <th style="width:175px;">@timestamp (UTC)</th>
-                  <th style="width:82px;">Source</th>
-                  <th style="width:128px;">Category</th>
-                  <th style="width:130px;">Sample</th>
-                  <th>Message / Event Detail</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${events.map((ev, idx) => {
-                  const sev = ev.severity === "high" ? "high" : (ev.severity === "medium" ? "medium" : "info");
-                  const ms = parseTsMs(ev.timestamp);
-                  const searchTxt = `${ev.timestamp} ${ev.source} ${ev.category} ${ev.sample} ${ev.detail} ${sev}`.toLowerCase();
-                  return `
-                    <tr class="tml-row kbn-row sev-${sev}" data-idx="${idx}" data-sev="${sev}" data-ms="${Number.isFinite(ms) ? ms : ""}" data-src="${escapeHtml(ev.source)}" data-search="${escapeHtml(searchTxt)}">
-                      <td class="kbn-exp-cell"><span class="kbn-chev">&#9656;</span></td>
-                      <td class="mono kbn-ts">${escapeHtml(ev.timestamp)}</td>
-                      <td><span class="kbn-src-badge">${escapeHtml(ev.source)}</span></td>
-                      <td><span class="kbn-cat-badge">${escapeHtml(ev.category)}</span></td>
-                      <td class="mono muted kbn-sample" title="${escapeHtml(ev.sample)}">${escapeHtml(ev.sample)}</td>
-                      <td class="mono kbn-msg">${escapeHtml(ev.detail)}</td>
-                    </tr>
-                    <tr class="kbn-detail-row hidden" data-detail-for="${idx}">
-                      <td colspan="6">
-                        <div class="kbn-doc-grid">
-                          <div class="kbn-doc-k">@timestamp</div><div class="kbn-doc-v mono">${escapeHtml(ev.timestamp)}</div>
-                          <div class="kbn-doc-k">event.source</div><div class="kbn-doc-v mono">${escapeHtml(ev.source)}</div>
-                          <div class="kbn-doc-k">event.category</div><div class="kbn-doc-v mono">${escapeHtml(ev.category)}</div>
-                          <div class="kbn-doc-k">event.severity</div><div class="kbn-doc-v mono"><span class="fa-badge sev-${sev}">${sev.toUpperCase()}</span></div>
-                          <div class="kbn-doc-k">file.sample</div><div class="kbn-doc-v mono">${escapeHtml(ev.sample)}</div>
-                          <div class="kbn-doc-k">message</div><div class="kbn-doc-v mono">${escapeHtml(ev.detail)}</div>
-                        </div>
-                      </td>
-                    </tr>`;
-                }).join("")}
-              </tbody>
-            </table>
-          </div>` : `<pre style="margin:0;padding:12px;">No timestamped forensic events recovered for this selection.</pre>`}
-      </div>
-    </div>`;
-
-  let activeBucketIdx = null;
-  let activeSev = "all";
-  $("#tml-scope-single")?.addEventListener("click", () => state.selectedSample && loadSuperTimeline(state.selectedSample));
-  $("#tml-scope-all")?.addEventListener("click", () => loadSuperTimeline(null));
-
-  const applyTmlFilter = () => {
-    const q = ($("#tml-text-filter")?.value || "").trim().toLowerCase();
-    const sr = $("#tml-src-filter")?.value || "all";
-    const range = activeBucketIdx !== null ? bucketRanges[activeBucketIdx] : null;
-    let vis = 0;
-    $$(".tml-row").forEach((r) => {
-      const okSrc = sr === "all" || r.dataset.src === sr;
-      const okSev = activeSev === "all" || r.dataset.sev === activeSev;
-      const okTxt = !q || (r.dataset.search || "").includes(q);
-      let okTime = true;
-      if (range) {
-        const ms = Number(r.dataset.ms);
-        okTime = Number.isFinite(ms) && ms >= range.start && ms <= range.end + 1;
-      }
-      const show = okSrc && okSev && okTxt && okTime;
-      r.classList.toggle("hidden", !show);
-      if (!show) {
-        const det = host.querySelector(`.kbn-detail-row[data-detail-for="${r.dataset.idx}"]`);
-        if (det) det.classList.add("hidden");
-        r.classList.remove("expanded");
-      }
-      if (show) vis++;
-    });
-    const cntEl = $("#tml-visible-cnt");
-    if (cntEl) cntEl.textContent = vis === events.length ? String(events.length) : `${vis} / ${events.length}`;
-    const hitsEl = $("#tml-hits-badge");
-    if (hitsEl) hitsEl.textContent = `${vis} hits`;
-    const showEl = $("#tml-showing-label");
-    if (showEl) showEl.textContent = `Showing ${vis} of ${events.length} UTC events`;
-    $("#tml-clear-bucket")?.classList.toggle("hidden", activeBucketIdx === null);
-    $$(".tml-bar-grp").forEach((g) => g.classList.toggle("active", Number(g.dataset.bi) === activeBucketIdx));
-  };
-
-  $$(".tml-row").forEach((r) =>
-    r.addEventListener("click", () => {
-      const det = host.querySelector(`.kbn-detail-row[data-detail-for="${r.dataset.idx}"]`);
-      if (!det) return;
-      const isOpen = !det.classList.contains("hidden");
-      det.classList.toggle("hidden", isOpen);
-      r.classList.toggle("expanded", !isOpen);
-    })
-  );
-  $$(".kbn-sev-btn").forEach((b) =>
-    b.addEventListener("click", () => {
-      activeSev = b.dataset.sev || "all";
-      $$(".kbn-sev-btn").forEach((x) => x.classList.toggle("active", x === b));
-      applyTmlFilter();
-    })
-  );
-  $$(".tml-bar-grp").forEach((g) => {
-    g.addEventListener("mouseenter", () => {
-      const h = $("#tml-chart-hover");
-      if (h) h.textContent = g.dataset.tip || "";
-    });
-    g.addEventListener("click", () => {
-      const bi = Number(g.dataset.bi);
-      activeBucketIdx = activeBucketIdx === bi ? null : bi;
-      applyTmlFilter();
-    });
-  });
-  $("#tml-clear-bucket")?.addEventListener("click", () => {
-    activeBucketIdx = null;
-    applyTmlFilter();
-  });
-  $$(".tml-src-pill").forEach((b) =>
-    b.addEventListener("click", () => {
-      const sel = $("#tml-src-filter");
-      if (!sel) return;
-      sel.value = sel.value === b.dataset.src ? "all" : b.dataset.src;
-      applyTmlFilter();
-    })
-  );
-  $("#tml-text-filter")?.addEventListener("input", applyTmlFilter);
-  $("#tml-src-filter")?.addEventListener("change", applyTmlFilter);
-}
+// Super Timeline moved to static/js/timeline.js
 
 async function loadDoc(filename) {
   const host = $("#insp-doc-body");
@@ -5322,451 +5152,7 @@ function renderSummary(r) {
   });
 }
 
-async function loadCarver(filename, maxMb = 128) {
-  const host = $("#insp-carver-body");
-  if (!host || !filename) return;
-  setLoading("#subtab-carver", true, `Carving embedded files from ${filename} (up to ${maxMb} MB)...`);
-  try {
-    renderCarver(await api(`/api/carve/${encodeURIComponent(filename)}?max_mb=${maxMb}`));
-  } catch (err) {
-    host.innerHTML = `<div class="activity-block"><div class="pane-head">Raw File Carver Error</div><pre>${escapeHtml(err.message)}</pre></div>`;
-  } finally {
-    setLoading("#subtab-carver", false);
-  }
-}
-
-function renderCarver(cv) {
-  const host = $("#insp-carver-body");
-  if (!host) return;
-  if (!cv) {
-    host.innerHTML = `
-      <div class="kbn-wrap">
-        <div class="activity-block">
-          <div class="pane-head">Raw Disk / RAM File Carver (PhotoRec-Style Structural Carving)</div>
-          <div style="padding:14px;">
-            <p class="muted" style="margin:0 0 12px;line-height:1.5;">Carves structurally validated <strong>PE, ELF, PDF, ZIP/OOXML, SQLite, Windows Registry (regf), EVTX, PNG, and JPEG</strong> files directly from raw disk sectors, formatted media, or RAM dumps without needing a filesystem table.</p>
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-              <button type="button" class="btn btn-primary btn-sm" id="carve-run-btn">Run Raw File Carver (128 MB)</button>
-              <button type="button" class="btn btn-sm" id="carve-run-512-btn">Deep Carve (512 MB)</button>
-            </div>
-          </div>
-        </div>
-      </div>`;
-    $("#carve-run-btn")?.addEventListener("click", () => state.selectedSample && loadCarver(state.selectedSample, 128));
-    $("#carve-run-512-btn")?.addEventListener("click", () => state.selectedSample && loadCarver(state.selectedSample, 512));
-    return;
-  }
-
-  const s = cv.summary || {};
-  const hits = cv.hits || [];
-  const kinds = Object.entries(cv.by_kind || {});
-  const encSample = encodeURIComponent(state.selectedSample || cv.filename || "");
-
-  host.innerHTML = `
-    <div class="kbn-wrap">
-      <div class="kbn-toolbar">
-        <div class="kbn-query-row">
-          <div class="kbn-search-box">
-            <span class="kbn-search-tag">CARVER</span>
-            <input type="text" id="carve-text-filter" class="kbn-search-input" placeholder="Filter by offset, file type, detail, or SHA-256..." />
-            <span class="kbn-hits-badge mono" id="carve-hits-badge">${hits.length} carved</span>
-          </div>
-          <div class="kbn-seg-group" role="group">
-            <button type="button" class="kbn-seg-btn" id="carve-rescan-128">Scan 128 MB</button>
-            <button type="button" class="kbn-seg-btn" id="carve-rescan-512">Deep 512 MB</button>
-          </div>
-        </div>
-        <div class="kbn-filter-row">
-          <div class="kbn-seg-group" role="group">
-            <button type="button" class="kbn-sev-btn carve-kind-btn active" data-kind="all">All (${hits.length})</button>
-            ${kinds.map(([k, v]) => `<button type="button" class="kbn-sev-btn carve-kind-btn" data-kind="${escapeHtml(k)}">${escapeHtml(k)} (${v})</button>`).join("")}
-          </div>
-          <span class="kbn-scope-label mono muted">${s.scanned_mb || 0} MB / ${formatBytes(cv.file_size || 0)}</span>
-        </div>
-      </div>
-
-      <div class="activity-block kbn-table-card">
-        <div class="pane-head kbn-table-head">
-          <span>Raw File Carver — ${escapeHtml(cv.filename || "")}</span>
-          <span class="mono muted" id="carve-showing-label">Showing ${hits.length} of ${hits.length} structurally validated files</span>
-        </div>
-        ${hits.length ? `
-          <div class="kbn-table-scroll">
-            <table class="kbn-table">
-              <thead>
-                <tr>
-                  <th style="width:105px;">Offset</th>
-                  <th style="width:155px;">File Type</th>
-                  <th style="width:92px;">Size</th>
-                  <th>Structural Details</th>
-                  <th style="width:140px;">SHA-256</th>
-                  <th style="width:165px;">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${hits.map((h) => {
-                  const dlUrl = `/api/carve/${encSample}/download?offset=${h.offset_int}&size=${h.size}&name=${encodeURIComponent(h.suggested_name || "")}`;
-                  const searchTxt = `${h.offset} ${h.kind} ${h.detail} ${h.sha256} ${h.suggested_name}`.toLowerCase();
-                  return `
-                    <tr class="kbn-row sev-info carve-row" data-kind="${escapeHtml(h.kind)}" data-search="${escapeHtml(searchTxt)}">
-                      <td class="mono asm-addr" style="white-space:nowrap;">${escapeHtml(h.offset)}</td>
-                      <td><span class="kbn-src-badge">${escapeHtml(h.kind)}</span></td>
-                      <td class="mono muted" style="white-space:nowrap;">${formatBytes(h.size || 0)}</td>
-                      <td class="mono kbn-msg">${escapeHtml(h.detail || "—")}</td>
-                      <td class="mono muted carve-copy-hash" data-hash="${escapeHtml(h.sha256 || "")}" title="Click to copy SHA-256" style="cursor:pointer;white-space:nowrap;font-size:11px;">${escapeHtml((h.sha256 || "").slice(0, 14))}…</td>
-                      <td style="white-space:nowrap;">
-                        <div style="display:inline-flex;gap:5px;align-items:center;">
-                          <a class="btn-xs" href="${dlUrl}" download="${escapeHtml(h.suggested_name || "carved.bin")}" style="text-decoration:none;">Download</a>
-                          <button type="button" class="btn-xs carve-ext-btn" data-off="${h.offset_int}" data-sz="${h.size}" data-name="${escapeHtml(h.suggested_name)}">Inspect</button>
-                        </div>
-                      </td>
-                    </tr>`;
-                }).join("")}
-              </tbody>
-            </table>
-          </div>` : `<pre style="margin:0;padding:12px;">No structurally valid embedded files carved in scanned range.</pre>`}
-      </div>
-    </div>`;
-
-  let activeKind = "all";
-  const applyCarveFilter = () => {
-    const q = ($("#carve-text-filter")?.value || "").trim().toLowerCase();
-    let vis = 0;
-    $$(".carve-row").forEach((r) => {
-      const okK = activeKind === "all" || r.dataset.kind === activeKind;
-      const okQ = !q || (r.dataset.search || "").includes(q);
-      const show = okK && okQ;
-      r.classList.toggle("hidden", !show);
-      if (show) vis++;
-    });
-    const hb = $("#carve-hits-badge");
-    if (hb) hb.textContent = `${vis} carved`;
-    const sl = $("#carve-showing-label");
-    if (sl) sl.textContent = `Showing ${vis} of ${hits.length} structurally validated files`;
-  };
-
-  $("#carve-rescan-128")?.addEventListener("click", () => state.selectedSample && loadCarver(state.selectedSample, 128));
-  $("#carve-rescan-512")?.addEventListener("click", () => state.selectedSample && loadCarver(state.selectedSample, 512));
-  $("#carve-text-filter")?.addEventListener("input", applyCarveFilter);
-  $$(".carve-kind-btn").forEach((b) =>
-    b.addEventListener("click", () => {
-      activeKind = b.dataset.kind || "all";
-      $$(".carve-kind-btn").forEach((x) => x.classList.toggle("active", x === b));
-      applyCarveFilter();
-    })
-  );
-  host.querySelectorAll(".carve-copy-hash").forEach((el) =>
-    el.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      const h = el.dataset.hash || "";
-      if (h && navigator.clipboard) navigator.clipboard.writeText(h).catch(() => {});
-      showToast(`Copied SHA-256: ${h.slice(0, 24)}...`);
-    })
-  );
-  host.querySelectorAll(".carve-ext-btn").forEach((btn) =>
-    btn.addEventListener("click", async () => {
-      if (!state.selectedSample) return;
-      btn.disabled = true;
-      try {
-        const res = await api(`/api/carve/${encodeURIComponent(state.selectedSample)}/extract`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ offset: Number(btn.dataset.off), size: Number(btn.dataset.sz), suggested_name: btn.dataset.name }),
-        });
-        showToast(res.message || `Carved ${res.filename}`);
-        await loadSamples();
-        if (res.filename) selectSample(res.filename);
-      } catch (err) {
-        showToast(`Carve extract failed: ${err.message}`);
-        btn.disabled = false;
-      }
-    })
-  );
-}
-
-// ===========================================================================
-// CyberChef-Style Decoder Workbench
-// ===========================================================================
-const _DECODER_OPS = [
-  ["from_base64", "From Base64", false],
-  ["from_hex", "From Hex", false],
-  ["from_base32", "From Base32", false],
-  ["xor", "XOR / Rolling XOR (key)", true],
-  ["rc4", "RC4 Decrypt (key)", true],
-  ["zlib_decompress", "Zlib / Raw Inflate", false],
-  ["gzip_decompress", "Gzip Decompress", false],
-  ["rot13", "ROT13", false],
-  ["url_decode", "URL Decode", false],
-  ["reverse_bytes", "Reverse Bytes", false],
-  ["swap_endian16", "Swap Endian 16-bit", false],
-  ["swap_endian32", "Swap Endian 32-bit", false],
-  ["to_hex", "To Hex", false],
-  ["to_base64", "To Base64", false],
-];
-
-function renderDecoderWorkbench() {
-  const host = $("#insp-decoder-body");
-  if (!host || host.dataset.ready === "1") return;
-  host.dataset.ready = "1";
-  const recipe = [{ op: "from_base64", arg: "" }];
-  let lastOutputB64 = "";
-
-  host.innerHTML = `
-    <div class="kbn-wrap">
-      <div class="kbn-toolbar">
-        <div class="kbn-query-row" style="justify-content:space-between;">
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <span class="kbn-search-tag">DECODER</span>
-            <select id="dec-in-mode" class="kbn-select">
-              <option value="text">Input: Text / Base64</option>
-              <option value="hex">Input: Hex Bytes</option>
-              <option value="sample">Input: Selected Sample Slice</option>
-            </select>
-            <input type="text" id="dec-slice-off" class="kbn-select hidden" value="0x0" placeholder="Offset" style="width:90px !important;" />
-            <input type="number" id="dec-slice-len" class="kbn-select hidden" value="4096" placeholder="Len" style="width:90px !important;" />
-          </div>
-          <div style="display:flex;gap:6px;">
-            <button type="button" class="btn btn-sm btn-primary" id="dec-run-btn">Run Pipeline</button>
-            <button type="button" class="btn btn-sm" id="dec-dl-btn" disabled>Download</button>
-            <button type="button" class="btn btn-sm" id="dec-save-btn" disabled>Save &amp; Inspect</button>
-          </div>
-        </div>
-      </div>
-
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-        <div class="activity-block">
-          <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
-            <span>Recipe Chain (Ordered Steps)</span>
-            <div style="display:flex;gap:4px;">
-              <select id="dec-add-op" class="kbn-select" style="height:22px;">
-                ${_DECODER_OPS.map(([id, lbl]) => `<option value="${id}">${escapeHtml(lbl)}</option>`).join("")}
-              </select>
-              <button type="button" class="btn-xs" id="dec-add-btn">+ Add Step</button>
-            </div>
-          </div>
-          <div id="dec-recipe-list" style="padding:8px;display:flex;flex-direction:column;gap:6px;"></div>
-        </div>
-
-        <div class="activity-block">
-          <div class="pane-head">Raw Input Data</div>
-          <textarea id="dec-input-txt" rows="6" class="mono" placeholder="Paste Base64, Hex, XORed payload, or switch to 'Selected Sample Slice'..." style="width:100%;box-sizing:border-box;background:var(--bg);color:var(--text);border:none;padding:8px;font-size:11.5px;resize:vertical;"></textarea>
-        </div>
-      </div>
-
-      <div id="dec-output-box"></div>
-    </div>`;
-
-  const renderRecipe = () => {
-    const box = host.querySelector("#dec-recipe-list");
-    if (!box) return;
-    box.innerHTML = recipe.length
-      ? recipe.map((st, idx) => {
-          const meta = _DECODER_OPS.find((x) => x[0] === st.op) || [st.op, st.op, false];
-          return `
-            <div style="display:flex;gap:6px;align-items:center;background:var(--bg);border:1px solid var(--border);border-radius:3px;padding:4px 8px;">
-              <span class="mono muted">#${idx + 1}</span>
-              <strong class="mono" style="font-size:11.5px;">${escapeHtml(meta[1])}</strong>
-              ${meta[2] ? `<input type="text" class="dec-step-arg kbn-select" data-idx="${idx}" value="${escapeHtml(st.arg || "")}" placeholder="Key (hex e.g. 0x5A or ASCII)" style="flex:1;height:22px;" />` : `<span style="flex:1;"></span>`}
-              <button type="button" class="btn-xs dec-rm-step" data-idx="${idx}">x</button>
-            </div>`;
-        }).join("")
-      : `<div class="muted" style="font-size:11.5px;">No steps added. Use "+ Add Step" above.</div>`;
-
-    box.querySelectorAll(".dec-step-arg").forEach((inp) =>
-      inp.addEventListener("input", () => { recipe[Number(inp.dataset.idx)].arg = inp.value; })
-    );
-    box.querySelectorAll(".dec-rm-step").forEach((b) =>
-      b.addEventListener("click", () => { recipe.splice(Number(b.dataset.idx), 1); renderRecipe(); })
-    );
-  };
-
-  const runDecode = async (saveAs = "") => {
-    const mode = host.querySelector("#dec-in-mode")?.value || "text";
-    const body = { steps: recipe };
-    if (mode === "sample") {
-      if (!state.selectedSample) { showToast("Select a sample first."); return; }
-      body.sample = state.selectedSample;
-      body.offset = host.querySelector("#dec-slice-off")?.value || "0x0";
-      body.length = Number(host.querySelector("#dec-slice-len")?.value || 4096);
-    } else {
-      body.input_mode = mode;
-      body.data = host.querySelector("#dec-input-txt")?.value || "";
-    }
-    if (saveAs) body.save_as = saveAs;
-    try {
-      const res = await api("/api/decode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      lastOutputB64 = res.output_b64 || "";
-      host.querySelector("#dec-dl-btn").disabled = !lastOutputB64;
-      host.querySelector("#dec-save-btn").disabled = !lastOutputB64;
-      if (res.saved_as) {
-        showToast(`Saved decoded payload as ${res.saved_as}`);
-        await loadSamples();
-        selectSample(res.saved_as);
-        return;
-      }
-      const outBox = host.querySelector("#dec-output-box");
-      if (outBox) {
-        const magicHi = /PE\/MZ|ELF|Mach-O|PDF|ZIP|SQLite|Registry/i.test(res.magic || "");
-        outBox.innerHTML = `
-          <div class="activity-block" style="margin-bottom:8px;">
-            <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
-              <span>Pipeline Telemetry (${(res.trace || []).length - 1} steps)</span>
-              <span class="fa-badge ${magicHi ? "sev-high" : "sev-info"}">${escapeHtml(res.magic || "Binary")} · ${formatBytes(res.size || 0)} · H=${res.entropy}</span>
-            </div>
-            <table class="kbn-table">
-              <thead><tr><th>Step</th><th>Operation</th><th>Size</th><th>Entropy</th><th>Detected Magic</th></tr></thead>
-              <tbody>
-                ${(res.trace || []).map((tr) => `<tr><td class="mono muted">#${tr.step}</td><td class="mono"><strong>${escapeHtml(tr.op)}</strong>${tr.arg ? ` <span class="muted">(${escapeHtml(tr.arg)})</span>` : ""}</td><td class="mono muted">${formatBytes(tr.size)}</td><td class="mono">${tr.entropy}</td><td class="mono">${escapeHtml(tr.magic)}</td></tr>`).join("")}
-              </tbody>
-            </table>
-          </div>
-          <div class="activity-block">
-            <div class="pane-head">Decoded Output Preview (ASCII · SHA-256: ${escapeHtml((res.sha256 || "").slice(0, 20))}…)</div>
-            <pre style="margin:0;padding:10px;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-all;">${escapeHtml(res.ascii_preview || "")}</pre>
-          </div>`;
-      }
-    } catch (err) {
-      showToast(`Decode error: ${err.message}`);
-    }
-  };
-
-  host.querySelector("#dec-in-mode")?.addEventListener("change", (ev) => {
-    const isSlice = ev.target.value === "sample";
-    host.querySelector("#dec-slice-off")?.classList.toggle("hidden", !isSlice);
-    host.querySelector("#dec-slice-len")?.classList.toggle("hidden", !isSlice);
-  });
-  host.querySelector("#dec-add-btn")?.addEventListener("click", () => {
-    const op = host.querySelector("#dec-add-op")?.value || "xor";
-    recipe.push({ op, arg: "" });
-    renderRecipe();
-  });
-  host.querySelector("#dec-run-btn")?.addEventListener("click", () => runDecode(""));
-  host.querySelector("#dec-save-btn")?.addEventListener("click", () => runDecode(`decoded_${Date.now()}.bin`));
-  host.querySelector("#dec-dl-btn")?.addEventListener("click", () => {
-    if (!lastOutputB64) return;
-    const bin = atob(lastOutputB64);
-    const arr = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([arr], { type: "application/octet-stream" }));
-    a.download = "decoded_output.bin";
-    a.click();
-  });
-  renderRecipe();
-}
-
-// ===========================================================================
-// Multi-Sample Case Entity Correlation / Pivot Graph (Pure SVG)
-// ===========================================================================
-async function loadPivotGraph() {
-  const host = $("#insp-pivot-body");
-  if (!host) return;
-  setLoading("#subtab-pivot", true, "Correlating entities across workspace samples...");
-  try {
-    renderPivotGraph(await api("/api/pivot-graph"));
-  } catch (err) {
-    host.innerHTML = `<div class="activity-block"><div class="pane-head">Pivot Graph Error</div><pre>${escapeHtml(err.message)}</pre></div>`;
-  } finally {
-    setLoading("#subtab-pivot", false);
-  }
-}
-
-function renderPivotGraph(pg) {
-  const host = $("#insp-pivot-body");
-  if (!host) return;
-  if (!pg) {
-    host.innerHTML = `
-      <div class="kbn-wrap">
-        <div class="activity-block">
-          <div class="pane-head">Multi-Sample Case Entity Correlation / Pivot Graph</div>
-          <div style="padding:14px;">
-            <p class="muted" style="margin:0 0 12px;line-height:1.5;">Automatically correlates all samples across <code>uploads/</code> and <code>exefiles/</code> by shared <strong>IPs, Domains, PE Rich Header MD5, Imphash, and CTPH Fuzzy Similarity (&ge;55%)</strong> into an interactive SVG Pivot Graph.</p>
-            <button type="button" class="btn btn-primary btn-sm" id="pivot-run-btn">Build Case Pivot Graph</button>
-          </div>
-        </div>
-      </div>`;
-    $("#pivot-run-btn")?.addEventListener("click", loadPivotGraph);
-    return;
-  }
-
-  const s = pg.summary || {};
-  const nodes = pg.nodes || [];
-  const edges = pg.edges || [];
-  const W = 900, H = 340, cx = W / 2, cy = H / 2;
-  const sampleNodes = nodes.filter((n) => n.kind === "sample");
-  const entNodes = nodes.filter((n) => n.kind !== "sample");
-  const pos = {};
-  sampleNodes.forEach((n, i) => {
-    const ang = (2 * Math.PI * i) / Math.max(1, sampleNodes.length);
-    pos[n.id] = { x: cx + Math.cos(ang) * 145, y: cy + Math.sin(ang) * 110 };
-  });
-  entNodes.forEach((n, i) => {
-    const ang = (2 * Math.PI * i) / Math.max(1, entNodes.length);
-    pos[n.id] = { x: cx + Math.cos(ang) * 330, y: cy + Math.sin(ang) * 140 };
-  });
-
-  const colorMap = { sample: "#3b82f6", ip: "#ef4444", domain: "#f59e0b", rich_md5: "#10b981", imphash: "#a78bfa" };
-  const edgesSvg = edges.map((e) => {
-    const a = pos[e.source], b = pos[e.target];
-    if (!a || !b) return "";
-    const isFuzzy = String(e.relation || "").startsWith("fuzzy_");
-    return `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${isFuzzy ? "#f472b6" : "rgba(148,163,184,0.35)"}" stroke-width="${isFuzzy ? 1.8 : 1.1}" ${isFuzzy ? 'stroke-dasharray="4,3"' : ""} />`;
-  }).join("");
-
-  const nodesSvg = nodes.map((n) => {
-    const p = pos[n.id];
-    if (!p) return "";
-    const col = colorMap[n.kind] || "#94a3b8";
-    const r = n.kind === "sample" ? 10 : 7;
-    return `
-      <g class="pivot-node" data-kind="${escapeHtml(n.kind)}" data-sample="${escapeHtml(n.full_name || "")}" style="cursor:${n.kind === "sample" ? "pointer" : "default"};">
-        <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${r}" fill="${col}" stroke="#0f1117" stroke-width="2" />
-        <text x="${p.x.toFixed(1)}" y="${(p.y + r + 11).toFixed(1)}" text-anchor="middle" fill="#cbd5e1" font-size="9.5" font-family="var(--mono)">${escapeHtml(n.label)}</text>
-      </g>`;
-  }).join("");
-
-  host.innerHTML = `
-    <div class="kbn-wrap">
-      <div class="activity-block">
-        <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;">
-          <span>Case Entity Correlation Graph (${s.sample_count || 0} samples · ${s.shared_entity_count || 0} shared IOCs · ${s.fuzzy_links || 0} fuzzy variant links)</span>
-          <button type="button" class="btn-xs" id="pivot-refresh-btn">Refresh Graph</button>
-        </div>
-        <div class="tml-chart-wrap" style="padding:8px;">
-          <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:340px;display:block;">
-            ${edgesSvg}
-            ${nodesSvg}
-          </svg>
-        </div>
-        <div class="tml-legend-bar">
-          <span class="tml-leg-item"><i style="background:#3b82f6;"></i>Sample (click to open)</span>
-          <span class="tml-leg-item"><i style="background:#ef4444;"></i>Shared IP</span>
-          <span class="tml-leg-item"><i style="background:#f59e0b;"></i>Shared Domain</span>
-          <span class="tml-leg-item"><i style="background:#10b981;"></i>Rich Header MD5</span>
-          <span class="tml-leg-item"><i style="background:#a78bfa;"></i>Imphash</span>
-          <span class="tml-leg-item"><i style="background:#f472b6;"></i>CTPH Fuzzy &ge;55%</span>
-        </div>
-      </div>
-      ${pg.shared_entities?.length ? `
-        <div class="activity-block">
-          <div class="pane-head">Shared Cross-Sample Indicators (${pg.shared_entities.length})</div>
-          <table class="kbn-table">
-            <thead><tr><th>Type</th><th>Indicator / Fingerprint</th><th>Linked Samples</th></tr></thead>
-            <tbody>
-              ${pg.shared_entities.map((se) => `<tr><td><span class="kbn-src-badge">${escapeHtml(se.kind)}</span></td><td class="mono">${escapeHtml(se.value)}</td><td class="mono">${se.sample_count}</td></tr>`).join("")}
-            </tbody>
-          </table>
-        </div>` : ""}
-    </div>`;
-
-  $("#pivot-refresh-btn")?.addEventListener("click", loadPivotGraph);
-  host.querySelectorAll(".pivot-node[data-kind='sample']").forEach((g) =>
-    g.addEventListener("click", () => {
-      const fn = g.dataset.sample;
-      if (fn) selectSample(fn);
-    })
-  );
-}
+// Raw File Carver, Decoder Workbench & Pivot Graph moved to static/js/workbench_dfir.js
 
 function renderSignatures(r) {
   const blocks = [];
