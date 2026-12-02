@@ -94,4 +94,27 @@ func TestPeerCryptoTLSAndLocalInspect(t *testing.T) {
 	if err != nil || res["magic"] != "PE / Windows Executable (MZ)" {
 		t.Fatalf("inspectLocalFile failed: err=%v res=%v", err, res)
 	}
+
+	// Hardening: IP/CIDR allowlist & brute-force lockout
+	ips, cidrs, err := parseAllowlist("127.0.0.1, 10.0.0.0/24")
+	if err != nil {
+		t.Fatalf("parseAllowlist failed: %v", err)
+	}
+	ps := &peerServer{allowedIPs: ips, allowedCIDRs: cidrs, authFails: map[string]*authFailState{}}
+	if !ps.checkIPAllowed("127.0.0.1:5555") || !ps.checkIPAllowed("10.0.0.42:9999") {
+		t.Fatal("expected allowlisted IPs to pass")
+	}
+	if ps.checkIPAllowed("192.168.99.5:1234") {
+		t.Fatal("expected non-allowlisted IP to be blocked")
+	}
+	for i := 0; i < maxAuthFailures; i++ {
+		ps.recordAuthFailure("10.0.0.42:9999")
+	}
+	if !ps.isIPLocked("10.0.0.42:9999") {
+		t.Fatal("expected IP to be locked after maxAuthFailures")
+	}
+	ps.recordAuthSuccess("10.0.0.42:9999")
+	if ps.isIPLocked("10.0.0.42:9999") {
+		t.Fatal("expected auth success to clear lockout")
+	}
 }

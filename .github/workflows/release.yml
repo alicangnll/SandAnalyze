@@ -1,0 +1,36 @@
+name: Build & Publish SandAcquire Release Assets
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "[0-9]+.[0-9]+*"
+
+permissions:
+  contents: write
+
+jobs:
+  release-sandacquire:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Test & Cross-Compile All 6 Platform Binaries
+        working-directory: tools/sandacquire
+        run: |
+          go test -v ./...
+          chmod +x build.sh
+          ./build.sh
+
+      - name: Upload Binaries to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            tools/sandacquire/dist/sandacquire-*
+            tools/sandacquire/dist/SHA256SUMS.txt
+          generate_release_notes: true

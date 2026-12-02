@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.0.0"
+const appVersion = "2.2.0"
 
 // DeviceInfo describes a discoverable disk, partition, or memory source.
 type DeviceInfo struct {
@@ -77,6 +77,8 @@ func main() {
 	peerFlag := flag.Bool("peer", false, "Start TLS 1.2/1.3 + AES-256-GCM encrypted peer server for remote SandAnalyze control")
 	peerListenFlag := flag.String("peer-listen", "0.0.0.0:8766", "Listen address for encrypted peer server (default: 0.0.0.0:8766)")
 	peerKeyFlag := flag.String("peer-key", "", "Optional 64-hex AES-256-GCM pairing key (auto-generated if empty)")
+	peerAllowFlag := flag.String("peer-allow", "", "Optional comma-separated IP/CIDR allowlist for peer server (e.g. 127.0.0.1,192.168.1.0/24)")
+	peerTTLFlag := flag.Int("peer-ttl", 0, "Optional idle auto-shutdown timeout in minutes for peer server (0 = disabled)")
 	checkUpdateFlag := flag.Bool("check-update", false, "Check GitHub for newer SandAnalyze / SandAcquire releases")
 	listFlag := flag.Bool("list", false, "List available disks, partitions, and memory sources on this host")
 	jsonFlag := flag.Bool("json", false, "Output -list results as JSON")
@@ -128,7 +130,7 @@ func main() {
 	}
 
 	if *peerFlag && !*guiFlag {
-		info, err := globalPeer.Start(*peerListenFlag, *peerKeyFlag)
+		info, err := globalPeer.Start(*peerListenFlag, *peerKeyFlag, *peerAllowFlag, *peerTTLFlag)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "[!] Peer server failed: %v\n", err)
 			os.Exit(1)
@@ -150,7 +152,7 @@ func main() {
 	// Launch Desktop GUI when -gui is specified OR when double-clicked with no CLI arguments
 	if *guiFlag || (len(os.Args) == 1 && !*listFlag && strings.TrimSpace(*modeFlag) == "") {
 		if *peerFlag {
-			if _, err := globalPeer.Start(*peerListenFlag, *peerKeyFlag); err != nil {
+			if _, err := globalPeer.Start(*peerListenFlag, *peerKeyFlag, *peerAllowFlag, *peerTTLFlag); err != nil {
 				fmt.Fprintf(os.Stderr, "[!] Peer server warning: %v\n", err)
 			}
 		}

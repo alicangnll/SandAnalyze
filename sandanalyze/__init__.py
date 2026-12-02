@@ -6,4 +6,4 @@ import sys
 sys.dont_write_bytecode = True
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"

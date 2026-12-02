@@ -118,9 +118,11 @@ func startDesktopUI(listenAddr string, openBrowser bool) error {
 		var req struct {
 			ListenAddr string `json:"listen_addr"`
 			KeyHex     string `json:"key_hex"`
+			AllowedIPs string `json:"allowed_ips"`
+			IdleTTLMin int    `json:"idle_ttl_min"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		info, err := globalPeer.Start(req.ListenAddr, req.KeyHex)
+		info, err := globalPeer.Start(req.ListenAddr, req.KeyHex, req.AllowedIPs, req.IdleTTLMin)
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return

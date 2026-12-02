@@ -43,3 +43,5 @@ Thumbs.db
 .vscode/
 .idea/
 annotations/
+cases/*_audit.jsonl
+tools/sandacquire/dist/

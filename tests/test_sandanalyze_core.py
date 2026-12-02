@@ -378,6 +378,50 @@ class TestInlineDisasmAndWebSecurity(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertIn("peers", json.loads(r.data))
 
+    def test_pcap_analyzer_ja3_dns_http(self) -> None:
+        from sandanalyze.pcap_analyzer import analyze_pcap_file
+
+        def _eth_ipv4(proto: int, src: bytes, dst: bytes, l4: bytes) -> bytes:
+            eth = b"\x00" * 12 + b"\x08\x00"
+            ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(l4), 1, 0, 64, proto, 0, src, dst)
+            return eth + ip + l4
+
+        def _tcp(sp: int, dp: int, payload: bytes) -> bytes:
+            return struct.pack("!HHIIBBHHH", sp, dp, 1, 0, 0x50, 0x18, 65535, 0, 0) + payload
+
+        def _udp(sp: int, dp: int, payload: bytes) -> bytes:
+            return struct.pack("!HHHH", sp, dp, 8 + len(payload), 0) + payload
+
+        # 1. TLS ClientHello with SNI="c2.example.invalid"
+        sni_host = b"c2.example.invalid"
+        sni_ext = struct.pack("!HHH", 0x0000, len(sni_host) + 5, len(sni_host) + 3) + b"\x00" + struct.pack("!H", len(sni_host)) + sni_host
+        body = struct.pack("!H", 0x0303) + b"\x11" * 32 + b"\x00" + struct.pack("!HH", 2, 0x1301) + b"\x01\x00" + struct.pack("!H", len(sni_ext)) + sni_ext
+        hs = b"\x01" + len(body).to_bytes(3, "big") + body
+        tls_rec = struct.pack("!BHH", 0x16, 0x0301, len(hs)) + hs
+        pkt1 = _eth_ipv4(6, b"\x0a\x00\x00\x02", b"\xcb\x00\x71\x2a", _tcp(51234, 443, tls_rec))
+
+        # 2. DNS query for c2.example.invalid
+        dns_q = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0) + b"\x02c2\x07example\x07invalid\x00" + struct.pack("!HH", 1, 1)
+        pkt2 = _eth_ipv4(17, b"\x0a\x00\x00\x02", b"\x08\x08\x08\x08", _udp(53000, 53, dns_q))
+
+        # 3. Cleartext HTTP GET
+        http_req = b"GET /stage2.bin HTTP/1.1\r\nHost: drop.example.invalid\r\nUser-Agent: TestAgent/1.0\r\n\r\n"
+        pkt3 = _eth_ipv4(6, b"\x0a\x00\x00\x02", b"\xcb\x00\x71\x2b", _tcp(51235, 80, http_req))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "sample.pcap")
+            with open(p, "wb") as f:
+                f.write(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1))
+                for idx, pkt in enumerate((pkt1, pkt2, pkt3), start=1):
+                    f.write(struct.pack("<IIII", 1700000000 + idx, 0, len(pkt), len(pkt)) + pkt)
+            res = analyze_pcap_file(p)
+            self.assertEqual(res["format"], "PCAP")
+            self.assertEqual(res["summary"]["packet_count"], 3)
+            self.assertEqual(res["tls"][0]["sni"], "c2.example.invalid")
+            self.assertEqual(len(res["tls"][0]["ja3"]), 32)
+            self.assertEqual(res["dns"][0]["qname"], "c2.example.invalid")
+            self.assertEqual(res["http"][0]["host"], "drop.example.invalid")
+
 
 if __name__ == "__main__":
     unittest.main()

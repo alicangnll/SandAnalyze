@@ -2073,6 +2073,7 @@ def inspect_binary(path: str) -> dict[str, Any]:
         elif pcap_det["is_pcap"]:
             pc = analyze_pcap_file(path)
             result["pcap_info"] = pc
+            result["pcap_analysis"] = pc
             result["format"] = pc["format"]
             result["arch"] = "Network Capture (PCAP)"
             result["platform_hint"] = "network"

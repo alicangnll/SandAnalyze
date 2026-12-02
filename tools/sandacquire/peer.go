@@ -31,30 +31,155 @@ import (
 	"time"
 )
 
-const peerAAD = "sandacquire-peer-v1"
+const (
+	peerAAD         = "sandacquire-peer-v1"
+	maxAuthFailures = 5
+	authLockoutDur  = 5 * time.Minute
+)
 
 // PeerInfo holds runtime pairing credentials & status for the TLS + AES-256-GCM peer server.
 type PeerInfo struct {
-	Running     bool   `json:"running"`
-	ListenAddr  string `json:"listen_addr"`
-	URL         string `json:"url"`
-	KeyHex      string `json:"key_hex"`
-	TLSFP       string `json:"tls_fingerprint"`
-	Hostname    string `json:"hostname"`
-	OS          string `json:"os"`
-	Arch        string `json:"arch"`
-	Version     string `json:"version"`
+	Running    bool   `json:"running"`
+	ListenAddr string `json:"listen_addr"`
+	URL        string `json:"url"`
+	KeyHex     string `json:"key_hex"`
+	TLSFP      string `json:"tls_fingerprint"`
+	AllowedIPs string `json:"allowed_ips,omitempty"`
+	IdleTTLMin int    `json:"idle_ttl_min,omitempty"`
+	Hostname   string `json:"hostname"`
+	OS         string `json:"os"`
+	Arch       string `json:"arch"`
+	Version    string `json:"version"`
+}
+
+type authFailState struct {
+	count       int
+	lockedUntil time.Time
 }
 
 type peerServer struct {
-	mu      sync.RWMutex
-	running bool
-	srv     *http.Server
-	key     []byte
-	info    PeerInfo
+	mu           sync.RWMutex
+	running      bool
+	srv          *http.Server
+	key          []byte
+	info         PeerInfo
+	allowedIPs   []net.IP
+	allowedCIDRs []*net.IPNet
+	authFails    map[string]*authFailState
+	lastActivity time.Time
+	stopCh       chan struct{}
 }
 
-var globalPeer = &peerServer{}
+var globalPeer = &peerServer{
+	authFails: map[string]*authFailState{},
+}
+
+func parseAllowlist(spec string) ([]net.IP, []*net.IPNet, error) {
+	var ips []net.IP
+	var cidrs []*net.IPNet
+	for _, raw := range strings.Split(spec, ",") {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if strings.Contains(s, "/") {
+			_, ipnet, err := net.ParseCIDR(s)
+			if err != nil {
+				return nil, nil, fmt.Errorf("invalid CIDR %q: %w", s, err)
+			}
+			cidrs = append(cidrs, ipnet)
+		} else {
+			ip := net.ParseIP(s)
+			if ip == nil {
+				return nil, nil, fmt.Errorf("invalid IP %q", s)
+			}
+			ips = append(ips, ip)
+		}
+	}
+	return ips, cidrs, nil
+}
+
+func clientIPFromAddr(remoteAddr string) string {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		return strings.TrimSpace(remoteAddr)
+	}
+	return host
+}
+
+func (p *peerServer) checkIPAllowed(remoteAddr string) bool {
+	p.mu.RLock()
+	ips := p.allowedIPs
+	cidrs := p.allowedCIDRs
+	p.mu.RUnlock()
+	if len(ips) == 0 && len(cidrs) == 0 {
+		return true
+	}
+	ip := net.ParseIP(clientIPFromAddr(remoteAddr))
+	if ip == nil {
+		return false
+	}
+	for _, a := range ips {
+		if a.Equal(ip) {
+			return true
+		}
+	}
+	for _, c := range cidrs {
+		if c.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *peerServer) isIPLocked(remoteAddr string) bool {
+	ip := clientIPFromAddr(remoteAddr)
+	p.mu.RLock()
+	st := p.authFails[ip]
+	p.mu.RUnlock()
+	return st != nil && time.Now().Before(st.lockedUntil)
+}
+
+func (p *peerServer) recordAuthFailure(remoteAddr string) {
+	ip := clientIPFromAddr(remoteAddr)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.authFails == nil {
+		p.authFails = map[string]*authFailState{}
+	}
+	st := p.authFails[ip]
+	if st == nil {
+		st = &authFailState{}
+		p.authFails[ip] = st
+	}
+	st.count++
+	if st.count >= maxAuthFailures {
+		st.lockedUntil = time.Now().Add(authLockoutDur)
+		st.count = 0
+	}
+}
+
+func (p *peerServer) recordAuthSuccess(remoteAddr string) {
+	ip := clientIPFromAddr(remoteAddr)
+	p.mu.Lock()
+	delete(p.authFails, ip)
+	p.lastActivity = time.Now()
+	p.mu.Unlock()
+}
+
+func (p *peerServer) guard(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !p.checkIPAllowed(r.RemoteAddr) {
+			http.Error(w, "forbidden: IP not in allowlist", http.StatusForbidden)
+			return
+		}
+		if p.isIPLocked(r.RemoteAddr) {
+			http.Error(w, "too many failed auth attempts; locked temporarily", http.StatusTooManyRequests)
+			return
+		}
+		next(w, r)
+	}
+}
 
 func (p *peerServer) Info() PeerInfo {
 	p.mu.RLock()
@@ -157,8 +282,10 @@ func (p *peerServer) decodeEncryptedJSON(r *http.Request, dst any) error {
 	}
 	plain, err := aesGCMDecrypt(p.key, raw)
 	if err != nil {
+		p.recordAuthFailure(r.RemoteAddr)
 		return fmt.Errorf("AES-256-GCM authentication failed")
 	}
+	p.recordAuthSuccess(r.RemoteAddr)
 	if dst == nil || len(plain) == 0 {
 		return nil
 	}
@@ -198,7 +325,7 @@ func detectPreferredIP() string {
 	return "127.0.0.1"
 }
 
-func (p *peerServer) Start(listenAddr, keyHex string) (PeerInfo, error) {
+func (p *peerServer) Start(listenAddr, keyHex, allowedSpec string, idleTTLMin int) (PeerInfo, error) {
 	p.mu.Lock()
 	if p.running {
 		info := p.info
@@ -206,6 +333,11 @@ func (p *peerServer) Start(listenAddr, keyHex string) (PeerInfo, error) {
 		return info, nil
 	}
 	p.mu.Unlock()
+
+	ips, cidrs, err := parseAllowlist(allowedSpec)
+	if err != nil {
+		return PeerInfo{}, err
+	}
 
 	if strings.TrimSpace(listenAddr) == "" {
 		listenAddr = "0.0.0.0:8766"
@@ -256,6 +388,8 @@ func (p *peerServer) Start(listenAddr, keyHex string) (PeerInfo, error) {
 		URL:        fmt.Sprintf("https://%s:%s", dispHost, port),
 		KeyHex:     keyHex,
 		TLSFP:      fp,
+		AllowedIPs: strings.TrimSpace(allowedSpec),
+		IdleTTLMin: idleTTLMin,
 		Hostname:   host,
 		OS:         runtime.GOOS,
 		Arch:       runtime.GOARCH,
@@ -263,9 +397,15 @@ func (p *peerServer) Start(listenAddr, keyHex string) (PeerInfo, error) {
 	}
 
 	mux := http.NewServeMux()
+	stopCh := make(chan struct{})
 	p.mu.Lock()
 	p.key = key
 	p.info = info
+	p.allowedIPs = ips
+	p.allowedCIDRs = cidrs
+	p.authFails = map[string]*authFailState{}
+	p.lastActivity = time.Now()
+	p.stopCh = stopCh
 	p.running = true
 	p.mu.Unlock()
 
@@ -275,6 +415,31 @@ func (p *peerServer) Start(listenAddr, keyHex string) (PeerInfo, error) {
 	p.mu.Lock()
 	p.srv = srv
 	p.mu.Unlock()
+
+	if idleTTLMin > 0 {
+		go func(ttl time.Duration, ch chan struct{}) {
+			t := time.NewTicker(30 * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-ch:
+					return
+				case <-t.C:
+					p.mu.RLock()
+					idle := time.Since(p.lastActivity)
+					running := p.running
+					p.mu.RUnlock()
+					if !running {
+						return
+					}
+					if idle >= ttl {
+						p.Stop()
+						return
+					}
+				}
+			}
+		}(time.Duration(idleTTLMin)*time.Minute, stopCh)
+	}
 
 	go func() {
 		_ = srv.Serve(tlsLn)
@@ -290,9 +455,14 @@ func (p *peerServer) Start(listenAddr, keyHex string) (PeerInfo, error) {
 func (p *peerServer) Stop() {
 	p.mu.Lock()
 	srv := p.srv
+	ch := p.stopCh
+	p.stopCh = nil
 	p.running = false
 	p.info.Running = false
 	p.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
 	if srv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -301,7 +471,7 @@ func (p *peerServer) Stop() {
 }
 
 func (p *peerServer) registerRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("/peer/v1/ping", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/peer/v1/ping", p.guard(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "POST required", 405)
 			return
@@ -323,9 +493,9 @@ func (p *peerServer) registerRoutes(mux *http.ServeMux) {
 			"tls_fp":     info.TLSFP,
 			"active_job": globalJob.Get(),
 		})
-	})
+	}))
 
-	mux.HandleFunc("/peer/v1/devices", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/peer/v1/devices", p.guard(func(w http.ResponseWriter, r *http.Request) {
 		if err := p.decodeEncryptedJSON(r, nil); err != nil {
 			http.Error(w, "unauthorized", 401)
 			return
@@ -334,9 +504,9 @@ func (p *peerServer) registerRoutes(mux *http.ServeMux) {
 			"disks":  listDiskSources(),
 			"memory": listMemorySources(),
 		})
-	})
+	}))
 
-	mux.HandleFunc("/peer/v1/fs/list", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/peer/v1/fs/list", p.guard(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Path string `json:"path"`
 		}
@@ -397,10 +567,10 @@ func (p *peerServer) registerRoutes(mux *http.ServeMux) {
 			"parent":  parent,
 			"entries": out,
 		})
-	})
+	}))
 
 	// Local triage on endpoint without transferring multi-GB file over network
-	mux.HandleFunc("/peer/v1/fs/inspect", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/peer/v1/fs/inspect", p.guard(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Path string `json:"path"`
 		}
@@ -414,10 +584,10 @@ func (p *peerServer) registerRoutes(mux *http.ServeMux) {
 			return
 		}
 		p.writeEncryptedJSON(w, 200, res)
-	})
+	}))
 
 	// Encrypted framed streaming pull: [4B big-endian frame len][AES-256-GCM(nonce||ct||tag)]... [4B 0x00000000 EOF]
-	mux.HandleFunc("/peer/v1/fs/pull", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/peer/v1/fs/pull", p.guard(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Path  string `json:"path"`
 			MaxMB int64  `json:"max_mb"`
@@ -476,9 +646,9 @@ func (p *peerServer) registerRoutes(mux *http.ServeMux) {
 		// EOF frame marker (0 length)
 		binary.BigEndian.PutUint32(lenBuf[:], 0)
 		_, _ = w.Write(lenBuf[:])
-	})
+	}))
 
-	mux.HandleFunc("/peer/v1/acquire", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/peer/v1/acquire", p.guard(func(w http.ResponseWriter, r *http.Request) {
 		var req acquireReq
 		if err := p.decodeEncryptedJSON(r, &req); err != nil {
 			http.Error(w, "unauthorized", 401)
@@ -490,15 +660,15 @@ func (p *peerServer) registerRoutes(mux *http.ServeMux) {
 			return
 		}
 		p.writeEncryptedJSON(w, 202, map[string]any{"ok": true, "job": st})
-	})
+	}))
 
-	mux.HandleFunc("/peer/v1/job", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/peer/v1/job", p.guard(func(w http.ResponseWriter, r *http.Request) {
 		if err := p.decodeEncryptedJSON(r, nil); err != nil {
 			http.Error(w, "unauthorized", 401)
 			return
 		}
 		p.writeEncryptedJSON(w, 200, map[string]any{"ok": true, "job": globalJob.Get()})
-	})
+	}))
 }
 
 func inspectLocalFile(path string) (map[string]any, error) {

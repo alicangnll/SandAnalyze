@@ -39,3 +39,12 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           python3 -B -m unittest discover -s tests -v
+
+      - name: Set up Go & Test SandAcquire
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Run SandAcquire Go Unit Tests
+        working-directory: tools/sandacquire
+        run: go test -v ./...
