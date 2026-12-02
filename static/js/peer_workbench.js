@@ -606,7 +606,7 @@
             <div style="padding:10px;display:grid;grid-template-columns:1fr 120px 130px auto;gap:8px;align-items:end;">
               <div><label class="rh-meta-k">Interface</label><input id="rnet-iface" type="text" value="${peer.os === "darwin" ? "en0" : "any"}" style="width:100%;height:28px;padding:0 8px;font-family:var(--mono);font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:3px;" /></div>
               <div><label class="rh-meta-k">Duration (sec)</label><select id="rnet-dur" class="kbn-select" style="width:100%;height:28px;"><option value="5">5 sec</option><option value="10" selected>10 sec</option><option value="30">30 sec</option><option value="60">60 sec</option></select></div>
-              <div><label class="rh-meta-k">Max Packets</label><select id="rnet-maxp" class="kbn-select" style="width:100%;height:28px;"><option value="1000">1,000</option><option value="3000" selected>3,000</option><option value="10000">10,000</option></select></div>
+              <div><label class="rh-meta-k">Max Packets</label><select id="rnet-maxp" class="kbn-select" style="width:100%;height:28px;"><option value="1000">1,000</option><option value="3000" selected>3,000</option><option value="10000">10,000</option><option value="0">Unlimited</option></select></div>
               <button type="button" class="btn btn-sm btn-primary" id="rnet-start-btn" style="height:28px;">Capture PCAP</button>
             </div>
           </div>
@@ -636,7 +636,8 @@
           const rbox = body.querySelector("#rnet-result-box");
           const iface = body.querySelector("#rnet-iface").value.trim() || "any";
           const dur = Number(body.querySelector("#rnet-dur").value) || 10;
-          const maxp = Number(body.querySelector("#rnet-maxp").value) || 3000;
+          const rawMaxp = Number(body.querySelector("#rnet-maxp").value);
+          const maxp = Number.isFinite(rawMaxp) && rawMaxp >= 0 ? rawMaxp : 3000;
           b.disabled = true;
           b.textContent = "Capturing...";
           let elapsed = 0;

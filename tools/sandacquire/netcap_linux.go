@@ -32,7 +32,7 @@ func capturePlatformPCAP(iface string, durationSec, maxPackets int) ([]byte, str
 	deadline := time.Now().Add(time.Duration(durationSec) * time.Second)
 	count := 0
 
-	for time.Now().Before(deadline) && count < maxPackets && out.Len() < maxRemotePCAPBytes {
+	for time.Now().Before(deadline) && (maxPackets == 0 || count < maxPackets) && out.Len() < maxRemotePCAPBytes {
 		n, _, rerr := syscall.Recvfrom(fd, pktBuf, 0)
 		if rerr != nil {
 			continue

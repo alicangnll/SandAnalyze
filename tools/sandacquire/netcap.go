@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const maxRemotePCAPBytes = 12 * 1024 * 1024 // 12 MiB cap for encrypted RPC upload
+const maxRemotePCAPBytes = 32 * 1024 * 1024 // 32 MiB cap for encrypted RPC upload
 
 // listNetworkInterfaces returns active interfaces and their IPv4/IPv6 addresses.
 func listNetworkInterfaces() []map[string]any {
@@ -112,8 +112,11 @@ func runRemotePCAPCapture(iface string, durationSec, maxPackets int) map[string]
 	if durationSec > 120 {
 		durationSec = 120
 	}
-	if maxPackets <= 0 || maxPackets > 25000 {
-		maxPackets = 3000
+	if maxPackets < 0 {
+		maxPackets = 0
+	}
+	if maxPackets > 500000 {
+		maxPackets = 500000
 	}
 	iface = strings.TrimSpace(iface)
 	if iface == "" {
