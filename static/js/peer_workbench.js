@@ -271,57 +271,101 @@
         );
 
         const openRemoteProcPicker = async () => {
-          const pbox = body.querySelector("#ra-proc-picker-box");
-          if (!pbox) return;
           setRaMode("mem");
-          pbox.innerHTML = `<div class="ui-loading-box" style="max-width:none;width:100%;"><div class="ui-loading-top"><span class="ui-spinner"></span><span class="ui-loading-label">Listing live processes on ${_esc(peer.name)}...</span></div></div>`;
-          try {
-            const pr = await _peerCall(peer, "procs", {});
-            const list = pr.processes || [];
-            pbox.innerHTML = `
-              <div class="activity-block kbn-table-card" style="margin:0;">
-                <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <span>Live Processes on ${_esc(peer.name)} (${list.length} · click any row to select PID)</span>
-                  <div style="display:flex;gap:6px;align-items:center;">
-                    <input id="ra-proc-filter" type="text" class="kbn-search-input" placeholder="Filter PID, name, user..." style="width:170px;height:22px;padding:1px 6px;background:var(--bg);border:1px solid var(--border);border-radius:3px;" />
-                    <button type="button" class="btn-xs" id="ra-proc-close">Hide</button>
-                  </div>
+          document.querySelectorAll(".ra-proc-modal-backdrop").forEach((el) => el.remove());
+          const pModal = document.createElement("div");
+          pModal.className = "ui-modal-backdrop ra-proc-modal-backdrop";
+          pModal.style.zIndex = "10010";
+          pModal.innerHTML = `
+            <div class="ui-modal" style="width:min(860px,calc(100vw - 36px));max-height:82vh;" role="dialog" aria-modal="true">
+              <div class="ui-modal-head" style="height:38px;padding:0 12px;">
+                <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                  <span class="ui-modal-title mono">Live Processes on ${_esc(peer.name)}</span>
+                  <span class="kbn-hits-badge" id="ra-proc-cnt">Loading...</span>
                 </div>
-                <div class="kbn-table-scroll" style="max-height:220px;">
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <input id="ra-proc-filter" type="text" class="kbn-search-input" placeholder="Filter PID, name, user..." style="width:190px;height:24px;padding:2px 8px;background:var(--bg);border:1px solid var(--border);border-radius:3px;" />
+                  <button type="button" class="btn-xs" id="ra-proc-refresh">Refresh</button>
+                  <button type="button" class="btn-xs" id="ra-proc-close">Close</button>
+                </div>
+              </div>
+              <div class="ui-modal-body" id="ra-proc-body" style="padding:0;overflow:auto;min-height:260px;">
+                <div style="padding:14px;">
+                  <div class="ui-loading-box" style="max-width:none;width:100%;"><div class="ui-loading-top"><span class="ui-spinner"></span><span class="ui-loading-label">Listing live processes on ${_esc(peer.name)}...</span></div></div>
+                </div>
+              </div>
+            </div>`;
+          document.body.appendChild(pModal);
+
+          const onKey = (e) => { if (e.key === "Escape") closeProcModal(); };
+          const closeProcModal = () => {
+            document.removeEventListener("keydown", onKey);
+            pModal.remove();
+          };
+          document.addEventListener("keydown", onKey);
+          pModal.querySelector("#ra-proc-close")?.addEventListener("click", closeProcModal);
+          pModal.addEventListener("click", (e) => { if (e.target === pModal) closeProcModal(); });
+
+          const loadProcs = async () => {
+            const pBody = pModal.querySelector("#ra-proc-body");
+            const cntEl = pModal.querySelector("#ra-proc-cnt");
+            pBody.innerHTML = `<div style="padding:14px;"><div class="ui-loading-box" style="max-width:none;width:100%;"><div class="ui-loading-top"><span class="ui-spinner"></span><span class="ui-loading-label">Listing live processes on ${_esc(peer.name)}...</span></div></div></div>`;
+            try {
+              const pr = await _peerCall(peer, "procs", {});
+              const list = pr.processes || [];
+              if (cntEl) cntEl.textContent = `${list.length} procs`;
+              pBody.innerHTML = `
+                <div class="kbn-table-scroll" style="max-height:66vh;">
                   <table class="kbn-table">
-                    <thead><tr><th style="width:72px;">PID</th><th style="width:175px;">Process</th><th style="width:95px;">User</th><th style="width:88px;">RSS</th><th>Command</th></tr></thead>
+                    <thead><tr><th style="width:74px;">PID</th><th style="width:185px;">Process</th><th style="width:100px;">User</th><th style="width:92px;">RSS</th><th>Command</th></tr></thead>
                     <tbody>
                       ${list.map((p) => {
                         const sb = `${p.pid} ${p.name} ${p.user || ""} ${p.cmd || ""}`.toLowerCase();
                         return `
-                          <tr class="kbn-row sev-info ra-proc-row" data-pid="${p.pid}" data-name="${_esc(p.name)}" data-search="${_esc(sb)}" style="cursor:pointer;">
+                          <tr class="kbn-row sev-info ra-proc-row" data-pid="${p.pid}" data-name="${_esc(p.name)}" data-search="${_esc(sb)}" style="cursor:pointer;" title="Click to select pid:${p.pid}">
                             <td><span class="kbn-src-badge">${p.pid}</span></td>
                             <td class="mono" style="font-weight:600;">${_esc(p.name)}</td>
                             <td class="mono muted" style="font-size:11px;">${_esc(p.user || "—")}</td>
                             <td class="mono muted" style="font-size:11px;">${p.rss_kb ? _fmtB(p.rss_kb * 1024) : "—"}</td>
-                            <td class="mono muted" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px;" title="${_esc(p.cmd || "")}">${_esc(p.cmd || "—")}</td>
+                            <td class="mono muted" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:320px;" title="${_esc(p.cmd || "")}">${_esc(p.cmd || "—")}</td>
                           </tr>`;
                       }).join("")}
                     </tbody>
                   </table>
-                </div>
-              </div>`;
-            pbox.querySelector("#ra-proc-close")?.addEventListener("click", () => { pbox.innerHTML = ""; });
-            pbox.querySelector("#ra-proc-filter")?.addEventListener("input", (ev) => {
-              const q = (ev.target.value || "").trim().toLowerCase();
-              pbox.querySelectorAll(".ra-proc-row").forEach((r) => r.classList.toggle("hidden", Boolean(q && !r.dataset.search.includes(q))));
+                </div>`;
+              pBody.querySelectorAll(".ra-proc-row").forEach((tr) =>
+                tr.addEventListener("click", () => {
+                  body.querySelector("#ra-src").value = `pid:${tr.dataset.pid}`;
+                  setRaMode("mem");
+                  _toast(`Selected PID ${tr.dataset.pid} (${tr.dataset.name})`);
+                  closeProcModal();
+                })
+              );
+              const flt = pModal.querySelector("#ra-proc-filter");
+              if (flt) {
+                flt.focus();
+                const q = flt.value.trim().toLowerCase();
+                if (q) pBody.querySelectorAll(".ra-proc-row").forEach((r) => r.classList.toggle("hidden", !r.dataset.search.includes(q)));
+              }
+            } catch (err) {
+              if (cntEl) cntEl.textContent = "Error";
+              pBody.innerHTML = `<div class="mono" style="color:#f87171;padding:14px;">Failed to list remote processes: ${_esc(err.message)}</div>`;
+            }
+          };
+
+          pModal.querySelector("#ra-proc-filter")?.addEventListener("input", (ev) => {
+            const q = (ev.target.value || "").trim().toLowerCase();
+            let vis = 0;
+            pModal.querySelectorAll(".ra-proc-row").forEach((r) => {
+              const hide = Boolean(q && !r.dataset.search.includes(q));
+              r.classList.toggle("hidden", hide);
+              if (!hide) vis++;
             });
-            pbox.querySelectorAll(".ra-proc-row").forEach((tr) =>
-              tr.addEventListener("click", () => {
-                body.querySelector("#ra-src").value = `pid:${tr.dataset.pid}`;
-                setRaMode("mem");
-                _toast(`Selected PID ${tr.dataset.pid} (${tr.dataset.name})`);
-                pbox.innerHTML = "";
-              })
-            );
-          } catch (err) {
-            pbox.innerHTML = `<div class="mono" style="color:#f87171;">Failed to list remote processes: ${_esc(err.message)}</div>`;
-          }
+            const cntEl = pModal.querySelector("#ra-proc-cnt");
+            if (cntEl) cntEl.textContent = `${vis} procs`;
+          });
+          pModal.querySelector("#ra-proc-refresh")?.addEventListener("click", loadProcs);
+          loadProcs();
         };
         body.querySelector("#ra-pick-proc-btn")?.addEventListener("click", openRemoteProcPicker);
 
