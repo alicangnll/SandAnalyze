@@ -1109,8 +1109,9 @@ func runReverseLoop(creds EnrolledCreds, stopCh chan struct{}) error {
 
 func pushFileToServer(rawPayload json.RawMessage, agentID string, postEncrypted func(string, any) ([]byte, error)) map[string]any {
 	var req struct {
-		Path  string `json:"path"`
-		MaxMB int64  `json:"max_mb"`
+		Path            string `json:"path"`
+		MaxMB           int64  `json:"max_mb"`
+		DeleteAfterPush bool   `json:"delete_after_push"`
 	}
 	_ = json.Unmarshal(rawPayload, &req)
 	p := strings.TrimSpace(req.Path)
@@ -1121,7 +1122,14 @@ func pushFileToServer(rawPayload json.RawMessage, agentID string, postEncrypted 
 	if err != nil {
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
-	defer f.Close()
+	fileClosed := false
+	closeFile := func() {
+		if !fileClosed {
+			_ = f.Close()
+			fileClosed = true
+		}
+	}
+	defer closeFile()
 
 	uid := fmt.Sprintf("up_%d", time.Now().UnixNano())
 	fname := filepath.Base(p)
@@ -1174,10 +1182,24 @@ func pushFileToServer(rawPayload json.RawMessage, agentID string, postEncrypted 
 	}
 
 	var out map[string]any
-	if err := json.Unmarshal(lastResp, &out); err == nil && out["ok"] == true {
-		return out
+	if err := json.Unmarshal(lastResp, &out); err != nil || out["ok"] != true {
+		out = map[string]any{"ok": true, "filename": fname, "size": sent}
 	}
-	return map[string]any{"ok": true, "filename": fname, "size": sent}
+	if req.DeleteAfterPush {
+		closeFile()
+		// Unlock 0400 read-only evidence files before removing local copy & sidecars
+		removed := false
+		for idx, target := range []string{p, p + ".manifest.json", p + ".sha256", p + ".audit.txt"} {
+			if _, serr := os.Stat(target); serr == nil {
+				_ = os.Chmod(target, 0600)
+				if rerr := os.Remove(target); rerr == nil && idx == 0 {
+					removed = true
+				}
+			}
+		}
+		out["deleted_local"] = removed
+	}
+	return out
 }
 
 func startReverseEnrollAsync(serverURL, enrollToken string) (EnrolledCreds, error) {

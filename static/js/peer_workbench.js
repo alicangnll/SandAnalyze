@@ -504,9 +504,9 @@
             );
             const postBox = jb.querySelector("#ra-post-box");
             jb.querySelector("#ra-local-insp-btn").addEventListener("click", () => runLocalInspect(peer, m.output_file, postBox));
-            jb.querySelector("#ra-pull-btn").addEventListener("click", () => runPullToSandAnalyze(peer, m.output_file, postBox, closeModal));
+            jb.querySelector("#ra-pull-btn").addEventListener("click", () => runPullToSandAnalyze(peer, m.output_file, postBox, closeModal, true));
             if (body.querySelector("#ra-autopull-chk")?.checked && m.output_file) {
-              runPullToSandAnalyze(peer, m.output_file, postBox, closeModal);
+              runPullToSandAnalyze(peer, m.output_file, postBox, closeModal, true);
             }
           } else if (job.status === "error") {
             if (_jobFinishedRendered) return;
@@ -718,7 +718,7 @@
       }
     };
 
-    const runPullToSandAnalyze = async (peer, rpath, box, onDoneClose) => {
+    const runPullToSandAnalyze = async (peer, rpath, box, onDoneClose, deleteLocal = false) => {
       const baseName = String(rpath || "").replace(/\\/g, "/").split("/").pop() || rpath;
       let progIv = null;
       if (box) {
@@ -766,7 +766,7 @@
       try {
         let res;
         if (peer.mode === "reverse") {
-          res = await _peerCall(peer, "fs/push", { path: rpath });
+          res = await _peerCall(peer, "fs/push", { path: rpath, delete_after_push: Boolean(deleteLocal) });
           if (!res || !res.ok) throw new Error(res?.error || "Reverse transfer failed");
         } else {
           res = await _req(`/api/peers/${encodeURIComponent(peer.id)}/fs/pull`, {
@@ -780,7 +780,7 @@
         const pctEl = box?.querySelector(".ui-loading-pct");
         if (fill) fill.style.width = "100%";
         if (pctEl) pctEl.textContent = "100%";
-        _toast(`Transferred ${res.filename} (${_fmtB(res.size)}) — opening in Inspector...`);
+        _toast(`Transferred ${res.filename} (${_fmtB(res.size)})${res.deleted_local ? " · local copy cleaned" : ""} — opening in Inspector...`);
         if (typeof loadSamples === "function") await loadSamples();
         if (typeof selectSample === "function" && res.filename) {
           onDoneClose();
