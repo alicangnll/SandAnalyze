@@ -127,12 +127,11 @@ def _apply_step(data: bytes, op: str, arg: str = "", mode: str = "auto") -> byte
         key = _parse_key_bytes(arg, mode)
         return _rc4_crypt(data, key)
     if op == "zlib_decompress":
-        try:
-            return zlib.decompress(data)
-        except zlib.error:
-            return zlib.decompress(data, -zlib.MAX_WBITS)
+        from sandanalyze.safe_io import safe_zlib_decompress
+        return safe_zlib_decompress(data, max_bytes=8 * 1024 * 1024)
     if op == "gzip_decompress":
-        return gzip.decompress(data)
+        from sandanalyze.safe_io import safe_gzip_decompress
+        return safe_gzip_decompress(data, max_bytes=8 * 1024 * 1024)
     if op == "reverse_bytes":
         return data[::-1]
     if op == "swap_endian16":

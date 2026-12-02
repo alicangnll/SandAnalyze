@@ -810,6 +810,15 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": [],
         },
     },
+    {
+        "name": "load_symbol_profile",
+        "description": "Parse a Volatility 3 ISF JSON (`.json`/`.json.gz`) or Microsoft PDB 7.00 (`.pdb`) symbol profile to extract dynamic kernel `_EPROCESS` / `_PEB` offsets and symbol metadata.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"filename": {"type": "string", "description": "Symbol file in uploads/ or symbols/"}},
+            "required": ["filename"],
+        },
+    },
 ]
 
 
@@ -1676,6 +1685,14 @@ class SandAnalyzeMCP:
 
             cm = CaseManager(self.sandbox.project_root, self.sandbox.uploads_dir)
             return {"audit": cm.get_audit_log(args.get("case_id"))}
+
+        if name == "load_symbol_profile":
+            from sandanalyze.symbol_loader import parse_symbol_file
+
+            sym_path = os.path.join(self.sandbox.project_root, "symbols", os.path.basename(args["filename"]))
+            if not os.path.isfile(sym_path):
+                sym_path = self.sandbox.resolve_sample_path(args["filename"])
+            return parse_symbol_file(sym_path)
 
         raise ValueError(f"Unknown MCP tool: {name}")
 

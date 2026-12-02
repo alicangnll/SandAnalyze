@@ -62,21 +62,25 @@ def _handle_413(_err):
 
 @app.before_request
 def _optional_auth_guard():
-    """Optional API/MCP Bearer or X-API-Key protection when SANDANALYZE_AUTH_TOKEN is configured."""
-    token = (os.environ.get("SANDANALYZE_AUTH_TOKEN") or "").strip()
-    if not token:
+    """Optional multi-user RBAC (`SANDANALYZE_USERS`) or Admin Token (`SANDANALYZE_AUTH_TOKEN`) guard."""
+    from sandanalyze.auth_rbac import is_auth_enabled, resolve_request_identity, role_allows
+
+    if not is_auth_enabled():
         return None
     if not (request.path.startswith("/api/") or request.path == "/mcp"):
         return None
-    if request.path == "/api/status":
+    if request.path in ("/api/status", "/api/auth/login", "/api/auth/logout"):
         return None
-    auth_hdr = (request.headers.get("Authorization") or "").strip()
-    bearer = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
-    api_key = (request.headers.get("X-API-Key") or "").strip()
-    cookie_tok = (request.cookies.get("sa_auth_token") or "").strip()
-    if token in (bearer, api_key, cookie_tok):
-        return None
-    return jsonify({"error": "Unauthorized — provide Authorization: Bearer <SANDANALYZE_AUTH_TOKEN> or X-API-Key."}), 401
+    ident = resolve_request_identity(
+        request.headers.get("Authorization") or "",
+        request.headers.get("X-API-Key") or "",
+        request.cookies.get("sa_auth_token") or "",
+    )
+    if not ident:
+        return jsonify({"error": "Unauthorized — login via /api/auth/login or provide Bearer / X-API-Key."}), 401
+    if not role_allows(ident["role"], request.method, request.path):
+        return jsonify({"error": f"Forbidden — role '{ident['role']}' is not permitted to {request.method} {request.path}."}), 403
+    return None
 
 
 @app.after_request
@@ -93,6 +97,63 @@ annotations_store = AnnotationsStore(BASE_DIR)
 case_manager = CaseManager(BASE_DIR, manager.uploads_dir)
 update_manager = UpdateManager(BASE_DIR)
 mcp_server = SandAnalyzeMCP(manager, qdb_manager, yara_manager, annotations_store)
+
+
+@app.route("/api/auth/login", methods=["POST"])
+def api_auth_login():
+    from sandanalyze.auth_rbac import authenticate_credentials
+
+    payload = request.get_json(silent=True) or {}
+    res = authenticate_credentials(str(payload.get("username") or ""), str(payload.get("password") or ""))
+    if not res:
+        return jsonify({"error": "Invalid username or password"}), 401
+    case_manager.log_audit("auth_login", f"User '{res['username']}' ({res['role']}) logged in")
+    resp = jsonify(res)
+    resp.set_cookie("sa_auth_token", res["token"], httponly=True, samesite="Lax", max_age=86400)
+    return resp
+
+
+@app.route("/api/auth/me", methods=["GET"])
+def api_auth_me():
+    from sandanalyze.auth_rbac import is_auth_enabled, resolve_request_identity
+
+    if not is_auth_enabled():
+        return jsonify({"auth_enabled": False, "username": "local", "role": "admin"})
+    ident = resolve_request_identity(
+        request.headers.get("Authorization") or "",
+        request.headers.get("X-API-Key") or "",
+        request.cookies.get("sa_auth_token") or "",
+    )
+    if not ident:
+        return jsonify({"auth_enabled": True, "authenticated": False}), 401
+    return jsonify({"auth_enabled": True, "authenticated": True, **ident})
+
+
+@app.route("/api/auth/logout", methods=["POST"])
+def api_auth_logout():
+    resp = jsonify({"ok": True})
+    resp.delete_cookie("sa_auth_token")
+    return resp
+
+
+@app.route("/api/symbols", methods=["GET"])
+def api_symbols_list():
+    from sandanalyze.symbol_loader import list_symbol_profiles
+
+    return jsonify({"profiles": list_symbol_profiles(BASE_DIR)})
+
+
+@app.route("/api/symbols/parse/<path:filename>", methods=["GET"])
+def api_symbols_parse(filename: str):
+    try:
+        from sandanalyze.symbol_loader import parse_symbol_file
+
+        path = manager.resolve_sample_path(filename)
+        return jsonify(parse_symbol_file(path))
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
 
 @app.route("/api/cases", methods=["GET", "POST"])

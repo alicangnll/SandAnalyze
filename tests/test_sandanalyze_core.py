@@ -232,8 +232,59 @@ class TestInlineDisasmAndWebSecurity(unittest.TestCase):
         # Updater semver check
         self.assertGreater(updater._parse_semver("v2.2.0"), updater._parse_semver("2.1.0"))
 
-        # MCP tools count (64 tools)
-        self.assertEqual(len(mcp_server.MCP_TOOLS), 64)
+        # MCP tools count (65 tools)
+        self.assertEqual(len(mcp_server.MCP_TOOLS), 65)
+
+    def test_rbac_roles_zipbomb_and_symbol_loader(self) -> None:
+        from sandanalyze.safe_io import safe_zlib_decompress
+        from sandanalyze.symbol_loader import parse_symbol_file
+
+        # 1. Zip-bomb protection (2 MB compressed zeros rejected at 16 KB cap)
+        bomb = zlib.compress(b"\x00" * (2 * 1024 * 1024))
+        with self.assertRaises(ValueError):
+            safe_zlib_decompress(bomb, max_bytes=16384)
+
+        # 2. Volatility 3 ISF JSON + PDB 7.00 Symbol Loader
+        with tempfile.TemporaryDirectory() as tmp:
+            isf_p = os.path.join(tmp, "win11_24h2.json")
+            isf = {
+                "metadata": {"format": "6.2.0", "windows": {"pdb": "ntkrnlmp.pdb"}},
+                "symbols": {"PsActiveProcessHead": {"address": 12345}, "KiSystemCall64": {"address": 67890}},
+                "user_types": {
+                    "_EPROCESS": {"fields": {"UniqueProcessId": {"offset": 0x440}, "ImageFileName": {"offset": 0x5A8}, "Peb": {"offset": 0x550}, "VadRoot": {"offset": 0x7D8}}},
+                    "_KPROCESS": {"fields": {"DirectoryTableBase": {"offset": 0x28}}},
+                },
+            }
+            with open(isf_p, "w", encoding="utf-8") as f:
+                json.dump(isf, f)
+            sres = parse_symbol_file(isf_p)
+            self.assertEqual(sres["kind"], "isf_json")
+            self.assertEqual(sres["kernel_offsets"]["ImageFileName"], 0x5A8)
+            self.assertEqual(sres["kernel_offsets"]["VadRoot"], 0x7D8)
+
+            pdb_p = os.path.join(tmp, "sample.pdb")
+            with open(pdb_p, "wb") as f:
+                f.write(b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\x00\x00\x00" + struct.pack("<IIIIII", 4096, 1, 16, 512, 0, 15))
+            pres = parse_symbol_file(pdb_p)
+            self.assertEqual(pres["kind"], "pdb7")
+            self.assertEqual(pres["block_size"], 4096)
+
+        # 3. Multi-user RBAC (viewer=403 on POST, analyst=200 on decode & 403 on DELETE case)
+        client = web_app.app.test_client()
+        os.environ["SANDANALYZE_USERS"] = "adm:p1:admin,ana:p2:analyst,vwr:p3:viewer"
+        try:
+            rv = client.post("/api/auth/login", json={"username": "vwr", "password": "p3"})
+            self.assertEqual(rv.status_code, 200)
+            v_tok = json.loads(rv.data)["token"]
+            self.assertEqual(client.get("/api/cases", headers={"Authorization": f"Bearer {v_tok}"}).status_code, 200)
+            self.assertEqual(client.post("/api/decode", json={"data": "AA==", "steps": []}, headers={"Authorization": f"Bearer {v_tok}"}).status_code, 403)
+
+            ra = client.post("/api/auth/login", json={"username": "ana", "password": "p2"})
+            a_tok = json.loads(ra.data)["token"]
+            self.assertEqual(client.post("/api/decode", json={"data": "SGk=", "steps": [{"op": "from_base64"}]}, headers={"Authorization": f"Bearer {a_tok}"}).status_code, 200)
+            self.assertEqual(client.delete("/api/cases/nonexistent", headers={"Authorization": f"Bearer {a_tok}"}).status_code, 403)
+        finally:
+            os.environ.pop("SANDANALYZE_USERS", None)
 
     def test_case_workspaces_and_structural_yara(self) -> None:
         from sandanalyze.case_manager import CaseManager
