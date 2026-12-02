@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SandAcquire — Forensic Disk &amp; Memory Imager</title>
+<style>
+:root {
+  --bg: #0d0d10;
+  --surface: #141418;
+  --surface-2: #1a1a20;
+  --border: #27272f;
+  --border-strong: #3a3a46;
+  --text: #e4e4e7;
+  --muted: #9ca3af;
+  --accent: #3b82f6;
+  --ok: #34d399;
+  --warn: #fbbf24;
+  --err: #f87171;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0; height: 100%;
+  background: var(--bg); color: var(--text);
+  font-family: var(--sans); font-size: 12.5px;
+  -webkit-font-smoothing: antialiased;
+}
+.mono { font-family: var(--mono); }
+.muted { color: var(--muted); }
+
+/* Topbar matching SandAnalyze */
+.topbar {
+  height: 40px; padding: 0 14px;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.brand-title { font-family: var(--mono); font-weight: 700; font-size: 13px; letter-spacing: 0.02em; }
+.pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-family: var(--mono); font-size: 10.5px; font-weight: 600;
+  padding: 2px 8px; border-radius: 3px;
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+  white-space: nowrap;
+}
+.pill.ok { background: rgba(16,185,129,0.12); border-color: rgba(16,185,129,0.35); color: var(--ok); }
+.pill.warn { background: rgba(245,158,11,0.14); border-color: rgba(245,158,11,0.4); color: var(--warn); }
+.pill.err { background: rgba(239,68,68,0.14); border-color: rgba(239,68,68,0.4); color: #fca5a5; }
+.pill.blue { background: rgba(59,130,246,0.14); border-color: rgba(59,130,246,0.35); color: #93c5fd; }
+.pill.clickable { cursor: pointer; }
+.pill.clickable:hover { filter: brightness(1.15); }
+
+.top-actions { display: flex; align-items: center; gap: 6px; }
+.btn {
+  height: 28px; padding: 0 11px; border-radius: 3px;
+  background: var(--surface-2); border: 1px solid var(--border-strong);
+  color: var(--text); font-size: 11.5px; font-weight: 500; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; text-decoration: none;
+}
+.btn:hover:not(:disabled) { background: #23232c; border-color: #525263; }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-primary { background: #1d4ed8; border-color: #2563eb; color: #fff; font-weight: 600; }
+.btn-primary:hover:not(:disabled) { background: #2563eb; }
+.btn-xs { height: 24px; padding: 0 8px; font-size: 11px; }
+
+/* Main 2-column desktop workbench */
+.workspace {
+  height: calc(100vh - 40px);
+  display: grid; grid-template-columns: minmax(360px, 1.15fr) minmax(380px, 1fr);
+  gap: 10px; padding: 10px; overflow: hidden;
+}
+@media (max-width: 860px) {
+  .workspace { grid-template-columns: 1fr; height: auto; overflow: auto; }
+}
+.col { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: auto; }
+
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 4px;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.card-head {
+  padding: 7px 11px; background: var(--surface-2); border-bottom: 1px solid var(--border);
+  font-size: 11.5px; font-weight: 600;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.card-body { padding: 11px; display: flex; flex-direction: column; gap: 10px; }
+
+/* Kibana-style device table */
+.tbl-scroll { overflow: auto; max-height: calc(100vh - 150px); }
+table.kbn-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.kbn-table thead th {
+  position: sticky; top: 0; z-index: 1;
+  background: var(--surface-2); color: var(--muted); font-weight: 600;
+  text-align: left; padding: 6px 9px; border-bottom: 1px solid var(--border);
+  font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em;
+}
+.kbn-table tbody tr {
+  border-bottom: 1px solid #1e1e26; cursor: pointer;
+  transition: background 0.12s ease;
+}
+.kbn-table tbody tr:hover { background: #1c1c24; }
+.kbn-table tbody tr.selected { background: rgba(59,130,246,0.14); }
+.kbn-table td { padding: 6px 9px; vertical-align: middle; }
+
+/* Segmented mode control */
+.seg-group { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 3px; overflow: hidden; }
+.seg-btn {
+  flex: 1; background: var(--bg); color: var(--muted); border: none;
+  border-right: 1px solid var(--border); padding: 6px 12px;
+  font-size: 11.5px; font-weight: 600; cursor: pointer;
+}
+.seg-btn:last-child { border-right: none; }
+.seg-btn.active { background: #1d4ed8; color: #fff; }
+
+.field { display: flex; flex-direction: column; gap: 4px; }
+.field label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
+.field input[type="text"], .field input[type="number"], .field select {
+  height: 30px; padding: 0 9px; border-radius: 3px;
+  background: var(--bg); border: 1px solid var(--border-strong);
+  color: var(--text); font-family: var(--mono); font-size: 11.5px;
+}
+.field input:focus { outline: none; border-color: var(--accent); }
+.row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.checks { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); }
+.checks label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+
+/* Progress bar matching SandAnalyze */
+.prog-box {
+  padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
+  display: flex; flex-direction: column; gap: 7px;
+}
+.prog-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.spinner {
+  width: 13px; height: 13px; border: 2px solid #2e2e38; border-top-color: #60a5fa;
+  border-radius: 50%; animation: spin 0.7s linear infinite; display: inline-block;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.prog-track { height: 6px; background: #27272f; border-radius: 2px; overflow: hidden; }
+.prog-fill { height: 100%; width: 0%; background: #3b82f6; transition: width 0.2s linear; }
+.prog-fill.done { background: var(--ok); }
+.prog-fill.err { background: var(--err); }
+
+/* Manifest KPI grid */
+.kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px; }
+.kv-cell {
+  padding: 6px 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 3px;
+  min-width: 0;
+}
+.kv-cell.copyable { cursor: pointer; }
+.kv-cell.copyable:hover { border-color: rgba(96,165,250,0.5); }
+.kv-k { display: block; font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 600; }
+.kv-v { display: block; font-family: var(--mono); font-size: 11px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+
+/* Modal matching SandAnalyze GitHub Update Manager */
+.modal-backdrop {
+  position: fixed; inset: 0; background: rgba(6,6,8,0.75); backdrop-filter: blur(2px);
+  display: flex; align-items: center; justify-content: center; z-index: 999;
+}
+.modal-backdrop.hidden { display: none; }
+.modal {
+  width: min(640px, calc(100vw - 28px)); max-height: 85vh;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: 4px;
+  box-shadow: 0 18px 48px rgba(0,0,0,0.75);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.modal-head {
+  height: 38px; padding: 0 12px; background: var(--surface-2); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.modal-body { padding: 14px; overflow: auto; display: flex; flex-direction: column; gap: 11px; }
+.modal-foot {
+  padding: 10px 14px; background: #101013; border-top: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.ver-grid {
+  display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: center;
+  padding: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
+}
+.ver-card { padding: 8px 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; }
+.ver-num { font-family: var(--mono); font-size: 15px; font-weight: 700; margin-top: 3px; }
+pre.notes {
+  margin: 0; padding: 10px; max-height: 180px; overflow: auto;
+  white-space: pre-wrap; word-break: break-word;
+  background: #0b0b0e; border: 1px solid var(--border); border-radius: 3px;
+  font-family: var(--mono); font-size: 11px; line-height: 1.5; color: #d4d4d8;
+}
+.toast {
+  position: fixed; bottom: 14px; right: 14px; z-index: 1000;
+  background: var(--surface-2); border: 1px solid var(--border-strong); border-left: 3px solid var(--accent);
+  padding: 8px 12px; border-radius: 3px; font-size: 11.5px; box-shadow: 0 8px 24px rgba(0,0,0,0.6);
+}
+.toast.hidden { display: none; }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-title">SandAcquire</span>
+      <span class="pill" id="sys-ver">v1.0.0</span>
+      <span class="pill blue" id="sys-os">detecting...</span>
+      <span class="muted mono" id="sys-host" style="font-size:11px;"></span>
+    </div>
+    <div class="top-actions">
+      <button type="button" class="pill clickable" id="upd-pill" title="Open GitHub Update Manager">GitHub: Checking...</button>
+      <button type="button" class="btn btn-xs" id="refresh-btn">Refresh Devices</button>
+      <button type="button" class="btn btn-xs" id="quit-btn">Quit</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left: Device & Memory Discovery -->
+    <section class="col">
+      <div class="card" style="flex:1;min-height:0;">
+        <div class="card-head">
+          <span>Detected Disks, Partitions &amp; Memory Sources</span>
+          <span class="pill" id="dev-count">0 sources</span>
+        </div>
+        <div class="tbl-scroll">
+          <table class="kbn-table">
+            <thead>
+              <tr>
+                <th style="width:86px;">Kind</th>
+                <th>Device / Target</th>
+                <th style="width:92px;">Size</th>
+                <th style="width:86px;">Access</th>
+              </tr>
+            </thead>
+            <tbody id="dev-tbody">
+              <tr><td colspan="4" class="muted mono" style="padding:12px;">Scanning host devices...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right: Acquisition Workbench -->
+    <section class="col">
+      <div class="card">
+        <div class="card-head">
+          <span>Forensic Acquisition Configuration</span>
+          <span class="muted mono" style="font-size:10.5px;">MD5 + SHA-1 + SHA-256 on-the-fly</span>
+        </div>
+        <div class="card-body">
+          <div class="field">
+            <label>Acquisition Mode</label>
+            <div class="seg-group" id="mode-seg">
+              <button type="button" class="seg-btn active" data-mode="disk">Disk Image</button>
+              <button type="button" class="seg-btn" data-mode="mem">Memory Image</button>
+              <button type="button" class="seg-btn" data-mode="both">Disk + Memory</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label id="src-label">Disk / Partition Source</label>
+            <input type="text" id="src-input" value="auto" placeholder="Click a row on the left or enter path / pid:1234">
+          </div>
+
+          <div class="field" id="mem-src-wrap" style="display:none;">
+            <label>Memory Source (for Disk + Memory)</label>
+            <input type="text" id="mem-src-input" value="auto" placeholder="auto or pid:1234">
+          </div>
+
+          <div class="field">
+            <label id="out-label">Output Image File Path</label>
+            <input type="text" id="out-input" placeholder="Auto-generated in current directory if empty">
+          </div>
+
+          <div class="row-2">
+            <div class="field">
+              <label>Max Size Cap (MB, 0 = Full)</label>
+              <input type="number" id="max-mb-input" min="0" value="0">
+            </div>
+            <div class="field">
+              <label>Block Size</label>
+              <select id="bs-select">
+                <option value="65536">64 KiB</option>
+                <option value="262144">256 KiB</option>
+                <option value="1048576" selected>1 MiB (Recommended)</option>
+                <option value="4194304">4 MiB (Fast NVMe)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="checks">
+            <label><input type="checkbox" id="skip-err-chk" checked> Zero-fill unreadable sectors (ddrescue)</label>
+            <label><input type="checkbox" id="compress-chk"> Gzip compress (.gz)</label>
+          </div>
+
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span class="muted" style="font-size:11px;">Output `.raw` / `.dmp` is directly loadable in SandAnalyze.</span>
+            <button type="button" class="btn btn-primary" id="start-btn">Start Acquisition</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Progress & Chain-of-Custody Card -->
+      <div class="card" id="job-card">
+        <div class="card-head">
+          <span>Acquisition Status &amp; Chain-of-Custody</span>
+          <span class="pill" id="job-pill">IDLE</span>
+        </div>
+        <div class="card-body" id="job-body">
+          <div class="muted mono" style="font-size:11.5px;">Select a disk or memory source on the left and click "Start Acquisition".</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- GitHub Update Manager Modal -->
+  <div class="modal-backdrop hidden" id="upd-modal-backdrop">
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="mono" style="font-weight:700;">SandAcquire GitHub Update Manager</span>
+          <span class="pill" id="upd-modal-pill">—</span>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn btn-xs" id="upd-recheck-btn">Check Again</button>
+          <button type="button" class="btn btn-xs" id="upd-close-btn">Close</button>
+        </div>
+      </div>
+      <div class="modal-body" id="upd-modal-body"></div>
+      <div class="modal-foot" id="upd-modal-foot"></div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+let currentMode = "disk";
+let pollTimer = null;
+let lastUpdate = null;
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+}
+function fmtBytes(b) {
+  if (!b || b <= 0) return "—";
+  const u = ["B","KiB","MiB","GiB","TiB"];
+  let i = 0, v = Number(b);
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(i ? 2 : 0)} ${u[i]}`;
+}
+function toast(msg) {
+  const el = $("#toast");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.add("hidden"), 3000);
+}
+function copyText(label, val) {
+  if (!val) return;
+  navigator.clipboard?.writeText(val).catch(() => {});
+  toast(`Copied ${label}: ${val.slice(0, 28)}...`);
+}
+
+function setMode(m) {
+  currentMode = m;
+  document.querySelectorAll("#mode-seg .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === m));
+  $("#mem-src-wrap").style.display = m === "both" ? "flex" : "none";
+  $("#src-label").textContent = m === "mem" ? "Memory Source (auto, pid:<PID>, or device path)" : "Disk / Partition Source";
+  $("#out-label").textContent = m === "both" ? "Output Directory Path" : "Output Image File Path";
+}
+
+async function loadInfo() {
+  const r = await fetch("/api/info");
+  const d = await r.json();
+  $("#sys-ver").textContent = `v${d.version}`;
+  $("#sys-os").textContent = `${d.os}/${d.arch}`;
+  $("#sys-host").textContent = d.hostname || "";
+  if (d.update) renderUpdatePill(d.update);
+  if (d.job && d.job.status !== "idle") renderJob(d.job);
+}
+
+async function loadDevices() {
+  const tbody = $("#dev-tbody");
+  tbody.innerHTML = `<tr><td colspan="4" class="muted mono" style="padding:12px;">Scanning host devices...</td></tr>`;
+  try {
+    const r = await fetch("/api/devices");
+    const d = await r.json();
+    const all = [...(d.disks || []), ...(d.memory || [])];
+    $("#dev-count").textContent = `${all.length} sources`;
+    if (!all.length) {
+      tbody.innerHTML = `<tr><td colspan="4" class="muted mono" style="padding:12px;">No devices found. Run as Administrator / sudo / root.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = all.map((x) => {
+      const kindCls = (x.kind === "memory" || x.kind === "process") ? "blue" : "";
+      const accCls = x.readable ? "ok" : "err";
+      return `
+        <tr data-kind="${esc(x.kind)}" data-path="${esc(x.path)}">
+          <td><span class="pill ${kindCls}">${esc(x.kind)}</span></td>
+          <td>
+            <div class="mono" style="font-weight:600;">${esc(x.path)}</div>
+            <div class="muted" style="font-size:10.5px;">${esc(x.label)}</div>
+          </td>
+          <td class="mono muted">${x.size_bytes > 0 ? fmtBytes(x.size_bytes) : "dynamic"}</td>
+          <td><span class="pill ${accCls}">${x.readable ? "READABLE" : "NO-PERM"}</span></td>
+        </tr>`;
+    }).join("");
+    tbody.querySelectorAll("tr").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        tbody.querySelectorAll("tr").forEach((r2) => r2.classList.remove("selected"));
+        tr.classList.add("selected");
+        const k = tr.dataset.kind;
+        const p = tr.dataset.path;
+        if (k === "memory" || k === "process") {
+          if (currentMode === "both") {
+            $("#mem-src-input").value = p;
+          } else {
+            setMode("mem");
+            $("#src-input").value = p;
+          }
+        } else {
+          if (currentMode !== "both") setMode("disk");
+          $("#src-input").value = p;
+        }
+      });
+    });
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="4" class="mono" style="color:var(--err);padding:12px;">Scan error: ${esc(err.message)}</td></tr>`;
+  }
+}
+
+function renderJob(j) {
+  const pill = $("#job-pill");
+  const body = $("#job-body");
+  const btn = $("#start-btn");
+  if (j.status === "running") {
+    pill.className = "pill warn";
+    pill.textContent = "RUNNING";
+    btn.disabled = true;
+    const pct = j.percent > 0 ? Math.min(100, j.percent).toFixed(1) : "—";
+    const barW = j.percent > 0 ? Math.max(4, Math.min(100, j.percent)) : 35;
+    body.innerHTML = `
+      <div class="prog-box">
+        <div class="prog-top">
+          <span style="display:inline-flex;align-items:center;gap:8px;">
+            <span class="spinner"></span>
+            <span class="mono">Acquiring ${esc(j.source || j.mode)}...</span>
+          </span>
+          <span class="mono" style="font-weight:700;">${pct === "—" ? fmtBytes(j.bytes_written) : pct + "%"}</span>
+        </div>
+        <div class="prog-track"><div class="prog-fill" style="width:${barW}%;"></div></div>
+        <div style="display:flex;justify-content:space-between;font-size:11px;" class="mono muted">
+          <span>Written: ${fmtBytes(j.bytes_written)}${j.expected_bytes > 0 ? " / " + fmtBytes(j.expected_bytes) : ""}</span>
+          <span>${(j.speed_mbps || 0).toFixed(1)} MB/s</span>
+        </div>
+      </div>`;
+  } else if (j.status === "done" && j.manifest) {
+    const m = j.manifest;
+    pill.className = "pill ok";
+    pill.textContent = "COMPLETED";
+    btn.disabled = false;
+    body.innerHTML = `
+      <div class="prog-box">
+        <div class="prog-top">
+          <span class="mono" style="color:var(--ok);font-weight:700;">Acquisition Complete</span>
+          <span class="mono muted">${fmtBytes(m.bytes_written)} in ${(m.duration_sec || 0).toFixed(2)}s</span>
+        </div>
+        <div class="prog-track"><div class="prog-fill done" style="width:100%;"></div></div>
+      </div>
+      <div class="kv-grid">
+        <div class="kv-cell copyable" onclick="copyText('Output File', '${esc(m.output_file)}')" title="Click to copy"><span class="kv-k">Output File</span><span class="kv-v">${esc(m.output_file)}</span></div>
+        <div class="kv-cell copyable" onclick="copyText('SHA-256', '${esc(m.raw_sha256)}')" title="Click to copy"><span class="kv-k">Raw SHA-256</span><span class="kv-v">${esc(m.raw_sha256)}</span></div>
+        <div class="kv-cell copyable" onclick="copyText('MD5', '${esc(m.raw_md5)}')" title="Click to copy"><span class="kv-k">Raw MD5</span><span class="kv-v">${esc(m.raw_md5)}</span></div>
+        <div class="kv-cell copyable" onclick="copyText('SHA-1', '${esc(m.raw_sha1)}')" title="Click to copy"><span class="kv-k">Raw SHA-1</span><span class="kv-v">${esc(m.raw_sha1)}</span></div>
+        <div class="kv-cell"><span class="kv-k">Bad Sectors (0x00)</span><span class="kv-v">${m.bad_blocks_zero_filled || 0}</span></div>
+        <div class="kv-cell copyable" onclick="copyText('Manifest', '${esc(j.manifest_path || "")}')" title="Click to copy"><span class="kv-k">Manifest JSON</span><span class="kv-v">${esc(j.manifest_path || "—")}</span></div>
+      </div>`;
+  } else if (j.status === "error") {
+    pill.className = "pill err";
+    pill.textContent = "ERROR";
+    btn.disabled = false;
+    body.innerHTML = `
+      <div class="prog-box" style="border-color:rgba(239,68,68,0.45);">
+        <div class="mono" style="color:#fca5a5;font-weight:700;">Acquisition Failed</div>
+        <div class="mono" style="color:#fca5a5;font-size:11.5px;word-break:break-word;">${esc(j.error)}</div>
+      </div>`;
+  }
+}
+
+async function pollJob() {
+  try {
+    const r = await fetch("/api/job");
+    const j = await r.json();
+    renderJob(j);
+    if (j.status !== "running" && pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  } catch (_) {}
+}
+
+function renderUpdatePill(u) {
+  lastUpdate = u;
+  const p = $("#upd-pill");
+  if (!u || u.status === "checking" || u.status === "idle") {
+    p.className = "pill clickable";
+    p.textContent = "GitHub: Checking...";
+  } else if (u.update_available) {
+    p.className = "pill warn clickable";
+    p.textContent = `Update v${u.latest_version}`;
+  } else if (u.status === "offline") {
+    p.className = "pill clickable";
+    p.textContent = "GitHub: Offline";
+  } else {
+    p.className = "pill ok clickable";
+    p.textContent = `v${u.current_version} Up to Date`;
+  }
+}
+
+function renderUpdateModal(u) {
+  const pill = $("#upd-modal-pill");
+  const body = $("#upd-modal-body");
+  const foot = $("#upd-modal-foot");
+  const cur = u || lastUpdate || {};
+  const cls = cur.update_available ? "warn" : (cur.status === "offline" ? "" : "ok");
+  pill.className = `pill ${cls}`;
+  pill.textContent = cur.update_available ? "UPDATE AVAILABLE" : (cur.status === "offline" ? "OFFLINE" : "UP TO DATE");
+
+  body.innerHTML = `
+    <div class="ver-grid">
+      <div class="ver-card">
+        <span class="kv-k">Current Installed</span>
+        <div class="ver-num">v${esc(cur.current_version || "?")}</div>
+      </div>
+      <div class="mono muted" style="font-size:16px;">&rarr;</div>
+      <div class="ver-card" style="${cur.update_available ? "border-color:rgba(245,158,11,0.45);" : ""}">
+        <span class="kv-k">Latest on GitHub</span>
+        <div class="ver-num" style="color:${cur.update_available ? "var(--warn)" : "var(--ok)"};">v${esc(cur.latest_version || "?")}</div>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:space-between;font-size:11px;" class="mono muted">
+      <span>Repo: <strong style="color:var(--text);">${esc(cur.repo || "alicangnll/SandAnalyze")}</strong></span>
+      <span>${esc((cur.published_at || "").replace("T", " ").replace("Z", " UTC"))}</span>
+    </div>
+    ${cur.error ? `<div class="mono" style="color:#fca5a5;font-size:11.5px;">${esc(cur.error)}</div>` : ""}
+    ${cur.release_notes ? `<pre class="notes">${esc(cur.release_notes)}</pre>` : ""}`;
+
+  foot.innerHTML = `
+    <span class="muted" style="font-size:11px;">Checks GitHub Releases for alicangnll/SandAnalyze</span>
+    <div style="display:flex;gap:8px;">
+      ${cur.asset_url ? `<a class="btn btn-primary" href="${esc(cur.asset_url)}" target="_blank" rel="noopener noreferrer">Download ${esc(cur.asset_name || "Binary")}</a>` : ""}
+      ${cur.release_url ? `<a class="btn" href="${esc(cur.release_url)}" target="_blank" rel="noopener noreferrer">GitHub Release &nearr;</a>` : ""}
+    </div>`;
+}
+
+document.querySelectorAll("#mode-seg .seg-btn").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
+$("#refresh-btn").addEventListener("click", loadDevices);
+$("#quit-btn").addEventListener("click", async () => {
+  try { await fetch("/api/quit", { method: "POST" }); } catch (_) {}
+  window.close();
+  document.body.innerHTML = `<div style="padding:32px;font-family:var(--mono);color:var(--muted);">SandAcquire desktop server stopped. You may close this window.</div>`;
+});
+
+$("#start-btn").addEventListener("click", async () => {
+  const payload = {
+    mode: currentMode,
+    source: $("#src-input").value.trim() || "auto",
+    mem_source: $("#mem-src-input").value.trim() || "auto",
+    out_path: $("#out-input").value.trim(),
+    max_mb: Number($("#max-mb-input").value) || 0,
+    block_size: Number($("#bs-select").value) || 1048576,
+    skip_errors: $("#skip-err-chk").checked,
+    compress: $("#compress-chk").checked,
+  };
+  try {
+    const r = await fetch("/api/acquire", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const d = await r.json();
+    if (!r.ok) { toast(d.error || "Failed to start acquisition"); return; }
+    renderJob(d);
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(pollJob, 400);
+  } catch (err) {
+    toast(`Error: ${err.message}`);
+  }
+});
+
+$("#upd-pill").addEventListener("click", () => {
+  renderUpdateModal(lastUpdate);
+  $("#upd-modal-backdrop").classList.remove("hidden");
+});
+$("#upd-close-btn").addEventListener("click", () => $("#upd-modal-backdrop").classList.add("hidden"));
+$("#upd-modal-backdrop").addEventListener("click", (e) => {
+  if (e.target === $("#upd-modal-backdrop")) $("#upd-modal-backdrop").classList.add("hidden");
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") $("#upd-modal-backdrop").classList.add("hidden");
+});
+$("#upd-recheck-btn").addEventListener("click", async () => {
+  const b = $("#upd-recheck-btn");
+  b.disabled = true; b.textContent = "Checking...";
+  try {
+    const r = await fetch("/api/update/check", { method: "POST" });
+    const u = await r.json();
+    renderUpdatePill(u);
+    renderUpdateModal(u);
+  } finally {
+    b.disabled = false; b.textContent = "Check Again";
+  }
+});
+
+loadInfo();
+loadDevices();
+setTimeout(async () => {
+  try {
+    const r = await fetch("/api/update");
+    renderUpdatePill(await r.json());
+  } catch (_) {}
+}, 2200);
+</script>
+</body>
+</html>
