@@ -9385,80 +9385,173 @@ async function pollUpdateStatus(force = false) {
 }
 
 function openUpdateModal(initialState) {
+  document.querySelectorAll(".upd-modal-backdrop").forEach((el) => el.remove());
   const st = initialState || _lastUpdateState || {};
   const isTr = _isTrLang();
   const backdrop = document.createElement("div");
-  backdrop.className = "modal-backdrop";
+  backdrop.className = "ui-modal-backdrop upd-modal-backdrop";
   backdrop.innerHTML = `
-    <div class="modal-card" style="width:min(680px,94vw);max-height:86vh;display:flex;flex-direction:column;">
-      <div class="modal-head">
-        <span class="mono" style="font-weight:600;">${isTr ? "SandAnalyze GitHub Güncelleme Yöneticisi" : "SandAnalyze GitHub Update Manager"}</span>
-        <div style="display:flex;gap:6px;">
+    <div class="ui-modal upd-modal" role="dialog" aria-modal="true">
+      <div class="ui-modal-head">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <span class="ui-modal-title mono">${isTr ? "SandAnalyze GitHub Güncelleme Yöneticisi" : "SandAnalyze GitHub Update Manager"}</span>
+          <span id="upd-head-pill" class="upd-status-pill muted">—</span>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
           <button type="button" class="btn-xs" id="upd-recheck-btn">${isTr ? "Tekrar Kontrol Et" : "Check Again"}</button>
-          <button type="button" class="btn-xs" id="upd-close-btn">Close</button>
+          <button type="button" class="btn-xs" id="upd-close-btn">${isTr ? "Kapat" : "Close"}</button>
         </div>
       </div>
-      <div class="modal-body" id="upd-modal-body" style="overflow:auto;padding:12px;"></div>
+      <div class="ui-modal-body" id="upd-modal-body"></div>
+      <div class="ui-modal-foot" id="upd-modal-foot"></div>
     </div>`;
   document.body.appendChild(backdrop);
 
-  const closeModal = () => backdrop.remove();
+  const onKey = (e) => { if (e.key === "Escape") closeModal(); };
+  const closeModal = () => {
+    document.removeEventListener("keydown", onKey);
+    backdrop.remove();
+  };
+  document.addEventListener("keydown", onKey);
   backdrop.querySelector("#upd-close-btn")?.addEventListener("click", closeModal);
   backdrop.addEventListener("click", (e) => { if (e.target === backdrop) closeModal(); });
 
-  const renderBody = (cur, logText = "") => {
+  const renderBody = (cur, logText = "", errText = "") => {
     const body = backdrop.querySelector("#upd-modal-body");
-    if (!body) return;
-    const statusColor = cur.restart_required ? "#34d399" : (cur.update_available ? "#fbbf24" : (cur.status === "offline" ? "#94a3b8" : "#34d399"));
+    const foot = backdrop.querySelector("#upd-modal-foot");
+    const headPill = backdrop.querySelector("#upd-head-pill");
+    if (!body || !foot) return;
+
+    const pillCls = cur.restart_required
+      ? "ok"
+      : (cur.update_available ? "warn" : (cur.status === "offline" ? "muted" : "ok"));
     const statusText = cur.restart_required
-      ? (isTr ? "Güncelleme Tamamlandı — Sunucuyu Yeniden Başlatın" : "Upgrade Complete — Restart Server to Apply")
+      ? (isTr ? "YENİDEN BAŞLATMA GEREKLİ" : "RESTART REQUIRED")
       : cur.update_available
-        ? (isTr ? "Güncel Sürüm Mevcut" : "Update Available")
+        ? (isTr ? "GÜNCELLEME MEVCUT" : "UPDATE AVAILABLE")
         : cur.status === "offline"
-          ? (isTr ? "GitHub Erişilemiyor (Çevrimdışı)" : "GitHub Unreachable (Offline)")
-          : (isTr ? "Güncel Sürümü Kullanıyorsunuz" : "You are up to date");
+          ? (isTr ? "ÇEVRİMDIŞI" : "OFFLINE")
+          : (isTr ? "GÜNCEL" : "UP TO DATE");
+
+    if (headPill) {
+      headPill.className = `upd-status-pill ${pillCls}`;
+      headPill.textContent = statusText;
+    }
+
+    const pubDate = cur.published_at ? cur.published_at.replace("T", " ").replace("Z", " UTC") : "";
 
     body.innerHTML = `
-      <div class="entropy-stats-row" style="margin-bottom:10px;">
-        <div class="entropy-stat"><span class="k">${isTr ? "Durum" : "Status"}</span><span class="v" style="color:${statusColor};">${escapeHtml(statusText)}</span></div>
-        <div class="entropy-stat"><span class="k">${isTr ? "Mevcut Sürüm" : "Current"}</span><span class="v mono">v${escapeHtml(cur.current_version || "?")} (${escapeHtml(cur.current_sha || "—")})</span></div>
-        <div class="entropy-stat"><span class="k">${isTr ? "GitHub Son Sürüm" : "Latest on GitHub"}</span><span class="v mono">v${escapeHtml(cur.latest_version || "?")} (${escapeHtml(cur.latest_sha || "—")})</span></div>
-        <div class="entropy-stat"><span class="k">Repo / Branch</span><span class="v mono">${escapeHtml(cur.repo || "—")} · ${escapeHtml(cur.branch || "—")}</span></div>
+      <div class="upd-ver-grid">
+        <div class="upd-ver-card">
+          <span class="rh-meta-k">${isTr ? "Mevcut Sürüm" : "Current Installed"}</span>
+          <div class="upd-ver-num">
+            <span>v${escapeHtml(cur.current_version || "?")}</span>
+            <span class="kbn-cat-badge">${escapeHtml(cur.current_sha || "release")}</span>
+          </div>
+        </div>
+        <div class="upd-ver-arrow" aria-hidden="true">&rarr;</div>
+        <div class="upd-ver-card ${cur.restart_required ? "done" : (cur.update_available ? "highlight" : "")}">
+          <span class="rh-meta-k">${isTr ? "GitHub Son Sürüm" : "Latest on GitHub"}</span>
+          <div class="upd-ver-num">
+            <span style="color:${cur.update_available ? "#fbbf24" : "#34d399"};">v${escapeHtml(cur.latest_version || "?")}</span>
+            <span class="kbn-src-badge">${escapeHtml(cur.latest_sha || "latest")}</span>
+          </div>
+        </div>
       </div>
+
+      <div class="upd-meta-bar">
+        <span class="mono muted">Repo: <strong style="color:var(--text);">${escapeHtml(cur.repo || "—")}</strong> · Branch: <span class="kbn-cat-badge">${escapeHtml(cur.branch || "main")}</span></span>
+        ${pubDate ? `<span class="mono muted" style="font-size:11px;">${escapeHtml(pubDate)}</span>` : ""}
+      </div>
+
       ${cur.release_notes ? `
-        <div class="activity-block" style="margin-bottom:10px;">
-          <div class="pane-head">${isTr ? "Sürüm Notları / Son Commit" : "Release Notes / Latest Commit"}</div>
-          <pre style="margin:0;padding:8px 10px;max-height:160px;overflow:auto;white-space:pre-wrap;">${escapeHtml(cur.release_notes)}</pre>
+        <div class="activity-block kbn-table-card" style="margin:0;">
+          <div class="pane-head kbn-table-head">${isTr ? "Sürüm Notları / Son Commit" : "Release Notes / Latest Commit"}</div>
+          <pre class="upd-notes-pre">${escapeHtml(cur.release_notes)}</pre>
         </div>` : ""}
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+
+      <div id="upd-progress-slot"></div>
+      <div id="upd-log-box">
+        ${errText ? `
+          <div class="fa-card sev-high">
+            <div class="fa-head"><span class="fa-badge sev-high">ERROR</span><span class="fa-type">${isTr ? "Güncelleme Hatası" : "Upgrade Error"}</span></div>
+            <div class="fa-detail mono">${escapeHtml(errText)}</div>
+          </div>` : ""}
+        ${logText ? `
+          <div class="activity-block kbn-table-card" style="margin:0;">
+            <div class="pane-head kbn-table-head">Upgrade Log</div>
+            <pre class="upd-log-pre">${escapeHtml(logText)}</pre>
+          </div>` : ""}
+      </div>`;
+
+    foot.innerHTML = `
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        ${cur.release_url ? `<a class="btn btn-sm" href="${escapeHtml(cur.release_url)}" target="_blank" rel="noopener noreferrer">GitHub Release &nearr;</a>` : ""}
+        <span class="muted" style="font-size:11px;">${isTr ? "uploads/, cases/ ve .env korunur." : "uploads/, cases/ & .env are preserved."}</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
         ${cur.restart_required
           ? `<button type="button" class="btn btn-sm btn-primary" id="upd-restart-btn">${isTr ? "Sunucuyu Yeniden Başlat" : "Restart Server Now"}</button>`
           : `<button type="button" class="btn btn-sm btn-primary" id="upd-upgrade-btn" ${cur.status === "offline" ? "disabled" : ""}>${isTr ? "Güncelle (GitHub'dan Çek)" : "Upgrade Now (Pull from GitHub)"}</button>`}
-        ${cur.release_url ? `<a class="btn btn-sm" href="${escapeHtml(cur.release_url)}" target="_blank" rel="noopener noreferrer">GitHub</a>` : ""}
-      </div>
-      <div id="upd-log-box">${logText ? `<div class="activity-block"><div class="pane-head">Upgrade Log</div><pre style="margin:0;padding:8px 10px;max-height:180px;overflow:auto;">${escapeHtml(logText)}</pre></div>` : ""}</div>`;
+      </div>`;
 
-    body.querySelector("#upd-upgrade-btn")?.addEventListener("click", async (ev) => {
+    foot.querySelector("#upd-upgrade-btn")?.addEventListener("click", async (ev) => {
       const b = ev.currentTarget;
+      const slot = body.querySelector("#upd-progress-slot");
       b.disabled = true;
       b.textContent = isTr ? "Güncelleniyor..." : "Upgrading...";
+      let timer = null;
+      if (slot) {
+        slot.innerHTML = `
+          <div class="ui-loading-box" style="max-width:none;width:100%;box-shadow:none;">
+            <div class="ui-loading-top">
+              <span class="ui-spinner"></span>
+              <span class="ui-loading-label">${isTr ? "GitHub'dan güncelleme indiriliyor ve uygulanıyor..." : "Downloading & applying update from GitHub..."}</span>
+            </div>
+            <div class="ui-loading-bar-row">
+              <div class="ui-loading-bar-track"><div class="ui-loading-bar-fill" style="width:10%;"></div></div>
+              <span class="ui-loading-pct">10%</span>
+            </div>
+          </div>`;
+        let pct = 10;
+        const fill = slot.querySelector(".ui-loading-bar-fill");
+        const pctEl = slot.querySelector(".ui-loading-pct");
+        timer = setInterval(() => {
+          pct = Math.min(95, pct + Math.max(2, Math.round((96 - pct) * 0.14)));
+          if (fill) fill.style.width = `${pct}%`;
+          if (pctEl) pctEl.textContent = `${pct}%`;
+        }, 240);
+      }
       try {
         const res = await api("/api/update/upgrade", { method: "POST" });
+        if (timer) clearInterval(timer);
         const fresh = await pollUpdateStatus(false);
         renderBody(fresh || { ...cur, restart_required: res.restart_required, update_available: false, current_version: res.new_version, current_sha: res.new_sha }, res.log || res.message || "");
         showToast(res.message || (isTr ? "Güncelleme tamamlandı." : "Upgrade completed."));
       } catch (err) {
-        b.disabled = false;
-        b.textContent = isTr ? "Güncelle (GitHub'dan Çek)" : "Upgrade Now (Pull from GitHub)";
-        const logBox = body.querySelector("#upd-log-box");
-        if (logBox) logBox.innerHTML = `<div style="color:#f87171;" class="mono">${escapeHtml(err.message)}</div>`;
+        if (timer) clearInterval(timer);
+        renderBody(cur, "", err.message || "Upgrade failed");
       }
     });
 
-    body.querySelector("#upd-restart-btn")?.addEventListener("click", async (ev) => {
+    foot.querySelector("#upd-restart-btn")?.addEventListener("click", async (ev) => {
       const b = ev.currentTarget;
+      const slot = body.querySelector("#upd-progress-slot");
       b.disabled = true;
       b.textContent = isTr ? "Yeniden başlatılıyor..." : "Restarting...";
+      if (slot) {
+        slot.innerHTML = `
+          <div class="ui-loading-box" style="max-width:none;width:100%;box-shadow:none;">
+            <div class="ui-loading-top">
+              <span class="ui-spinner"></span>
+              <span class="ui-loading-label">${isTr ? "Sunucu yeniden başlatılıyor, bağlantı bekleniyor..." : "Restarting server, waiting for reconnect..."}</span>
+            </div>
+            <div class="ui-loading-bar-row">
+              <div class="ui-loading-bar-track"><div class="ui-loading-bar-fill" style="width:65%;"></div></div>
+              <span class="ui-loading-pct">65%</span>
+            </div>
+          </div>`;
+      }
       try {
         await api("/api/update/restart", { method: "POST" });
         showToast(isTr ? "Sunucu yeniden başlatılıyor, sayfa yenilenecek..." : "Server restarting, reloading page...");
@@ -9476,13 +9569,16 @@ function openUpdateModal(initialState) {
       } catch (err) {
         showToast(`Restart failed: ${err.message}`);
         b.disabled = false;
+        b.textContent = isTr ? "Sunucuyu Yeniden Başlat" : "Restart Server Now";
       }
     });
   };
 
   backdrop.querySelector("#upd-recheck-btn")?.addEventListener("click", async (ev) => {
     const b = ev.currentTarget;
+    const orig = b.textContent;
     b.disabled = true;
+    b.textContent = isTr ? "Kontrol ediliyor..." : "Checking...";
     try {
       const fresh = await api("/api/update/check", { method: "POST" });
       renderUpdatePill(fresh);
@@ -9491,6 +9587,7 @@ function openUpdateModal(initialState) {
       showToast(`Check failed: ${err.message}`);
     } finally {
       b.disabled = false;
+      b.textContent = orig;
     }
   });
 
