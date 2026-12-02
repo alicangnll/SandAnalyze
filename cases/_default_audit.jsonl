@@ -1,4 +1,0 @@
-{"timestamp": "2026-12-02 07:50:32 UTC", "case": "default", "action": "auth_login", "detail": "User 'vwr' (viewer) logged in"}
-{"timestamp": "2026-12-02 07:50:32 UTC", "case": "default", "action": "auth_login", "detail": "User 'ana' (analyst) logged in"}
-{"timestamp": "2026-12-02 09:14:41 UTC", "case": "default", "action": "auth_login", "detail": "User 'vwr' (viewer) logged in"}
-{"timestamp": "2026-12-02 09:14:41 UTC", "case": "default", "action": "auth_login", "detail": "User 'ana' (analyst) logged in"}
