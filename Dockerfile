@@ -30,7 +30,7 @@ COPY templates/ ./templates/
 COPY static/ ./static/
 COPY examples/rootfs/ ./examples/rootfs/
 
-RUN mkdir -p /app/uploads /app/reports /app/sessions /app/yara && \
+RUN mkdir -p /app/uploads /app/cases /app/reports /app/sessions /app/yara /app/symbols /app/annotations && \
     useradd -m -u 1000 sandanalyze && \
     chown -R sandanalyze:sandanalyze /app
 

@@ -17,9 +17,12 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./uploads:/app/uploads
+      - ./cases:/app/cases
       - ./reports:/app/reports
       - ./sessions:/app/sessions
       - ./yara:/app/yara
+      - ./symbols:/app/symbols
+      - ./annotations:/app/annotations
       - ./examples/rootfs:/app/examples/rootfs
       # Uncomment below if you have a .env file and want live hot-reload without restarting the container:
       # - ./.env:/app/.env:ro

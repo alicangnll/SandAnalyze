@@ -128,12 +128,52 @@ python3 app.py
 ```
 Open **http://127.0.0.1:5050** in your browser. Use `--host` and `--port` (or `HOST` / `PORT` env vars) to customize the bind address.
 
-### 5. Docker / Docker Compose
+### 5. Docker / Docker Compose Installation & Notes / Docker Kurulum Notları
+
+#### Option A — Docker Compose (Recommended / Önerilen)
 ```bash
-cp .env.example .env   # optional, for AI Assistant providers
+git clone https://github.com/alicangnll/SandAnalyze.git
+cd SandAnalyze
+cp .env.example .env   # optional: AI keys, RBAC users, auth tokens
 docker compose up --build -d
 ```
-Then open **http://127.0.0.1:5050**. Local `uploads/`, `reports/`, `sessions/`, `yara/`, `examples/rootfs/`, and `.env` are mounted as volumes (`docker-compose.yml` uses `platform: linux/amd64` for full Unicorn/Qiling stability on Apple Silicon hosts). To reach a local Ollama instance on your host from inside Docker, set `OLLAMA_BASE_URL=http://host.docker.internal:11434/v1` in `.env`.
+Open **http://127.0.0.1:5050** in your browser.
+
+#### Option B — Standalone Docker (`docker build` + `docker run`)
+```bash
+docker build --platform linux/amd64 -t sandanalyze:latest .
+docker run -d --name sandanalyze \
+  -p 127.0.0.1:5050:5050 \
+  --add-host=host.docker.internal:host-gateway \
+  -v "$(pwd)/uploads:/app/uploads" \
+  -v "$(pwd)/cases:/app/cases" \
+  -v "$(pwd)/reports:/app/reports" \
+  -v "$(pwd)/sessions:/app/sessions" \
+  -v "$(pwd)/yara:/app/yara" \
+  -v "$(pwd)/symbols:/app/symbols" \
+  -v "$(pwd)/annotations:/app/annotations" \
+  -v "$(pwd)/examples/rootfs:/app/examples/rootfs" \
+  --env-file .env \
+  sandanalyze:latest
+```
+
+#### Useful Docker Commands & Operational Notes / Önemli Docker Notları
+- **Persistent Volumes / Kalıcı Dizinler**: `uploads/`, `cases/`, `reports/`, `sessions/`, `yara/`, `symbols/`, `annotations/`, and `examples/rootfs/` are mounted from your host so evidence, cases, paired SandAcquire agent keys, and reports survive container rebuilds.
+- **Apple Silicon (M1/M2/M3/M4)**: `docker-compose.yml` pins `platform: linux/amd64` for full Unicorn / Qiling emulation stability.
+- **Local Ollama / Host AI**: To reach an Ollama or LM Studio instance running on the host from inside Docker, set `OLLAMA_BASE_URL=http://host.docker.internal:11434/v1` in `.env`.
+- **Remote SandAcquire Agents (LAN / Network)**: By default `docker-compose.yml` binds `127.0.0.1:5050:5050` (localhost-only). To enroll remote **SandAcquire** agents from other machines on your network, change `ports` to `"0.0.0.0:5050:5050"` (and ideally place behind a TLS reverse proxy such as Nginx/Caddy).
+- **Security & RBAC Environment Variables**:
+  - `SANDANALYZE_USERS="admin:pass1:admin,analyst:pass2:analyst,viewer:pass3:viewer"` — enables multi-user RBAC login.
+  - `SANDANALYZE_AUTH_TOKEN="your-secret-token"` — enables single-token API protection.
+  - `SANDANALYZE_ENROLL_TOKEN="SA-STATIC-TOKEN"` — optional static enrollment token for unattended SandAcquire agent onboarding.
+  - `SANDANALYZE_THREADS=16` — Gunicorn gthread worker thread count (default `16`).
+- **In-Container Auto-Updates**: Even though the container image has no `.git` folder, **SandAnalyze GitHub Update Manager** automatically falls back to downloading the signed GitHub Release ZIP archive and updating application files while preserving all mounted data volumes and `.env`.
+- **Logs, Healthcheck & Stop**:
+  ```bash
+  docker compose logs -f sandanalyze
+  docker inspect --format='{{.State.Health.Status}}' sandanalyze
+  docker compose down
+  ```
 
 ### 6. External MCP Clients (Optional)
 Connect external MCP clients (Claude Desktop, Cursor, etc.) either via HTTP `POST http://127.0.0.1:5050/mcp` or stdio:
