@@ -786,6 +786,8 @@ func executeLocalPeerTask(cmd string, rawPayload json.RawMessage) map[string]any
 	switch cmd {
 	case "devices":
 		return map[string]any{"ok": true, "disks": listDiskSources(), "memory": listMemorySources()}
+	case "procs":
+		return map[string]any{"ok": true, "processes": listLiveProcesses()}
 	case "job":
 		return map[string]any{"ok": true, "job": globalJob.Get()}
 	case "fs/list":
@@ -838,6 +840,16 @@ func executeLocalPeerTask(cmd string, rawPayload json.RawMessage) map[string]any
 			return map[string]any{"ok": false, "error": errMsg}
 		}
 		return map[string]any{"ok": true, "job": st}
+	case "net/ifaces":
+		return map[string]any{"ok": true, "interfaces": listNetworkInterfaces()}
+	case "net/capture":
+		var req struct {
+			Iface       string `json:"iface"`
+			DurationSec int    `json:"duration_sec"`
+			MaxPackets  int    `json:"max_packets"`
+		}
+		_ = json.Unmarshal(rawPayload, &req)
+		return runRemotePCAPCapture(req.Iface, req.DurationSec, req.MaxPackets)
 	default:
 		return map[string]any{"ok": false, "error": "unknown task cmd: " + cmd}
 	}

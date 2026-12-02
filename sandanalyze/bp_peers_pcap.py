@@ -205,6 +205,7 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
         cmd = str(payload.get("cmd") or "").strip()
         if not cmd:
             return jsonify({"error": "cmd required"}), 400
+        cmd_payload = payload.get("payload") or {}
         tid = secrets.token_hex(8)
         ev = threading.Event()
         box: dict[str, Any] = {}
@@ -212,13 +213,40 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
             if agent_id not in rev_agents:
                 return jsonify({"error": "Reverse agent not connected"}), 404
             rev_waiters[tid] = (ev, box)
-            rev_queues.setdefault(agent_id, []).append({"id": tid, "cmd": cmd, "payload": payload.get("payload") or {}})
-        ok = ev.wait(timeout=float(payload.get("timeout") or 20))
+            rev_queues.setdefault(agent_id, []).append({"id": tid, "cmd": cmd, "payload": cmd_payload})
+        wait_sec = float(payload.get("timeout") or 20)
+        if cmd == "net/capture":
+            dur = int(cmd_payload.get("duration_sec") or 10)
+            wait_sec = max(wait_sec, float(dur + 20))
+        ok = ev.wait(timeout=wait_sec)
         with rev_lock:
             rev_waiters.pop(tid, None)
         if not ok:
             return jsonify({"error": "Timed out waiting for reverse agent response"}), 504
-        return jsonify(box.get("result") or {"ok": True})
+        res = box.get("result") or {"ok": True}
+
+        # Automatically persist captured PCAP from remote agent straight into active case uploads/
+        if cmd == "net/capture" and isinstance(res, dict) and res.get("ok") and res.get("pcap_b64"):
+            import hashlib as _hl
+            import re as _re
+
+            raw_pcap = base64.b64decode(res.pop("pcap_b64"))
+            raw_name = str(res.get("filename") or f"capture_{agent_id}_{int(time.time())}.pcap")
+            safe_name = _re.sub(r"[^a-zA-Z0-9._-]+", "_", os.path.basename(raw_name)).strip("._")
+            if not safe_name.endswith(".pcap"):
+                safe_name += ".pcap"
+            os.makedirs(manager.uploads_dir, exist_ok=True)
+            dst = os.path.join(manager.uploads_dir, safe_name)
+            with open(dst, "wb") as f:
+                f.write(raw_pcap)
+            sha = _hl.sha256(raw_pcap).hexdigest()
+            res["saved"] = True
+            res["filename"] = safe_name
+            res["size"] = len(raw_pcap)
+            res["sha256"] = sha
+            case_manager.log_audit("peer_pcap_captured", f"agent={agent_id} file={safe_name} bytes={len(raw_pcap)} sha256={sha}")
+
+        return jsonify(res)
 
 
     @bp.route("/api/peers", methods=["GET", "POST"])

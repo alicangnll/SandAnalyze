@@ -28,19 +28,29 @@
   }
 
   function openLivePeersModal() {
-    document.querySelectorAll(".peer-wb-backdrop").forEach((el) => el.remove());
+    // If already open and minimized, simply restore it without losing state!
+    const existing = document.querySelector(".peer-wb-backdrop");
+    if (existing) {
+      existing.style.display = "flex";
+      document.querySelector(".peer-min-dock")?.remove();
+      return;
+    }
+    document.querySelectorAll(".peer-min-dock").forEach((el) => el.remove());
+
     const backdrop = document.createElement("div");
     backdrop.className = "ui-modal-backdrop peer-wb-backdrop";
     backdrop.innerHTML = `
-      <div class="ui-modal" style="width:min(1060px,calc(100vw - 28px));max-height:88vh;" role="dialog" aria-modal="true">
+      <div class="ui-modal" style="width:min(1080px,calc(100vw - 28px));max-height:88vh;" role="dialog" aria-modal="true">
         <div class="ui-modal-head" style="height:38px;padding:0 12px;">
           <div style="display:flex;align-items:center;gap:8px;">
-            <span class="ui-modal-title mono">SandAcquire Live Peers</span>
+            <span class="ui-modal-title mono">SandAcquire Agents</span>
             <span class="upd-status-pill ok">TLS 1.3 + AES-256-GCM</span>
+            <span class="kbn-cat-badge" id="peer-live-sync">LIVE · 2s</span>
           </div>
           <div style="display:flex;gap:6px;align-items:center;">
             <button type="button" class="btn-xs" id="peer-drawer-toggle" title="Toggle right Paired Endpoints panel">Paired Endpoints &raquo;</button>
             <button type="button" class="btn-xs" id="peer-wb-refresh">Refresh</button>
+            <button type="button" class="btn-xs" id="peer-wb-min" title="Minimize to floating dock">_</button>
             <button type="button" class="btn-xs" id="peer-wb-close">Close</button>
           </div>
         </div>
@@ -87,10 +97,29 @@
     const closeModal = () => {
       if (_peerJobTimer) { clearInterval(_peerJobTimer); _peerJobTimer = null; }
       if (_listRefreshTimer) { clearInterval(_listRefreshTimer); _listRefreshTimer = null; }
+      document.querySelectorAll(".peer-min-dock").forEach((el) => el.remove());
       backdrop.remove();
     };
+    const minimizeModal = () => {
+      backdrop.style.display = "none";
+      document.querySelectorAll(".peer-min-dock").forEach((el) => el.remove());
+      const dock = document.createElement("div");
+      dock.className = "peer-min-dock";
+      dock.style.cssText = "position:fixed;bottom:14px;right:14px;z-index:9998;display:flex;align-items:center;gap:8px;padding:7px 12px;background:var(--surface-2);border:1px solid #3b82f6;border-radius:4px;box-shadow:0 10px 28px rgba(0,0,0,0.7);cursor:pointer;";
+      dock.innerHTML = `
+        <span style="width:8px;height:8px;border-radius:50%;background:#34d399;display:inline-block;"></span>
+        <span class="mono" style="font-size:11.5px;font-weight:600;color:var(--text);">SandAcquire Agents</span>
+        <span class="kbn-cat-badge" id="peer-dock-cnt">${_peers.length} online</span>
+        <button type="button" class="btn-xs btn-primary" id="peer-dock-restore">Restore</button>`;
+      dock.addEventListener("click", () => {
+        backdrop.style.display = "flex";
+        dock.remove();
+      });
+      document.body.appendChild(dock);
+    };
+    backdrop.querySelector("#peer-wb-min")?.addEventListener("click", minimizeModal);
     backdrop.querySelector("#peer-wb-close").addEventListener("click", closeModal);
-    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) closeModal(); });
+    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) minimizeModal(); });
 
     const _peerCall = (peer, cmd, payload = {}) => {
       if (peer.mode === "reverse") {
@@ -107,28 +136,44 @@
       });
     };
 
+    const _fmtAgo = (iso) => {
+      if (!iso) return { text: "live", online: true };
+      const sec = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+      if (!Number.isFinite(sec)) return { text: "live", online: true };
+      if (sec <= 15) return { text: `online · ${sec}s ago`, online: true };
+      if (sec < 60) return { text: `${sec}s ago`, online: true };
+      return { text: `${Math.round(sec / 60)}m ago`, online: false };
+    };
+
     const renderPeerList = () => {
       const box = backdrop.querySelector("#peer-list-box");
       const cntEl = backdrop.querySelector("#peer-drawer-cnt");
+      const dockCnt = document.querySelector("#peer-dock-cnt");
       if (cntEl) cntEl.textContent = String(_peers.length);
+      if (dockCnt) dockCnt.textContent = `${_peers.length} online`;
       if (!_peers.length) {
-        box.innerHTML = `<div class="muted mono" style="padding:8px;font-size:11px;">No paired endpoints yet. Generate an Auto-Enroll token above or pair a direct peer.</div>`;
+        box.innerHTML = `<div class="muted mono" style="padding:8px;font-size:11px;">Waiting for agents (live 2s poll)... Generate an Auto-Enroll token below.</div>`;
         return;
       }
-      box.innerHTML = _peers.map((p) => `
+      box.innerHTML = _peers.map((p) => {
+        const ago = _fmtAgo(p.last_seen_utc);
+        const dotColor = ago.online ? "#34d399" : "#f59e0b";
+        return `
         <div class="peer-item" data-id="${_esc(p.id)}" style="padding:7px 8px;border-radius:3px;border:1px solid ${p.id === _activePeerId ? "#3b82f6" : "var(--border)"};background:${p.id === _activePeerId ? "rgba(59,130,246,0.12)" : "var(--bg)"};cursor:pointer;display:flex;flex-direction:column;gap:3px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <strong class="mono" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${_esc(p.name)}</strong>
+            <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;">
+              <span style="width:7px;height:7px;border-radius:50%;background:${dotColor};flex:0 0 auto;"></span>
+              <strong class="mono" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${_esc(p.name)}</strong>
+            </span>
             <span class="kbn-src-badge">${_esc(p.os || "?")}/${_esc(p.arch || "?")}</span>
           </div>
           <div class="mono muted" style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${p.mode === "reverse" ? `Agent: ${_esc(p.id)}` : _esc(p.url)}</div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px;">
-            ${p.mode === "reverse"
-              ? `<span class="rh-status-pill valid" style="font-size:9px;padding:1px 5px;">AUTO-ENROLLED</span>`
-              : `<span class="mono muted" style="font-size:9.5px;">TLS: ${_esc((p.tls_fingerprint || "").slice(0, 12))}…</span>`}
+            <span class="rh-status-pill ${ago.online ? "valid" : "tampered"}" style="font-size:9px;padding:1px 5px;">${_esc(ago.text.toUpperCase())}</span>
             <button type="button" class="btn-xs peer-del-btn" data-id="${_esc(p.id)}" data-mode="${_esc(p.mode || "direct")}">Remove</button>
           </div>
-        </div>`).join("");
+        </div>`;
+      }).join("");
 
       box.querySelectorAll(".peer-item").forEach((el) => {
         el.addEventListener("click", (ev) => {
@@ -167,9 +212,10 @@
       pane.innerHTML = `
         <div class="upd-meta-bar">
           <span class="mono"><strong>${_esc(peer.name)}</strong> · <span class="kbn-src-badge">${_esc(peer.os)}/${_esc(peer.arch)}</span> · <span class="muted">${_esc(peer.url)}</span></span>
-          <div style="display:flex;gap:6px;">
-            <button type="button" class="btn-xs" id="peer-tab-acq">Disk &amp; Memory Acquisition</button>
-            <button type="button" class="btn-xs" id="peer-tab-fs">Remote File Explorer</button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn-xs" id="peer-tab-acq">Disk &amp; Memory</button>
+            <button type="button" class="btn-xs" id="peer-tab-fs">File Explorer</button>
+            <button type="button" class="btn-xs" id="peer-tab-net">Network Capture (PCAP)</button>
           </div>
         </div>
         <div id="peer-tab-body" style="display:flex;flex-direction:column;gap:10px;"></div>`;
@@ -182,18 +228,102 @@
             <div id="peer-devs-box" class="kbn-table-scroll" style="max-height:200px;padding:8px;"><span class="muted mono">Querying encrypted peer devices...</span></div>
           </div>
           <div class="activity-block kbn-table-card" style="margin:0;">
-            <div class="pane-head kbn-table-head">Remote Acquisition Command</div>
-            <div style="padding:10px;display:grid;grid-template-columns:120px 1fr 1fr 90px;gap:8px;align-items:end;">
-              <div><label class="rh-meta-k">Mode</label><select id="ra-mode" class="kbn-select" style="width:100%;height:28px;"><option value="disk">disk</option><option value="mem">mem</option><option value="both">both</option></select></div>
-              <div><label class="rh-meta-k">Source (click row above or pid:PID)</label><input id="ra-src" type="text" value="auto" style="width:100%;height:28px;padding:0 8px;font-family:var(--mono);font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:3px;" /></div>
-              <div><label class="rh-meta-k">Remote Output Path (optional)</label><input id="ra-out" type="text" placeholder="Auto on endpoint" style="width:100%;height:28px;padding:0 8px;font-family:var(--mono);font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:3px;" /></div>
-              <div><label class="rh-meta-k">Max MB</label><input id="ra-max" type="number" min="0" value="0" style="width:100%;height:28px;padding:0 8px;font-family:var(--mono);font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:3px;" /></div>
+            <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span>Remote Acquisition Command</span>
+              <div class="kbn-seg-group" id="ra-mode-seg">
+                <button type="button" class="kbn-seg-btn active" data-mode="disk">Disk Image</button>
+                <button type="button" class="kbn-seg-btn" data-mode="mem">Memory Image</button>
+                <button type="button" class="kbn-seg-btn" data-mode="both">Disk + Memory</button>
+              </div>
             </div>
-            <div style="padding:0 10px 10px;display:flex;justify-content:flex-end;">
+            <div style="padding:10px;display:grid;grid-template-columns:1.25fr 1fr 95px;gap:10px;align-items:end;">
+              <div style="display:flex;flex-direction:column;gap:4px;">
+                <label class="rh-meta-k">Source Target</label>
+                <div style="display:flex;gap:5px;">
+                  <input id="ra-src" type="text" value="auto" style="flex:1;min-width:0;height:28px;padding:0 8px;font-family:var(--mono);font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:3px;" />
+                  <button type="button" class="btn-xs" id="ra-pick-proc-btn" style="height:28px;white-space:nowrap;">Pick Process</button>
+                </div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:4px;">
+                <label class="rh-meta-k">Remote Output Path (optional)</label>
+                <input id="ra-out" type="text" placeholder="Auto on endpoint" style="width:100%;height:28px;padding:0 8px;font-family:var(--mono);font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:3px;" />
+              </div>
+              <div style="display:flex;flex-direction:column;gap:4px;">
+                <label class="rh-meta-k">Max MB</label>
+                <input id="ra-max" type="number" min="0" value="0" style="width:100%;height:28px;padding:0 8px;font-family:var(--mono);font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:3px;" />
+              </div>
+            </div>
+            <div style="padding:8px 10px;border-top:1px solid var(--border);background:#101013;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="muted mono" style="font-size:10.5px;">ISO/IEC 27037 post-write SHA-256 verification + read-only lock enabled.</span>
               <button type="button" class="btn btn-sm btn-primary" id="ra-start-btn">Start Remote Acquisition</button>
             </div>
           </div>
+          <div id="ra-proc-picker-box"></div>
           <div id="ra-job-box"></div>`;
+
+        let raMode = "disk";
+        const setRaMode = (m) => {
+          raMode = m;
+          body.querySelectorAll("#ra-mode-seg .kbn-seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === m));
+        };
+        body.querySelectorAll("#ra-mode-seg .kbn-seg-btn").forEach((b) =>
+          b.addEventListener("click", () => setRaMode(b.dataset.mode))
+        );
+
+        const openRemoteProcPicker = async () => {
+          const pbox = body.querySelector("#ra-proc-picker-box");
+          if (!pbox) return;
+          setRaMode("mem");
+          pbox.innerHTML = `<div class="ui-loading-box" style="max-width:none;width:100%;"><div class="ui-loading-top"><span class="ui-spinner"></span><span class="ui-loading-label">Listing live processes on ${_esc(peer.name)}...</span></div></div>`;
+          try {
+            const pr = await _peerCall(peer, "procs", {});
+            const list = pr.processes || [];
+            pbox.innerHTML = `
+              <div class="activity-block kbn-table-card" style="margin:0;">
+                <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span>Live Processes on ${_esc(peer.name)} (${list.length} · click any row to select PID)</span>
+                  <div style="display:flex;gap:6px;align-items:center;">
+                    <input id="ra-proc-filter" type="text" class="kbn-search-input" placeholder="Filter PID, name, user..." style="width:170px;height:22px;padding:1px 6px;background:var(--bg);border:1px solid var(--border);border-radius:3px;" />
+                    <button type="button" class="btn-xs" id="ra-proc-close">Hide</button>
+                  </div>
+                </div>
+                <div class="kbn-table-scroll" style="max-height:220px;">
+                  <table class="kbn-table">
+                    <thead><tr><th style="width:72px;">PID</th><th style="width:175px;">Process</th><th style="width:95px;">User</th><th style="width:88px;">RSS</th><th>Command</th></tr></thead>
+                    <tbody>
+                      ${list.map((p) => {
+                        const sb = `${p.pid} ${p.name} ${p.user || ""} ${p.cmd || ""}`.toLowerCase();
+                        return `
+                          <tr class="kbn-row sev-info ra-proc-row" data-pid="${p.pid}" data-name="${_esc(p.name)}" data-search="${_esc(sb)}" style="cursor:pointer;">
+                            <td><span class="kbn-src-badge">${p.pid}</span></td>
+                            <td class="mono" style="font-weight:600;">${_esc(p.name)}</td>
+                            <td class="mono muted" style="font-size:11px;">${_esc(p.user || "—")}</td>
+                            <td class="mono muted" style="font-size:11px;">${p.rss_kb ? _fmtB(p.rss_kb * 1024) : "—"}</td>
+                            <td class="mono muted" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px;" title="${_esc(p.cmd || "")}">${_esc(p.cmd || "—")}</td>
+                          </tr>`;
+                      }).join("")}
+                    </tbody>
+                  </table>
+                </div>
+              </div>`;
+            pbox.querySelector("#ra-proc-close")?.addEventListener("click", () => { pbox.innerHTML = ""; });
+            pbox.querySelector("#ra-proc-filter")?.addEventListener("input", (ev) => {
+              const q = (ev.target.value || "").trim().toLowerCase();
+              pbox.querySelectorAll(".ra-proc-row").forEach((r) => r.classList.toggle("hidden", Boolean(q && !r.dataset.search.includes(q))));
+            });
+            pbox.querySelectorAll(".ra-proc-row").forEach((tr) =>
+              tr.addEventListener("click", () => {
+                body.querySelector("#ra-src").value = `pid:${tr.dataset.pid}`;
+                setRaMode("mem");
+                _toast(`Selected PID ${tr.dataset.pid} (${tr.dataset.name})`);
+                pbox.innerHTML = "";
+              })
+            );
+          } catch (err) {
+            pbox.innerHTML = `<div class="mono" style="color:#f87171;">Failed to list remote processes: ${_esc(err.message)}</div>`;
+          }
+        };
+        body.querySelector("#ra-pick-proc-btn")?.addEventListener("click", openRemoteProcPicker);
 
         try {
           const d = await _peerCall(peer, "devices", {});
@@ -208,8 +338,12 @@
               <td><span class="fa-badge ${x.readable ? "sev-info" : "sev-high"}">${x.readable ? "OK" : "NO-PERM"}</span></td>
             </tr>`).join("")}</tbody></table>`;
           db.querySelectorAll(".ra-dev-row").forEach((tr) => tr.addEventListener("click", () => {
+            if (tr.dataset.kind === "process" || tr.dataset.path === "pid:<PID>") {
+              openRemoteProcPicker();
+              return;
+            }
             body.querySelector("#ra-src").value = tr.dataset.path;
-            body.querySelector("#ra-mode").value = (tr.dataset.kind === "memory" || tr.dataset.kind === "process") ? "mem" : "disk";
+            setRaMode(tr.dataset.kind === "memory" ? "mem" : "disk");
           }));
         } catch (err) {
           body.querySelector("#peer-devs-box").innerHTML = `<div class="mono" style="color:#f87171;">${_esc(err.message)}</div>`;
@@ -249,7 +383,7 @@
         body.querySelector("#ra-start-btn").addEventListener("click", async () => {
           try {
             const res = await _peerCall(peer, "acquire", {
-              mode: body.querySelector("#ra-mode").value,
+              mode: raMode,
               source: body.querySelector("#ra-src").value.trim() || "auto",
               out_path: body.querySelector("#ra-out").value.trim(),
               max_mb: Number(body.querySelector("#ra-max").value) || 0,
@@ -314,8 +448,106 @@
         loadDir(startPath);
       };
 
+      const showNetTab = async () => {
+        const body = pane.querySelector("#peer-tab-body");
+        body.innerHTML = `
+          <div class="activity-block kbn-table-card" style="margin:0;">
+            <div class="pane-head kbn-table-head">Remote Network Interfaces (click to select)</div>
+            <div id="rnet-ifaces-box" class="kbn-table-scroll" style="max-height:175px;padding:8px;"><span class="muted mono">Querying endpoint network interfaces...</span></div>
+          </div>
+          <div class="activity-block kbn-table-card" style="margin:0;">
+            <div class="pane-head kbn-table-head">Remote Live PCAP Capture &rarr; Save on SandAnalyze Server</div>
+            <div style="padding:10px;display:grid;grid-template-columns:1fr 120px 130px auto;gap:8px;align-items:end;">
+              <div><label class="rh-meta-k">Interface</label><input id="rnet-iface" type="text" value="${peer.os === "darwin" ? "en0" : "any"}" style="width:100%;height:28px;padding:0 8px;font-family:var(--mono);font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border-strong);border-radius:3px;" /></div>
+              <div><label class="rh-meta-k">Duration (sec)</label><select id="rnet-dur" class="kbn-select" style="width:100%;height:28px;"><option value="5">5 sec</option><option value="10" selected>10 sec</option><option value="30">30 sec</option><option value="60">60 sec</option></select></div>
+              <div><label class="rh-meta-k">Max Packets</label><select id="rnet-maxp" class="kbn-select" style="width:100%;height:28px;"><option value="1000">1,000</option><option value="3000" selected>3,000</option><option value="10000">10,000</option></select></div>
+              <button type="button" class="btn btn-sm btn-primary" id="rnet-start-btn" style="height:28px;">Capture PCAP</button>
+            </div>
+          </div>
+          <div id="rnet-result-box"></div>`;
+
+        try {
+          const d = await _peerCall(peer, "net/ifaces", {});
+          const ifs = d.interfaces || [];
+          const ib = body.querySelector("#rnet-ifaces-box");
+          ib.style.padding = "0";
+          ib.innerHTML = `<table class="kbn-table"><thead><tr><th style="width:110px;">Interface</th><th>IP Addresses</th><th style="width:130px;">MAC</th><th style="width:70px;">State</th></tr></thead><tbody>${ifs.map((x) => `
+            <tr class="kbn-row ${x.up ? "sev-info" : ""} rnet-if-row" data-if="${_esc(x.name)}" style="cursor:pointer;">
+              <td><span class="kbn-src-badge">${_esc(x.name)}</span></td>
+              <td class="mono muted" style="font-size:11px;">${_esc((x.addrs || []).join(", ") || "—")}</td>
+              <td class="mono muted" style="font-size:10.5px;">${_esc(x.mac || "—")}</td>
+              <td><span class="fa-badge ${x.up ? "sev-info" : "sev-medium"}">${x.up ? "UP" : "DOWN"}</span></td>
+            </tr>`).join("")}</tbody></table>`;
+          ib.querySelectorAll(".rnet-if-row").forEach((tr) =>
+            tr.addEventListener("click", () => { body.querySelector("#rnet-iface").value = tr.dataset.if; })
+          );
+        } catch (err) {
+          body.querySelector("#rnet-ifaces-box").innerHTML = `<div class="mono" style="color:#f87171;">${_esc(err.message)}</div>`;
+        }
+
+        body.querySelector("#rnet-start-btn").addEventListener("click", async (ev) => {
+          const b = ev.currentTarget;
+          const rbox = body.querySelector("#rnet-result-box");
+          const iface = body.querySelector("#rnet-iface").value.trim() || "any";
+          const dur = Number(body.querySelector("#rnet-dur").value) || 10;
+          const maxp = Number(body.querySelector("#rnet-maxp").value) || 3000;
+          b.disabled = true;
+          b.textContent = "Capturing...";
+          let elapsed = 0;
+          rbox.innerHTML = `
+            <div class="ui-loading-box" style="max-width:none;width:100%;">
+              <div class="ui-loading-top"><span class="ui-spinner"></span><span class="ui-loading-label">Capturing live traffic on ${_esc(peer.name)} (${_esc(iface)}) for ${dur}s &amp; streaming encrypted PCAP...</span></div>
+              <div class="ui-loading-bar-row"><div class="ui-loading-bar-track"><div class="ui-loading-bar-fill" style="width:6%;"></div></div><span class="ui-loading-pct">0/${dur}s</span></div>
+            </div>`;
+          const fill = rbox.querySelector(".ui-loading-bar-fill");
+          const pctEl = rbox.querySelector(".ui-loading-pct");
+          const iv = setInterval(() => {
+            elapsed = Math.min(dur, elapsed + 1);
+            const pct = Math.min(95, Math.round((elapsed / dur) * 95));
+            if (fill) fill.style.width = `${pct}%`;
+            if (pctEl) pctEl.textContent = `${elapsed}/${dur}s`;
+          }, 1000);
+          try {
+            const res = await _peerCall(peer, "net/capture", { iface, duration_sec: dur, max_packets: maxp });
+            clearInterval(iv);
+            if (!res.ok) {
+              rbox.innerHTML = `<div class="fa-card sev-high"><div class="fa-head"><span class="fa-badge sev-high">ERROR</span><span class="fa-type">Remote PCAP Capture Failed</span></div><div class="fa-detail mono">${_esc(res.error || "Unknown error")}</div></div>`;
+              return;
+            }
+            if (typeof loadSamples === "function") await loadSamples();
+            rbox.innerHTML = `
+              <div class="activity-block kbn-table-card" style="margin:0;">
+                <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;">
+                  <span style="color:#34d399;">PCAP Saved on SandAnalyze Server (${_fmtB(res.size || 0)})</span>
+                  <button type="button" class="btn-xs btn-primary" id="rnet-open-pcap-btn">Open PCAP in SandAnalyze</button>
+                </div>
+                <div class="rh-meta-grid">
+                  <div class="rh-meta-cell"><span class="rh-meta-k">Saved Filename</span><span class="rh-meta-v">${_esc(res.filename)}</span></div>
+                  <div class="rh-meta-cell"><span class="rh-meta-k">Capture Engine</span><span class="rh-meta-v">${_esc(res.method || "libpcap")}</span></div>
+                  <div class="rh-meta-cell"><span class="rh-meta-k">SHA-256</span><span class="rh-meta-v">${_esc(res.sha256 || "—")}</span></div>
+                </div>
+              </div>`;
+            rbox.querySelector("#rnet-open-pcap-btn")?.addEventListener("click", async () => {
+              if (typeof selectSample === "function" && res.filename) {
+                closeModal();
+                await selectSample(res.filename);
+              }
+            });
+            _toast(`Captured & saved ${res.filename} (${_fmtB(res.size || 0)})`);
+          } catch (err) {
+            clearInterval(iv);
+            rbox.innerHTML = `<div class="fa-card sev-high"><div class="fa-head"><span class="fa-badge sev-high">ERROR</span><span class="fa-type">Capture Error</span></div><div class="fa-detail mono">${_esc(err.message)}</div></div>`;
+          } finally {
+            clearInterval(iv);
+            b.disabled = false;
+            b.textContent = "Capture PCAP";
+          }
+        });
+      };
+
       pane.querySelector("#peer-tab-acq").addEventListener("click", showAcqTab);
       pane.querySelector("#peer-tab-fs").addEventListener("click", () => showFsTab(""));
+      pane.querySelector("#peer-tab-net").addEventListener("click", showNetTab);
       showAcqTab();
     };
 
@@ -419,7 +651,7 @@
     });
 
     loadPeers(true);
-    _listRefreshTimer = setInterval(() => loadPeers(false), 5000);
+    _listRefreshTimer = setInterval(() => loadPeers(false), 2000);
   }
 
   document.addEventListener("DOMContentLoaded", () => {

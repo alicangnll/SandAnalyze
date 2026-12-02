@@ -423,7 +423,7 @@ function renderPeer(p) {
         <div class="kv-cell copyable" onclick="copyText('TLS Fingerprint', '${esc(p.tls_fingerprint)}')" title="Click to copy"><span class="kv-k">TLS Cert SHA-256</span><span class="kv-v">${esc(p.tls_fingerprint)}</span></div>
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span class="muted" style="font-size:11px;">Paste the Pairing Bundle into SandAnalyze &rarr; Live Peers.</span>
+        <span class="muted" style="font-size:11px;">Open SandAnalyze &rarr; Agents to manage connected endpoints.</span>
         <button type="button" class="btn btn-xs btn-primary" id="copy-bundle-btn">Copy Pairing Bundle</button>
       </div>`;
     $("#copy-bundle-btn")?.addEventListener("click", () => copyText("Pairing Bundle", bundle));
