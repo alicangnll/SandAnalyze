@@ -467,20 +467,41 @@
             const m = job.manifest;
             jb.innerHTML = `
               <div class="activity-block kbn-table-card" style="margin:0;">
-                <div class="pane-head kbn-table-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <span style="color:#34d399;">Remote Acquisition Complete (${_fmtB(m.bytes_written)}${m.verified ? " · SHA-256 Verified" : ""})</span>
-                  <div style="display:flex;gap:6px;">
-                    <button type="button" class="btn-xs" id="ra-local-insp-btn">Inspect Locally on Endpoint</button>
-                    <button type="button" class="btn-xs btn-primary" id="ra-pull-btn">Pull to SandAnalyze &amp; Inspect</button>
+                <div class="pane-head kbn-table-head" style="height:auto;min-height:36px;padding:8px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <span style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span style="color:#34d399;font-weight:700;">Remote Acquisition Complete</span>
+                    <span class="kbn-cat-badge">${_fmtB(m.bytes_written)}</span>
+                    ${m.verified ? `<span class="rh-status-pill valid">SHA-256 VERIFIED</span>` : ""}
+                  </span>
+                  <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                    <button type="button" class="btn-xs" id="ra-local-insp-btn">Inspect Locally</button>
+                    <button type="button" class="btn-xs btn-primary" id="ra-pull-btn">Pull &amp; Inspect</button>
                   </div>
                 </div>
-                <div class="rh-meta-grid">
-                  <div class="rh-meta-cell"><span class="rh-meta-k">Remote File</span><span class="rh-meta-v">${_esc(m.output_file)}</span></div>
-                  <div class="rh-meta-cell"><span class="rh-meta-k">SHA-256</span><span class="rh-meta-v">${_esc(m.raw_sha256)}</span></div>
-                  <div class="rh-meta-cell"><span class="rh-meta-k">MD5</span><span class="rh-meta-v">${_esc(m.raw_md5)}</span></div>
+                <div class="rh-meta-grid" style="padding:10px 12px;gap:8px;">
+                  <div class="rh-meta-cell copyable ra-copy-meta" data-label="Remote File" data-copy="${_esc(m.output_file)}" title="Click to copy: ${_esc(m.output_file)}">
+                    <span class="rh-meta-k">Remote File</span>
+                    <span class="rh-meta-v">${_esc(m.output_file)}</span>
+                  </div>
+                  <div class="rh-meta-cell copyable ra-copy-meta" data-label="SHA-256" data-copy="${_esc(m.raw_sha256)}" title="Click to copy: ${_esc(m.raw_sha256)}">
+                    <span class="rh-meta-k">SHA-256</span>
+                    <span class="rh-meta-v">${_esc(m.raw_sha256)}</span>
+                  </div>
+                  <div class="rh-meta-cell copyable ra-copy-meta" data-label="MD5" data-copy="${_esc(m.raw_md5)}" title="Click to copy: ${_esc(m.raw_md5)}">
+                    <span class="rh-meta-k">MD5</span>
+                    <span class="rh-meta-v">${_esc(m.raw_md5)}</span>
+                  </div>
                 </div>
-                <div id="ra-post-box" style="padding:8px 10px;"></div>
+                <div id="ra-post-box" style="padding:10px 12px;"></div>
               </div>`;
+            jb.querySelectorAll(".ra-copy-meta").forEach((cell) =>
+              cell.addEventListener("click", () => {
+                const v = cell.dataset.copy || "";
+                if (!v) return;
+                navigator.clipboard?.writeText(v).catch(() => {});
+                _toast(`Copied ${cell.dataset.label}: ${v.slice(0, 32)}${v.length > 32 ? "..." : ""}`);
+              })
+            );
             const postBox = jb.querySelector("#ra-post-box");
             jb.querySelector("#ra-local-insp-btn").addEventListener("click", () => runLocalInspect(peer, m.output_file, postBox));
             jb.querySelector("#ra-pull-btn").addEventListener("click", () => runPullToSandAnalyze(peer, m.output_file, postBox, closeModal));
@@ -698,8 +719,31 @@
     };
 
     const runPullToSandAnalyze = async (peer, rpath, box, onDoneClose) => {
+      const baseName = String(rpath || "").replace(/\\/g, "/").split("/").pop() || rpath;
+      let progIv = null;
       if (box) {
-        box.innerHTML = `<div class="ui-loading-box" style="max-width:none;width:100%;"><div class="ui-loading-top"><span class="ui-spinner"></span><span class="ui-loading-label">Transferring ${_esc(rpath)} over AES-256-GCM into SandAnalyze uploads/...</span></div><div class="ui-loading-bar-row"><div class="ui-loading-bar-track"><div class="ui-loading-bar-fill" style="width:45%;"></div></div><span class="ui-loading-pct">AES-256</span></div></div>`;
+        box.innerHTML = `
+          <div class="ui-loading-box" style="max-width:none;width:100%;box-shadow:none;padding:10px 12px;">
+            <div class="ui-loading-top" style="justify-content:space-between;">
+              <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;">
+                <span class="ui-spinner"></span>
+                <span class="ui-loading-label mono" style="font-size:11.5px;">Transferring <strong>${_esc(baseName)}</strong> into SandAnalyze uploads/...</span>
+              </span>
+              <span class="kbn-src-badge" style="flex:0 0 auto;">AES-256-GCM</span>
+            </div>
+            <div class="ui-loading-bar-row">
+              <div class="ui-loading-bar-track"><div class="ui-loading-bar-fill" style="width:8%;"></div></div>
+              <span class="ui-loading-pct" style="flex:0 0 38px;">8%</span>
+            </div>
+          </div>`;
+        let pct = 8;
+        const fill = box.querySelector(".ui-loading-bar-fill");
+        const pctEl = box.querySelector(".ui-loading-pct");
+        progIv = setInterval(() => {
+          pct = Math.min(95, pct + Math.max(1, Math.round((96 - pct) * 0.08)));
+          if (fill) fill.style.width = `${pct}%`;
+          if (pctEl) pctEl.textContent = `${pct}%`;
+        }, 450);
       }
       try {
         let res;
@@ -713,6 +757,11 @@
             body: JSON.stringify({ path: rpath }),
           });
         }
+        if (progIv) clearInterval(progIv);
+        const fill = box?.querySelector(".ui-loading-bar-fill");
+        const pctEl = box?.querySelector(".ui-loading-pct");
+        if (fill) fill.style.width = "100%";
+        if (pctEl) pctEl.textContent = "100%";
         _toast(`Transferred ${res.filename} (${_fmtB(res.size)}) — opening in Inspector...`);
         if (typeof loadSamples === "function") await loadSamples();
         if (typeof selectSample === "function" && res.filename) {
@@ -720,7 +769,8 @@
           await selectSample(res.filename);
         }
       } catch (err) {
-        if (box) box.innerHTML = `<div class="mono" style="color:#f87171;">Pull failed: ${_esc(err.message)}</div>`;
+        if (progIv) clearInterval(progIv);
+        if (box) box.innerHTML = `<div class="fa-card sev-high"><div class="fa-head"><span class="fa-badge sev-high">ERROR</span><span class="fa-type">Transfer Failed</span></div><div class="fa-detail mono">${_esc(err.message)}</div></div>`;
       }
     };
 

@@ -297,6 +297,8 @@ def detect_memory_image(path: str, head: bytes | None = None) -> dict[str, Any]:
         return {"is_memory_image": True, "format": "Windows Crash Dump (64-bit)", "os_hint": "Windows", "bits": 64}
     if head.startswith(b"PAGEDUMP"):
         return {"is_memory_image": True, "format": "Windows Crash Dump (32-bit)", "os_hint": "Windows", "bits": 32}
+    if head.startswith(b"MDMP"):
+        return {"is_memory_image": True, "format": "Windows Process MiniDump (MDMP)", "os_hint": "Windows", "bits": 64}
     if len(head) >= 32 and head[:4] == b"EMiL":
         return {"is_memory_image": True, "format": "Linux LiME RAM Image", "os_hint": "Linux", "bits": 64}
     if len(head) >= 20 and head[:4] == b"\x7fELF":
@@ -304,6 +306,13 @@ def detect_memory_image(path: str, head: bytes | None = None) -> dict[str, Any]:
         if e_type == 4:  # ET_CORE
             bits = 64 if head[4] == 2 else 32
             return {"is_memory_image": True, "format": f"ELF Core Dump ({bits}-bit)", "os_hint": "Linux", "bits": bits}
+    if len(head) >= 16 and head[:4] in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce"):
+        endian = "<" if head[:4] in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe") else ">"
+        cputype, _cpusub, filetype = struct.unpack_from(endian + "III", head, 4)
+        if filetype == 4:  # MH_CORE (macOS Process Memory Core Dump)
+            bits = 64 if head[:4] in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf") else 32
+            arch_lbl = "ARM64" if (cputype & 0xFF) == 12 else ("x86_64" if (cputype & 0xFF) == 7 else f"{bits}-bit")
+            return {"is_memory_image": True, "format": f"macOS Mach-O Core Dump ({arch_lbl})", "os_hint": "macOS", "bits": bits}
     if ext in MEM_IMAGE_EXTS:
         # Don't misclassify normal PE/ELF/ZIP/Mach-O executables unless they are raw/vmem/dmp
         if head[:2] == b"MZ" or head[:4] in (b"PK\x03\x04", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe"):

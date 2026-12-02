@@ -1983,7 +1983,7 @@ def inspect_binary(path: str) -> dict[str, Any]:
         except Exception as exc:
             result["parse_warning"] = f"PE parse warning: {exc}"
             result.update(_parse_pe_fallback(data))
-    elif data[:4] == b"\x7fELF":
+    elif data[:4] == b"\x7fELF" and not (len(data) >= 20 and struct.unpack_from("<H", data, 16)[0] == 4):
         result.update(_parse_elf(data))
     elif data[:4] in (
         b"\xcf\xfa\xed\xfe",
@@ -1991,6 +1991,10 @@ def inspect_binary(path: str) -> dict[str, Any]:
         b"\xfe\xed\xfa\xcf",
         b"\xfe\xed\xfa\xce",
         b"\xca\xfe\xba\xbe",
+    ) and not (
+        len(data) >= 16
+        and data[:4] != b"\xca\xfe\xba\xbe"
+        and struct.unpack_from(("<" if data[:4] in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe") else ">") + "I", data, 12)[0] == 4
     ):
         result.update(_parse_macho(data))
     elif data[:4] == b"dex\n":
