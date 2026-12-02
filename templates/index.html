@@ -69,6 +69,18 @@
 
   <div class="workbench">
     <aside class="rail" id="upload-dropzone">
+      <div class="rail-section" style="padding-bottom:6px;border-bottom:1px solid var(--border);">
+        <div class="rail-header" style="margin-bottom:4px;">
+          <span>Case Workspace</span>
+          <div class="rail-actions">
+            <button type="button" class="btn-xs" id="case-new-btn" title="Create isolated DFIR Case">+ Case</button>
+            <a class="btn-xs" id="case-export-btn" href="/api/cases/default/export" download style="text-decoration:none;" title="Export Case ZIP (samples + audit log)">ZIP</a>
+          </div>
+        </div>
+        <select id="case-select" class="kbn-select" style="width:100% !important;height:24px;font-size:11px;">
+          <option value="default">Default Workspace</option>
+        </select>
+      </div>
       <div class="rail-section">
         <div class="rail-header">
           <span data-i18n="rail.binaries">Binaries</span>
@@ -1834,5 +1846,6 @@
   <div id="code-hover-card" class="code-hover-card hidden" role="tooltip"></div>
   <div id="toast" class="toast hidden"></div>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/case_yara.js') }}"></script>
 </body>
 </html>

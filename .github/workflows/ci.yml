@@ -1,0 +1,41 @@
+name: SandAnalyze CI
+
+on:
+  push:
+    branches: [ main, dev ]
+  pull_request:
+    branches: [ main, dev ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Core Dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install flask pefile capstone
+
+      - name: Frontend JS Syntax Check
+        run: |
+          node --check static/app.js
+          if [ -d static/js ]; then
+            for f in static/js/*.js; do node --check "$f"; done
+          fi
+
+      - name: Run Automated Regression Test Suite
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python3 -B -m unittest discover -s tests -v

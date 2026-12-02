@@ -775,6 +775,41 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "description": "Build a multi-sample case entity correlation / pivot graph linking samples across uploads/ and exefiles/ by shared IPs, domains, PE Rich MD5, Imphash, and CTPH fuzzy similarity.",
         "inputSchema": {"type": "object", "properties": {}, "required": []},
     },
+    {
+        "name": "generate_structural_yara",
+        "description": "Generate a relocation-safe structural YARA rule (wildcarded Capstone opcodes + magic/filesize/imphash/Rich MD5 invariants) from any inspected binary and optionally save to yara/.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Binary filename"},
+                "rule_name": {"type": "string", "description": "Optional custom YARA rule name"},
+                "save": {"type": "boolean", "description": "If true, save directly to yara/"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "manage_cases",
+        "description": "List, create, or switch isolated DFIR Case Workspaces (`cases/<id>/`) with per-case audit logs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "description": "list | create | select | audit (default list)"},
+                "name": {"type": "string", "description": "Case name or ID (for create/select)"},
+                "description": {"type": "string", "description": "Optional case description (for create)"},
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "get_case_audit_log",
+        "description": "Retrieve the UTC audit trail (`audit.jsonl`) for the active or specified DFIR Case Workspace.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"case_id": {"type": "string", "description": "Optional case ID (default active)"}},
+            "required": [],
+        },
+    },
 ]
 
 
@@ -1608,6 +1643,39 @@ class SandAnalyzeMCP:
 
             dirs = [self.sandbox.uploads_dir, os.path.join(self.sandbox.project_root, "exefiles")]
             return build_pivot_graph(dirs)
+
+        if name == "generate_structural_yara":
+            from sandanalyze.yara_generator import generate_structural_yara
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            res = generate_structural_yara(path, rule_name=str(args.get("rule_name") or ""))
+            if args.get("save"):
+                os.makedirs(self.yara.yara_dir, exist_ok=True)
+                with open(os.path.join(self.yara.yara_dir, res["filename"]), "w", encoding="utf-8") as f:
+                    f.write(res["rule"])
+                res["saved_as"] = res["filename"]
+            return res
+
+        if name == "manage_cases":
+            from sandanalyze.case_manager import CaseManager
+
+            cm = CaseManager(self.sandbox.project_root, self.sandbox.uploads_dir)
+            act = str(args.get("action") or "list").lower()
+            if act == "create":
+                return cm.create_case(str(args.get("name") or "case"), str(args.get("description") or ""))
+            if act == "select":
+                new_dir = cm.select_case(str(args.get("name") or "default"))
+                self.sandbox.uploads_dir = new_dir
+                return {"active_case": cm.active_case_id, "uploads_dir": new_dir}
+            if act == "audit":
+                return {"audit": cm.get_audit_log(args.get("name"))}
+            return {"cases": cm.list_cases()}
+
+        if name == "get_case_audit_log":
+            from sandanalyze.case_manager import CaseManager
+
+            cm = CaseManager(self.sandbox.project_root, self.sandbox.uploads_dir)
+            return {"audit": cm.get_audit_log(args.get("case_id"))}
 
         raise ValueError(f"Unknown MCP tool: {name}")
 

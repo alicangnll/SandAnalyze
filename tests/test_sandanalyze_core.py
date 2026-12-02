@@ -232,8 +232,33 @@ class TestInlineDisasmAndWebSecurity(unittest.TestCase):
         # Updater semver check
         self.assertGreater(updater._parse_semver("v2.2.0"), updater._parse_semver("2.1.0"))
 
-        # MCP tools count (61 tools)
-        self.assertEqual(len(mcp_server.MCP_TOOLS), 61)
+        # MCP tools count (64 tools)
+        self.assertEqual(len(mcp_server.MCP_TOOLS), 64)
+
+    def test_case_workspaces_and_structural_yara(self) -> None:
+        from sandanalyze.case_manager import CaseManager
+        from sandanalyze.yara_generator import generate_structural_yara
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cm = CaseManager(tmp, os.path.join(tmp, "uploads"))
+            created = cm.create_case("Case-IR-Test", "Unit test case")
+            self.assertEqual(created["id"], "case-ir-test")
+            udir = cm.select_case("case-ir-test")
+            self.assertTrue(os.path.isdir(udir))
+            sample_p = os.path.join(udir, "sample.bin")
+            with open(sample_p, "wb") as f:
+                f.write(b"\x55\x48\x89\xe5\x48\x83\xec\x20\x48\x8d\x3d\x11\x22\x33\x44\xc3" + b"UniqueArtifactString99" + b"\x00" * 64)
+            zname, zbytes = cm.export_case_zip("case-ir-test")
+            self.assertTrue(zname.endswith(".zip") and zbytes[:2] == b"PK")
+            self.assertGreaterEqual(len(cm.get_audit_log("case-ir-test")), 2)
+
+            yr = generate_structural_yara(sample_p, rule_name="TestStructRule")
+            self.assertIn("rule TestStructRule", yr["rule"])
+            self.assertIn("filesize >=", yr["rule"])
+            self.assertGreaterEqual(yr["opcode_patterns"], 1)
+
+            self.assertTrue(cm.delete_case("case-ir-test"))
+            self.assertEqual(cm.active_case_id, "default")
 
 
 if __name__ == "__main__":

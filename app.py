@@ -39,6 +39,7 @@ from sandanalyze.re_tools import (
     patch_binary,
     unpack_or_carve,
 )
+from sandanalyze.case_manager import CaseManager
 from sandanalyze.updater import UpdateManager, schedule_server_restart
 from sandanalyze.yara_engine import YaraManager
 
@@ -89,8 +90,80 @@ manager = SandboxManager(BASE_DIR)
 qdb_manager = QdbManager(BASE_DIR, manager.uploads_dir, manager.rootfs_dir)
 yara_manager = YaraManager(BASE_DIR)
 annotations_store = AnnotationsStore(BASE_DIR)
+case_manager = CaseManager(BASE_DIR, manager.uploads_dir)
 update_manager = UpdateManager(BASE_DIR)
 mcp_server = SandAnalyzeMCP(manager, qdb_manager, yara_manager, annotations_store)
+
+
+@app.route("/api/cases", methods=["GET", "POST"])
+def api_cases():
+    """List or create isolated DFIR Case Workspaces."""
+    if request.method == "POST":
+        payload = request.get_json(silent=True) or {}
+        name = (payload.get("name") or "").strip()
+        desc = (payload.get("description") or "").strip()
+        if not name:
+            return jsonify({"error": "Case name is required"}), 400
+        try:
+            created = case_manager.create_case(name, desc)
+            return jsonify({"case": created, "cases": case_manager.list_cases()}), 201
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+    return jsonify({"active_case": case_manager.active_case_id, "cases": case_manager.list_cases(), "audit": case_manager.get_audit_log(limit=30)})
+
+
+@app.route("/api/cases/<case_id>/select", methods=["POST"])
+def api_cases_select(case_id: str):
+    try:
+        new_uploads = case_manager.select_case(case_id)
+        manager.uploads_dir = new_uploads
+        return jsonify({"active_case": case_manager.active_case_id, "cases": case_manager.list_cases()})
+    except FileNotFoundError as exc:
+        return jsonify({"error": str(exc)}), 404
+
+
+@app.route("/api/cases/<case_id>", methods=["DELETE"])
+def api_cases_delete(case_id: str):
+    try:
+        ok = case_manager.delete_case(case_id)
+        if not ok:
+            return jsonify({"error": "Case not found"}), 404
+        manager.uploads_dir = case_manager.get_case_uploads_dir()
+        return jsonify({"active_case": case_manager.active_case_id, "cases": case_manager.list_cases()})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/api/cases/<case_id>/export", methods=["GET"])
+def api_cases_export(case_id: str):
+    try:
+        out_name, raw = case_manager.export_case_zip(case_id)
+        return send_file(io.BytesIO(raw), as_attachment=True, download_name=out_name, mimetype="application/zip")
+    except Exception as exc:
+        return jsonify({"error": f"Case export failed: {exc}"}), 500
+
+
+@app.route("/api/yara/generate/<path:filename>", methods=["POST"])
+def api_yara_generate_structural(filename: str):
+    """Generate a relocation-safe structural YARA rule (Capstone opcodes + binary invariants)."""
+    try:
+        from sandanalyze.yara_generator import generate_structural_yara
+
+        path = manager.resolve_sample_path(filename)
+        payload = request.get_json(silent=True) or {}
+        res = generate_structural_yara(path, rule_name=str(payload.get("rule_name") or ""))
+        if payload.get("save"):
+            os.makedirs(yara_manager.yara_dir, exist_ok=True)
+            dest = os.path.join(yara_manager.yara_dir, res["filename"])
+            with open(dest, "w", encoding="utf-8") as f:
+                f.write(res["rule"])
+            res["saved_as"] = res["filename"]
+            case_manager.log_audit("yara_generated", f"Generated & saved {res['filename']} from {filename}")
+        return jsonify(res)
+    except FileNotFoundError:
+        return jsonify({"error": "Sample not found"}), 404
+    except Exception as exc:
+        return jsonify({"error": f"Structural YARA generation failed: {exc}"}), 500
 
 
 @app.route("/api/update/status", methods=["GET"])

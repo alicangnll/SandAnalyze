@@ -5162,6 +5162,7 @@ function renderSummary(r) {
       <div class="pane-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
         <span>${escapeHtml(t("dyn.summary_hashes", "File Summary & Cryptographic Hashes"))}</span>
         <div style="display:flex;gap:6px;">
+          <button type="button" class="btn-xs" id="sum-gen-yara-btn">Generate YARA</button>
           <a class="btn-xs" href="/api/export/${encFn}?format=html" download style="text-decoration:none;">Export HTML Report</a>
           <a class="btn-xs" href="/api/export/${encFn}?format=stix" download style="text-decoration:none;">Export STIX 2.1</a>
         </div>
@@ -5286,6 +5287,11 @@ function renderSummary(r) {
 
   const host = $("#insp-summary-body");
   host.innerHTML = blocks.join("");
+  host.querySelector("#sum-gen-yara-btn")?.addEventListener("click", () => {
+    if (r.filename && typeof window.openStructuralYaraModal === "function") {
+      window.openStructuralYaraModal(r.filename);
+    }
+  });
   host.querySelectorAll(".hash-copy-row").forEach((row) =>
     row.addEventListener("click", () => {
       const val = row.dataset.copy || "";
