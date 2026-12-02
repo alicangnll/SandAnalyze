@@ -3974,13 +3974,13 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   gap: 10px;
   white-space: pre;
 }
-.pcap-hex-ascii-line {
-  padding: 1px 10px;
-  white-space: pre;
+.pcap-hex-ascii-flow {
+  padding: 2px 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-wrap: anywhere;
   color: #a1a1aa;
-}
-.pcap-hex-ascii-line:hover {
-  background: rgba(59, 130, 246, 0.08);
+  line-height: 1.55;
 }
 .hb-zero { color: #3f3f46; }
 .hb-print { color: #e4e4e7; }

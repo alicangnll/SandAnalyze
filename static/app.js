@@ -4404,12 +4404,11 @@ async function openPcapFlowModal(flowId) {
   const renderHexGrid = (hexStr) => {
     if (!hexStr) return `<div class="muted mono" style="padding:10px 12px;">(no payload bytes)</div>`;
     const leftRows = [];
-    const rightRows = [];
+    const asciiTokens = [];
     for (let i = 0; i < hexStr.length; i += 32) {
       const slice = hexStr.slice(i, i + 32);
       const left = [];
       const right = [];
-      const ascii = [];
       for (let j = 0; j < 32; j += 2) {
         if (j < slice.length) {
           const hx = slice.slice(j, j + 2);
@@ -4417,20 +4416,18 @@ async function openPcapFlowModal(flowId) {
           const cls = b === 0 ? "hb-zero" : (b >= 0x20 && b <= 0x7e ? "hb-print" : "hb-hi");
           const span = `<span class="${cls}">${hx}</span>`;
           if (j < 16) left.push(span); else right.push(span);
-          ascii.push(b >= 0x20 && b <= 0x7e ? `<span class="ha-chr">${escapeHtml(String.fromCharCode(b))}</span>` : `<span class="ha-dot">.</span>`);
+          asciiTokens.push(b >= 0x20 && b <= 0x7e ? `<span class="ha-chr">${escapeHtml(String.fromCharCode(b))}</span>` : `<span class="ha-dot">.</span>`);
         } else {
           if (j < 16) left.push("  "); else right.push("  ");
-          ascii.push(" ");
         }
       }
       leftRows.push(`<div class="pcap-hex-line"><span class="pcap-hex-off">0x${(i / 2).toString(16).padStart(6, "0")}</span><span class="pcap-hex-bytes"><span>${left.join(" ")}</span><span>${right.join(" ")}</span></span></div>`);
-      rightRows.push(`<div class="pcap-hex-ascii-line">${ascii.join("")}</div>`);
     }
     return `
       <div class="pcap-hex-split" id="pcap-hex-split">
         <div class="pcap-hex-left">${leftRows.join("")}</div>
-        <div class="pcap-hex-resizer" id="pcap-hex-resizer" title="Drag left/right to resize ASCII pane"></div>
-        <div class="pcap-hex-right" id="pcap-hex-right">${rightRows.join("")}</div>
+        <div class="pcap-hex-resizer" id="pcap-hex-resizer" title="Drag left/right to resize &amp; reflow ASCII pane"></div>
+        <div class="pcap-hex-right" id="pcap-hex-right"><div class="pcap-hex-ascii-flow">${asciiTokens.join("")}</div></div>
       </div>`;
   };
 
