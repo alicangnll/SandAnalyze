@@ -6375,6 +6375,7 @@ function uploadFile(file) {
         updateOverlayPct(100, file.size, file.size);
         showToast(`Uploaded ${res.filename}`);
         await loadSamples();
+        if (typeof window.refreshCasesBar === "function") window.refreshCasesBar();
         await selectSample(res.filename);
       } catch (err) {
         showToast(`Upload failed: ${err.message}`);
