@@ -821,10 +821,33 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "pcap_analyze",
-        "description": "Analyze a PCAP or PCAPNG network capture (pure Python): extracts TCP/UDP flows, TLS ClientHello SNI + JA3 MD5 fingerprints, DNS queries/tunneling entropy, cleartext HTTP, and mathematical C2 beaconing intervals.",
+        "description": "Analyze a PCAP or PCAPNG network capture (pure Python): extracts TCP/UDP flows, TLS ClientHello/ServerHello SNI + JA3/JA4/JA4S fingerprints, DNS queries/DGA, HTTP, SMB2/SMB3 shares & file carving, NTLMSSP/Kerberos v5 auth, and mathematical C2 beaconing.",
         "inputSchema": {
             "type": "object",
             "properties": {"filename": {"type": "string", "description": "PCAP/PCAPNG file in uploads/ or exefiles/"}},
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "decrypt_pcap_tls",
+        "description": "Analyze a PCAP/PCAPNG capture with NSS SSLKEYLOGFILE secrets to decrypt TLS 1.3 application data records and inspect plaintext payloads.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "PCAP/PCAPNG file in uploads/ or exefiles/"},
+                "keylog": {"type": "string", "description": "NSS SSLKEYLOGFILE text (CLIENT_TRAFFIC_SECRET_0 / SERVER_TRAFFIC_SECRET_0 / CLIENT_RANDOM lines)"},
+            },
+            "required": ["filename", "keylog"],
+        },
+    },
+    {
+        "name": "analyze_browser_artifact",
+        "description": "Parse Chrome/Edge (History, Cookies, Login Data), Firefox (places.sqlite, cookies.sqlite, formhistory.sqlite), Safari (History.db), or browser extension manifest.json artifacts.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Browser SQLite DB or manifest.json file in uploads/ or exefiles/"},
+            },
             "required": ["filename"],
         },
     },
@@ -1749,6 +1772,18 @@ class SandAnalyzeMCP:
 
             p = self.sandbox.resolve_sample_path(args["filename"])
             return analyze_pcap_file(p)
+
+        if name == "decrypt_pcap_tls":
+            from sandanalyze.pcap_analyzer import analyze_pcap_file
+
+            p = self.sandbox.resolve_sample_path(args["filename"])
+            return analyze_pcap_file(p, keylog_text=str(args.get("keylog") or ""))
+
+        if name == "analyze_browser_artifact":
+            from sandanalyze.browser_artifacts import analyze_browser_artifact
+
+            p = self.sandbox.resolve_sample_path(args["filename"])
+            return analyze_browser_artifact(p)
 
         if name == "peer_list":
             from sandanalyze.peer_client import PeerRegistry

@@ -12,7 +12,10 @@ from __future__ import annotations
 import datetime
 import os
 import struct
+import uuid
 from typing import Any
+
+from sandanalyze.disk_image import open_disk_image
 
 
 def _filetime_iso(ft: int) -> str:
@@ -77,6 +80,8 @@ def _detect_fs_at(f, part_off: int, file_size: int) -> str:
         return "unknown"
     f.seek(part_off)
     vbr = f.read(512)
+    if vbr[32:36] == b"NXSB":
+        return "apfs"
     if vbr[3:11] == b"NTFS    ":
         return "ntfs"
     if vbr[82:90] == b"FAT32   ":
@@ -508,36 +513,122 @@ def _extract_ext(f, part_off: int, file_size: int, file_id: str) -> tuple[str, b
 
 
 # ---------------------------------------------------------------------------
-# Public Entry Points
+# Apple APFS Container (`NXSB`) & Volume Superblocks (`APSB`)
 # ---------------------------------------------------------------------------
-def browse_disk_partition(path: str, partition_offset: int = 0, max_entries: int = 200) -> dict[str, Any]:
-    """Browse a FAT16/FAT32, NTFS, or EXT2/3/4 filesystem at `partition_offset` in a disk image."""
-    if not os.path.isfile(path):
-        raise FileNotFoundError(f"Disk image not found: {path}")
-    file_size = os.path.getsize(path)
-    with open(path, "rb") as f:
-        fs = _detect_fs_at(f, partition_offset, file_size)
-        if fs == "fat32":
-            return _parse_fat(f, partition_offset, file_size, True, max_entries)
-        if fs == "fat16":
-            return _parse_fat(f, partition_offset, file_size, False, max_entries)
-        if fs == "ntfs":
-            return _parse_ntfs(f, partition_offset, file_size, max_entries)
-        if fs == "ext4":
-            return _parse_ext(f, partition_offset, file_size, max_entries)
+def _apfs_ns_iso(ns: int) -> str:
+    if not ns or ns < 1_000_000_000:
+        return ""
+    try:
+        return datetime.datetime.fromtimestamp(ns / 1e9, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    except Exception:
+        return ""
+
+
+def _parse_apfs(f, part_off: int, file_size: int, max_entries: int) -> dict[str, Any]:
+    f.seek(part_off)
+    nx = f.read(4096)
+    block_size = struct.unpack_from("<I", nx, 36)[0] if len(nx) >= 40 else 4096
+    if block_size not in (4096, 8192, 16384, 32768, 65536):
+        block_size = 4096
+    block_count = struct.unpack_from("<Q", nx, 40)[0] if len(nx) >= 48 else 0
+    nx_uuid = str(uuid.UUID(bytes=nx[72:88])).upper() if len(nx) >= 88 else ""
+    omap_oid = struct.unpack_from("<Q", nx, 160)[0] if len(nx) >= 168 else 0
+
+    volumes: list[dict[str, Any]] = []
+    entries: list[dict[str, Any]] = []
+    scan_limit = min(file_size - part_off, 16 * 1024 * 1024)
+    seen_uuids: set[str] = set()
+    for blk_off in range(block_size, scan_limit, block_size):
+        if len(volumes) >= max_entries:
+            break
+        f.seek(part_off + blk_off)
+        blk = f.read(min(1024, file_size - (part_off + blk_off)))
+        if len(blk) < 960 or blk[32:36] != b"APSB":
+            continue
+        vol_uuid = str(uuid.UUID(bytes=blk[240:256])).upper()
+        if vol_uuid in seen_uuids:
+            continue
+        seen_uuids.add(vol_uuid)
+        fs_flags = struct.unpack_from("<Q", blk, 80)[0]
+        unencrypted = bool(fs_flags & 0x01)
+        num_files = struct.unpack_from("<Q", blk, 184)[0]
+        num_dirs = struct.unpack_from("<Q", blk, 192)[0]
+        formatted_by = blk[256:288].split(b"\x00", 1)[0].decode("utf-8", errors="ignore").strip()
+        create_ns = struct.unpack_from("<Q", blk, 288)[0]
+        vol_name = blk[704:960].split(b"\x00", 1)[0].decode("utf-8", errors="ignore").strip() or f"APFS_Volume_{len(volumes) + 1}"
+        vol_obj = {
+            "name": vol_name,
+            "uuid": vol_uuid,
+            "encrypted": not unencrypted,
+            "num_files": num_files,
+            "num_directories": num_dirs,
+            "formatted_by": formatted_by,
+            "created_utc": _apfs_ns_iso(create_ns),
+            "block_offset": f"0x{part_off + blk_off:x}",
+        }
+        volumes.append(vol_obj)
+        entries.append({
+            "id": f"apfs:{blk_off}:{vol_name}",
+            "name": f"{vol_name} ({'Encrypted/FileVault' if not unencrypted else 'Unencrypted'}, {num_files} files, {num_dirs} dirs)",
+            "is_dir": True,
+            "deleted": False,
+            "size": num_files,
+            "data_offset": f"0x{part_off + blk_off:x}",
+            "modified": vol_obj["created_utc"],
+            "extractable": False,
+        })
+
     return {
-        "filesystem": "Unsupported / Unformatted",
-        "partition_offset": f"0x{partition_offset:x}",
-        "entries": [],
+        "filesystem": "Apple APFS",
+        "partition_offset": f"0x{part_off:x}",
+        "container_uuid": nx_uuid,
+        "block_size": block_size,
+        "block_count": block_count,
+        "omap_oid": omap_oid,
+        "volumes": volumes,
+        "entries": entries,
         "deleted_count": 0,
-        "total_entries": 0,
+        "total_entries": len(entries),
     }
 
 
+# ---------------------------------------------------------------------------
+# Public Entry Points
+# ---------------------------------------------------------------------------
+def browse_disk_partition(path: str, partition_offset: int = 0, max_entries: int = 200) -> dict[str, Any]:
+    """Browse a FAT16/FAT32, NTFS, EXT2/3/4, or APFS filesystem at `partition_offset` in a raw or container disk image."""
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"Disk image not found: {path}")
+    with open_disk_image(path) as f:
+        file_size = f.size
+        fs = _detect_fs_at(f, partition_offset, file_size)
+        if fs == "fat32":
+            res = _parse_fat(f, partition_offset, file_size, True, max_entries)
+        elif fs == "fat16":
+            res = _parse_fat(f, partition_offset, file_size, False, max_entries)
+        elif fs == "ntfs":
+            res = _parse_ntfs(f, partition_offset, file_size, max_entries)
+        elif fs == "ext4":
+            res = _parse_ext(f, partition_offset, file_size, max_entries)
+        elif fs == "apfs":
+            res = _parse_apfs(f, partition_offset, file_size, max_entries)
+        else:
+            res = {
+                "filesystem": "Unsupported / Unformatted",
+                "partition_offset": f"0x{partition_offset:x}",
+                "entries": [],
+                "deleted_count": 0,
+                "total_entries": 0,
+            }
+        if f.container_kind != "raw":
+            res["container"] = f.metadata
+        return res
+
+
 def extract_disk_file(path: str, partition_offset: int, file_id: str) -> tuple[str, bytes]:
-    """Extract a regular or deleted file from a FAT16/FAT32, NTFS, or EXT2/3/4 partition."""
-    file_size = os.path.getsize(path)
-    with open(path, "rb") as f:
+    """Extract a regular or deleted file from a FAT16/FAT32, NTFS, or EXT2/3/4 partition (raw or E01/QCOW2/VHDX/VMDK)."""
+    with open_disk_image(path) as f:
+        file_size = f.size
         fs = _detect_fs_at(f, partition_offset, file_size)
         if fs == "fat32":
             return _extract_fat(f, partition_offset, file_size, True, file_id)

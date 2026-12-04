@@ -48,11 +48,21 @@ def _collect_events_from_inspection(filename: str, insp: dict[str, Any]) -> list
             _add(ts, "PCAP", "DNS", f"{d.get('kind', 'QUERY')} {d.get('qtype', '')} {d.get('qname', '')}{(' -> ' + ans) if ans else ''}", sev)
         for t in pc.get("tls", []):
             ts = t.get("ts") or t.get("timestamp", "")
-            _add(ts, "PCAP", "TLS", f"SNI={t.get('sni') or '—'} ({t.get('tls_version', '')}, JA3={str(t.get('ja3', ''))})")
+            ja4_part = f", JA4={t['ja4']}" if t.get("ja4") else ""
+            ja4s_part = f", JA4S={t['ja4s']}" if t.get("ja4s") else ""
+            _add(ts, "PCAP", "TLS", f"SNI={t.get('sni') or '—'} ({t.get('tls_version', '')}, JA3={str(t.get('ja3', ''))}{ja4_part}{ja4s_part})")
         for h in pc.get("http", []):
             ts = h.get("ts") or h.get("timestamp", "")
             req_line = h.get("first_line") or f"{h.get('method', '')} {h.get('uri', '')}".strip()
             _add(ts, "PCAP", "HTTP", f"{h.get('host', '')}: {req_line}")
+        for s in pc.get("smb", [])[:150]:
+            ts = s.get("timestamp", "")
+            sdet = s.get("share_path") or s.get("filename") or s.get("file_id", "")[:12]
+            _add(ts, "PCAP", "SMB", f"{s.get('command', '')} {s.get('src_ip', '')} -> {s.get('dst_ip', '')} {sdet}".strip())
+        for ae in pc.get("auth", [])[:150]:
+            ts = ae.get("timestamp", "")
+            sev = "high" if (ae.get("ntlm_version") == "NTLMv1" or 23 in (ae.get("etypes") or [])) else "info"
+            _add(ts, "PCAP", ae.get("protocol", "Auth"), f"{ae.get('stage', '')} {ae.get('domain', '')}\\{ae.get('username', '')} {ae.get('detail', '')}".strip(), sev)
 
     # 3. Cellebrite UFED
     uf = insp.get("ufed_info")
@@ -66,17 +76,36 @@ def _collect_events_from_inspection(filename: str, insp: dict[str, Any]) -> list
         for h in dk.get("history", []):
             _add(h.get("created", ""), "Docker", "Layer Build", f"Layer #{h['index']}: {h.get('created_by', '')}")
 
-    # 5. Windows Artifacts (regf, $MFT, Prefetch, LNK, EVTX)
+    # 5. Windows Artifacts (regf + Shimcache/Amcache/Shellbags, $MFT, Prefetch, LNK, EVTX, $UsnJrnl, JumpLists)
     wa = insp.get("win_artifact_info")
     if wa:
         k = wa.get("kind")
         if k == "regf":
             for ky in wa.get("keys", [])[:200]:
                 _add(ky.get("last_write_utc", ""), "Registry", "Key LastWrite", f"{ky['path']} ({len(ky.get('values', []))} values)")
+            for sc in wa.get("shimcache", [])[:150]:
+                _add(sc.get("last_modified_utc", ""), "Shimcache", "Execution/Mod", sc.get("path", ""))
+            for am in wa.get("amcache", [])[:150]:
+                _add(am.get("last_write_utc", ""), "Amcache", "File Entry", f"{am.get('path', '')} (SHA1={am.get('sha1', '')})")
+            for sb in wa.get("shellbags", [])[:150]:
+                _add(sb.get("modified_utc") or sb.get("key_last_write_utc", ""), "Shellbags", sb.get("type", "Folder"), f"{sb.get('name', '')} ({sb.get('key_path', '')})")
+        elif k == "shimcache":
+            for sc in wa.get("shimcache", [])[:200]:
+                _add(sc.get("last_modified_utc", ""), "Shimcache", "Execution/Mod", sc.get("path", ""))
         elif k == "mft":
             for rec in wa.get("records", [])[:300]:
                 sev = "high" if rec.get("timestomp") else ("medium" if rec.get("deleted") else "info")
                 _add(rec.get("si_created", ""), "$MFT", "File Created", f"{rec['name']} (size={rec['size']}){' [DELETED]' if rec.get('deleted') else ''}{' [' + rec['timestomp'] + ']' if rec.get('timestomp') else ''}", sev)
+        elif k == "usnjrnl":
+            for rec in wa.get("records", [])[:250]:
+                rs = ",".join(rec.get("reasons") or [])
+                sev = "medium" if "FILE_DELETE" in rs else "info"
+                _add(rec.get("timestamp_utc", ""), "USN Journal", rs or "USN", f"{rec.get('filename', '')} (MFT#{rec.get('mft_entry')})", sev)
+        elif k == "jumplist":
+            for dl in wa.get("destlist", [])[:100]:
+                _add(dl.get("last_access_utc", ""), "JumpList", "DestList Access", f"{dl.get('path', '')} ({dl.get('hostname', '')})")
+            for ent in wa.get("entries", [])[:100]:
+                _add(ent.get("written_utc") or ent.get("created_utc", ""), "JumpList", "LNK Entry", f"{ent.get('target_path', '')} {ent.get('arguments', '')}".strip())
         elif k == "prefetch":
             meta = wa.get("meta") or {}
             for rt in meta.get("last_run_times", []):
@@ -87,6 +116,17 @@ def _collect_events_from_inspection(filename: str, insp: dict[str, Any]) -> list
         elif k == "evtx":
             for ev in wa.get("events", [])[:200]:
                 _add(ev.get("timestamp_utc", ""), "EVTX", f"Record #{ev['record_id']}", ev.get("preview", ""))
+
+    # 5b. Browser Forensics (Chrome/Edge, Firefox, Safari)
+    br = insp.get("browser_info")
+    if br:
+        bsrc = br.get("browser", "Browser")
+        for u in br.get("urls", [])[:150]:
+            _add(u.get("last_visit_utc", ""), bsrc, "URL Visit", f"{u.get('url', '')} ({u.get('title', '')})")
+        for dl in br.get("downloads", [])[:100]:
+            _add(dl.get("start_utc", ""), bsrc, "Download", f"{dl.get('target_path', '')} <- {dl.get('url', '')}", "medium")
+        for lg in br.get("logins", [])[:100]:
+            _add(lg.get("last_used_utc") or lg.get("created_utc", ""), bsrc, "Saved Login", f"{lg.get('username', '')} @ {lg.get('origin_url', '')}")
 
     # 6. Binary Compile Timestamp (PE)
     if insp.get("compile_time") and not mf:

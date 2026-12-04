@@ -53,8 +53,9 @@ def _extract_fast_entities(path: str) -> dict[str, Any]:
     ips: set[str] = set()
     domains: set[str] = set()
     ja3s: set[str] = set()
+    ja4s: set[str] = set()
 
-    # Pure-Python PCAP / PCAPNG network observable extraction (IPs, DNS, TLS SNI, HTTP Host, JA3)
+    # Pure-Python PCAP / PCAPNG network observable extraction (IPs, DNS, TLS SNI, HTTP Host, JA3, JA4)
     try:
         from sandanalyze.pcap_analyzer import analyze_pcap_file, is_pcap_magic
 
@@ -75,12 +76,26 @@ def _extract_fast_entities(path: str) -> dict[str, Any]:
                     domains.add(sni)
                 if t.get("ja3"):
                     ja3s.add(str(t["ja3"]))
+                if t.get("ja4"):
+                    ja4s.add(str(t["ja4"]))
             for h in pc.get("http", [])[:40]:
                 host = str(h.get("host") or "").split(":")[0].lower().strip(".")
                 if host and "." in host:
                     domains.add(host)
     except Exception:
         pass
+
+    # Browser SQLite domain extraction
+    if data[:16] == b"SQLite format 3\x00":
+        try:
+            from sandanalyze.browser_artifacts import analyze_browser_artifact, detect_browser_artifact
+
+            if detect_browser_artifact(path, head=data[:512])["is_browser"]:
+                br = analyze_browser_artifact(path, max_rows=100)
+                for dom in br.get("domains", [])[:40]:
+                    domains.add(dom)
+        except Exception:
+            pass
 
     for m in _IPV4_RE.findall(data):
         ip = m.decode("ascii", errors="ignore")
@@ -104,6 +119,7 @@ def _extract_fast_entities(path: str) -> dict[str, Any]:
         "ips": sorted(ips),
         "domains": sorted(domains),
         "ja3s": sorted(ja3s),
+        "ja4s": sorted(ja4s),
     }
 
 
@@ -155,6 +171,8 @@ def build_pivot_graph(sample_dirs: list[str], max_files: int = 50) -> dict[str, 
             entity_to_samples.setdefault(("domain", dom), []).append(s["id"])
         for ja3 in s.get("ja3s", []):
             entity_to_samples.setdefault(("ja3", ja3), []).append(s["id"])
+        for ja4 in s.get("ja4s", []):
+            entity_to_samples.setdefault(("ja4", ja4), []).append(s["id"])
 
     shared_entities: list[dict[str, Any]] = []
     for (ekind, eval_str), sids in entity_to_samples.items():

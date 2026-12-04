@@ -1934,14 +1934,16 @@ def inspect_binary(path: str) -> dict[str, Any]:
         raise FileNotFoundError(f"File not found: {path}")
 
     file_size = os.path.getsize(path)
+    from sandanalyze.disk_image import detect_disk_container
     from sandanalyze.memory_forensics import detect_memory_image
 
     with open(path, "rb") as f:
         head4k = f.read(4096)
     mem_det_pre = detect_memory_image(path, head=head4k)
+    disk_det_pre = detect_disk_container(path, head=head4k)
 
-    # For large RAM images (>32 MB), avoid loading 512 MB+ into memory for entropy/strings
-    if mem_det_pre["is_memory_image"] and file_size > 32 * 1024 * 1024:
+    # For large RAM/disk images (>32 MB), avoid loading 512 MB+ into memory for entropy/strings
+    if (mem_det_pre["is_memory_image"] or disk_det_pre["is_container"]) and file_size > 32 * 1024 * 1024:
         with open(path, "rb") as f:
             data = f.read(16 * 1024 * 1024)
         hashes = _compute_hashes_streaming(path)
@@ -2054,6 +2056,7 @@ def inspect_binary(path: str) -> dict[str, Any]:
         except Exception as exc:
             result["parse_warning"] = f"APK/ZIP/UFED parse warning: {exc}"
     else:
+        from sandanalyze.browser_artifacts import analyze_browser_artifact, detect_browser_artifact
         from sandanalyze.doc_analyzer import analyze_document_file, detect_document_file
         from sandanalyze.docker_analyzer import analyze_docker_image, detect_docker_image
         from sandanalyze.mbr_analyzer import analyze_mbr_image, detect_mbr_image
@@ -2066,8 +2069,9 @@ def inspect_binary(path: str) -> dict[str, Any]:
         pcap_det = detect_pcap_file(path, head=data[:16]) if not doc_det["is_doc"] else {"is_pcap": False}
         docker_det = detect_docker_image(path, head=data[:512]) if not (doc_det["is_doc"] or pcap_det["is_pcap"]) else {"is_docker": False}
         ufed_det = detect_ufed_image(path, head=data[:4096]) if not (doc_det["is_doc"] or pcap_det["is_pcap"] or docker_det["is_docker"]) else {"is_ufed": False}
-        winart_det = detect_windows_artifact(path, head=data[:64]) if not (doc_det["is_doc"] or pcap_det["is_pcap"] or docker_det["is_docker"] or ufed_det["is_ufed"]) else {"is_win_artifact": False}
-        mbr_det = detect_mbr_image(path, head=data[:1024]) if not (doc_det["is_doc"] or pcap_det["is_pcap"] or docker_det["is_docker"] or ufed_det["is_ufed"] or winart_det["is_win_artifact"]) else {"is_mbr": False}
+        browser_det = detect_browser_artifact(path, head=data[:512]) if not (doc_det["is_doc"] or pcap_det["is_pcap"] or docker_det["is_docker"] or ufed_det["is_ufed"]) else {"is_browser": False}
+        winart_det = detect_windows_artifact(path, head=data[:4096]) if not (doc_det["is_doc"] or pcap_det["is_pcap"] or docker_det["is_docker"] or ufed_det["is_ufed"] or browser_det["is_browser"]) else {"is_win_artifact": False}
+        mbr_det = detect_mbr_image(path, head=data[:1024]) if not (doc_det["is_doc"] or pcap_det["is_pcap"] or docker_det["is_docker"] or ufed_det["is_ufed"] or browser_det["is_browser"] or winart_det["is_win_artifact"]) else {"is_mbr": False}
         if doc_det["is_doc"]:
             dc = analyze_document_file(path)
             result["doc_info"] = dc
@@ -2088,7 +2092,8 @@ def inspect_binary(path: str) -> dict[str, Any]:
                     "detail": (
                         f"Packets={pc['summary']['packet_count']} | Flows={pc['summary']['flow_count']} | "
                         f"DNS={pc['summary']['dns_count']} | HTTP={pc['summary']['http_count']} | "
-                        f"TLS={pc['summary']['tls_count']} | Carved={pc['summary']['carved_count']}"
+                        f"TLS={pc['summary']['tls_count']} | SMB={pc['summary'].get('smb_count', 0)} | "
+                        f"Auth={pc['summary'].get('auth_count', 0)} | Carved={pc['summary']['carved_count']}"
                     ),
                 }
             )
@@ -2115,6 +2120,19 @@ def inspect_binary(path: str) -> dict[str, Any]:
             result["format"] = uf["format"]
             result["arch"] = "Mobile Forensics (UFED)"
             result["platform_hint"] = "mobile"
+        elif browser_det["is_browser"]:
+            br = analyze_browser_artifact(path)
+            result["browser_info"] = br
+            result["format"] = br["format"]
+            result["arch"] = f"Browser ({br['browser']})"
+            result["platform_hint"] = "browser"
+            result.setdefault("signatures", []).append(
+                {
+                    "category": "Browser Forensics",
+                    "name": br["format"],
+                    "detail": ", ".join(f"{k}={v}" for k, v in (br.get("summary") or {}).items()),
+                }
+            )
         elif winart_det["is_win_artifact"]:
             wa = analyze_windows_artifact(path)
             result["win_artifact_info"] = wa

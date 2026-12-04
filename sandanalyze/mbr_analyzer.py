@@ -25,6 +25,7 @@ import uuid
 from typing import Any
 
 from sandanalyze.cache import API_ANALYSIS_CACHE
+from sandanalyze.disk_image import detect_disk_container, open_disk_image
 from sandanalyze.heuristic_engine import shannon_entropy
 
 try:
@@ -113,7 +114,7 @@ def _decode_guid_le(raw16: bytes) -> str:
 
 
 def detect_mbr_image(path: str, head: bytes | None = None) -> dict[str, Any]:
-    """Detect whether a file is a 512-byte MBR sector or raw disk image containing an MBR/GPT."""
+    """Detect whether a file is an MBR/GPT disk image or forensic/virtual disk container (E01/QCOW2/VHDX/VMDK)."""
     ext = os.path.splitext(path)[1].lower()
     if head is None:
         try:
@@ -121,6 +122,10 @@ def detect_mbr_image(path: str, head: bytes | None = None) -> dict[str, Any]:
                 head = f.read(1024)
         except OSError:
             head = b""
+
+    c_det = detect_disk_container(path, head=head)
+    if c_det["is_container"]:
+        return {"is_mbr": True, "format": c_det["format"], "has_gpt": False, "container": c_det["kind"]}
 
     if len(head) < 512:
         return {"is_mbr": False, "format": "", "has_gpt": False}
@@ -184,15 +189,14 @@ def _disassemble_boot_code(boot_code: bytes) -> tuple[list[dict[str, str]], dict
     return insns_out, traits
 
 
-def _probe_vbr(path: str, lba_start: int, file_size: int) -> str:
+def _probe_vbr(fh: Any, lba_start: int, disk_size: int) -> str:
     """Probe the first sector of a partition inside a disk image for filesystem magic."""
     off = lba_start * 512
-    if off <= 0 or off + 2048 > file_size:
+    if off <= 0 or off + 2048 > disk_size:
         return ""
     try:
-        with open(path, "rb") as f:
-            f.seek(off)
-            sec = f.read(2048)
+        fh.seek(off)
+        sec = fh.read(2048)
         if sec[3:11] == b"NTFS    ":
             return "NTFS"
         if sec[3:11] == b"EXFAT   ":
@@ -212,44 +216,43 @@ def _probe_vbr(path: str, lba_start: int, file_size: int) -> str:
     return ""
 
 
-def _parse_gpt(path: str, file_size: int) -> dict[str, Any] | None:
-    if file_size < 1024:
+def _parse_gpt(fh: Any, disk_size: int) -> dict[str, Any] | None:
+    if disk_size < 1024:
         return None
-    with open(path, "rb") as f:
-        f.seek(512)
-        hdr = f.read(92)
-        if len(hdr) < 92 or hdr[:8] != b"EFI PART":
-            return None
-        rev, hdr_size, crc32, _res, cur_lba, bak_lba, first_lba, last_lba = struct.unpack_from("<IIIIQQQQ", hdr, 8)
-        disk_guid = _decode_guid_le(hdr[56:72])
-        part_lba, num_entries, entry_size, part_crc = struct.unpack_from("<QIII", hdr, 72)
+    fh.seek(512)
+    hdr = fh.read(92)
+    if len(hdr) < 92 or hdr[:8] != b"EFI PART":
+        return None
+    rev, hdr_size, crc32, _res, cur_lba, bak_lba, first_lba, last_lba = struct.unpack_from("<IIIIQQQQ", hdr, 8)
+    disk_guid = _decode_guid_le(hdr[56:72])
+    part_lba, num_entries, entry_size, part_crc = struct.unpack_from("<QIII", hdr, 72)
 
-        entries: list[dict[str, Any]] = []
-        if 128 <= entry_size <= 512 and part_lba * 512 < file_size:
-            f.seek(part_lba * 512)
-            raw_tbl = f.read(min(num_entries, 128) * entry_size)
-            for i in range(min(num_entries, len(raw_tbl) // entry_size)):
-                ent = raw_tbl[i * entry_size : (i + 1) * entry_size]
-                t_guid = _decode_guid_le(ent[0:16])
-                if not t_guid:
-                    continue
-                u_guid = _decode_guid_le(ent[16:32])
-                s_lba, e_lba, attrs = struct.unpack_from("<QQQ", ent, 32)
-                pname = ent[56:128].decode("utf-16le", errors="ignore").split("\x00", 1)[0].strip()
-                sectors = (e_lba - s_lba + 1) if e_lba >= s_lba else 0
-                entries.append({
-                    "index": i + 1,
-                    "name": pname or "—",
-                    "type_guid": t_guid,
-                    "type_name": _GPT_TYPE_GUIDS.get(t_guid, "Unknown GPT Type"),
-                    "unique_guid": u_guid,
-                    "start_lba": s_lba,
-                    "end_lba": e_lba,
-                    "sectors": sectors,
-                    "size_bytes": sectors * 512,
-                    "attributes": f"0x{attrs:016x}",
-                    "vbr_fs": _probe_vbr(path, s_lba, file_size),
-                })
+    entries: list[dict[str, Any]] = []
+    if 128 <= entry_size <= 512 and part_lba * 512 < disk_size:
+        fh.seek(part_lba * 512)
+        raw_tbl = fh.read(min(num_entries, 128) * entry_size)
+        for i in range(min(num_entries, len(raw_tbl) // entry_size)):
+            ent = raw_tbl[i * entry_size : (i + 1) * entry_size]
+            t_guid = _decode_guid_le(ent[0:16])
+            if not t_guid:
+                continue
+            u_guid = _decode_guid_le(ent[16:32])
+            s_lba, e_lba, attrs = struct.unpack_from("<QQQ", ent, 32)
+            pname = ent[56:128].decode("utf-16le", errors="ignore").split("\x00", 1)[0].strip()
+            sectors = (e_lba - s_lba + 1) if e_lba >= s_lba else 0
+            entries.append({
+                "index": i + 1,
+                "name": pname or "—",
+                "type_guid": t_guid,
+                "type_name": _GPT_TYPE_GUIDS.get(t_guid, "Unknown GPT Type"),
+                "unique_guid": u_guid,
+                "start_lba": s_lba,
+                "end_lba": e_lba,
+                "sectors": sectors,
+                "size_bytes": sectors * 512,
+                "attributes": f"0x{attrs:016x}",
+                "vbr_fs": _probe_vbr(fh, s_lba, disk_size),
+            })
 
     return {
         "signature": "EFI PART",
@@ -275,62 +278,67 @@ def analyze_mbr_image(path: str) -> dict[str, Any]:
 
 
 def _analyze_mbr_uncached(path: str) -> dict[str, Any]:
-    file_size = os.path.getsize(path)
-    with open(path, "rb") as f:
-        mbr = f.read(512)
-    if len(mbr) < 512:
-        raise ValueError(f"File is smaller than one 512-byte sector ({len(mbr)} bytes)")
+    phys_size = os.path.getsize(path)
+    with open_disk_image(path) as img:
+        disk_size = img.size
+        container_meta = dict(img.metadata)
+        container_kind = img.container_kind
+        container_fmt = img.format_name
+        img.seek(0)
+        mbr = img.read(512)
+        if len(mbr) < 512:
+            raise ValueError(f"File is smaller than one 512-byte sector ({len(mbr)} bytes)")
 
-    boot_code = mbr[0:440]
-    disk_sig = mbr[440:444]
-    unused_2 = mbr[444:446]
-    sig_bytes = mbr[510:512]
-    sig_val = struct.unpack_from("<H", mbr, 510)[0]
-    sig_valid = sig_val == 0xAA55
+        boot_code = mbr[0:440]
+        disk_sig = mbr[440:444]
+        unused_2 = mbr[444:446]
+        sig_bytes = mbr[510:512]
+        sig_val = struct.unpack_from("<H", mbr, 510)[0]
+        sig_valid = sig_val == 0xAA55
 
-    boot_ent = round(shannon_entropy(boot_code), 3)
-    boot_disasm, boot_traits = _disassemble_boot_code(boot_code)
+        boot_ent = round(shannon_entropy(boot_code), 3)
+        boot_disasm, boot_traits = _disassemble_boot_code(boot_code)
 
-    partitions: list[dict[str, Any]] = []
-    active_count = 0
-    invalid_flags: list[int] = []
+        partitions: list[dict[str, Any]] = []
+        active_count = 0
+        invalid_flags: list[int] = []
 
-    for i in range(4):
-        base = 446 + i * 16
-        bf = mbr[base]
-        s_chs = _decode_chs(mbr[base + 1], mbr[base + 2], mbr[base + 3])
-        ptype = mbr[base + 4]
-        e_chs = _decode_chs(mbr[base + 5], mbr[base + 6], mbr[base + 7])
-        s_lba, sz_sec = struct.unpack_from("<II", mbr, base + 8)
-        end_lba = (s_lba + sz_sec - 1) if sz_sec > 0 else 0
+        for i in range(4):
+            base = 446 + i * 16
+            bf = mbr[base]
+            s_chs = _decode_chs(mbr[base + 1], mbr[base + 2], mbr[base + 3])
+            ptype = mbr[base + 4]
+            e_chs = _decode_chs(mbr[base + 5], mbr[base + 6], mbr[base + 7])
+            s_lba, sz_sec = struct.unpack_from("<II", mbr, base + 8)
+            end_lba = (s_lba + sz_sec - 1) if sz_sec > 0 else 0
 
-        if bf == 0x80:
-            active_count += 1
-            bf_label = "active (bootable)"
-        elif bf == 0x00:
-            bf_label = "not active"
-        else:
-            invalid_flags.append(i + 1)
-            bf_label = f"invalid (0x{bf:02x})"
+            if bf == 0x80:
+                active_count += 1
+                bf_label = "active (bootable)"
+            elif bf == 0x00:
+                bf_label = "not active"
+            else:
+                invalid_flags.append(i + 1)
+                bf_label = f"invalid (0x{bf:02x})"
 
-        partitions.append({
-            "index": i + 1,
-            "offset": f"0x{base:03x}",
-            "boot_flag": f"0x{bf:02x}",
-            "boot_flag_label": bf_label,
-            "active": bf == 0x80,
-            "start_chs": s_chs,
-            "end_chs": e_chs,
-            "type_hex": f"0x{ptype:02x}",
-            "type_name": MBR_PARTITION_TYPES.get(ptype, "Unknown / Unlisted Partition Type"),
-            "start_lba": s_lba,
-            "end_lba": end_lba,
-            "sectors": sz_sec,
-            "size_bytes": sz_sec * 512,
-            "vbr_fs": _probe_vbr(path, s_lba, file_size) if ptype not in (0x00, 0xEE) and sz_sec > 0 else "",
-        })
+            partitions.append({
+                "index": i + 1,
+                "offset": f"0x{base:03x}",
+                "boot_flag": f"0x{bf:02x}",
+                "boot_flag_label": bf_label,
+                "active": bf == 0x80,
+                "start_chs": s_chs,
+                "end_chs": e_chs,
+                "type_hex": f"0x{ptype:02x}",
+                "type_name": MBR_PARTITION_TYPES.get(ptype, "Unknown / Unlisted Partition Type"),
+                "start_lba": s_lba,
+                "end_lba": end_lba,
+                "sectors": sz_sec,
+                "size_bytes": sz_sec * 512,
+                "vbr_fs": _probe_vbr(img, s_lba, disk_size) if ptype not in (0x00, 0xEE) and sz_sec > 0 else "",
+            })
 
-    gpt = _parse_gpt(path, file_size)
+        gpt = _parse_gpt(img, disk_size)
 
     # Structural Bootkit & Partition Geometry Anomalies (ZERO keyword lists!)
     anomalies: list[dict[str, str]] = []
@@ -391,10 +399,15 @@ def _analyze_mbr_uncached(path: str) -> dict[str, Any]:
             "detail": "Unusually large unallocated space between MBR (LBA 0) and first partition — inspect for hidden bootkit stages or concealed data.",
         })
 
+    base_fmt = "GPT Disk Image (Protective MBR + EFI PART)" if gpt else ("Master Boot Record (512-byte MBR)" if disk_size == 512 else "Disk Image (MBR)")
+    full_fmt = f"{container_fmt} [{base_fmt}]" if container_kind != "raw" else base_fmt
+
     return {
         "filename": os.path.basename(path),
-        "file_size": file_size,
-        "format": "GPT Disk Image (Protective MBR + EFI PART)" if gpt else ("Master Boot Record (512-byte MBR)" if file_size == 512 else "Disk Image (MBR)"),
+        "file_size": phys_size,
+        "virtual_size": disk_size,
+        "container": container_meta,
+        "format": full_fmt,
         "disk_signature": "0x" + "-".join(f"{b:02X}" for b in disk_sig),
         "disk_signature_le": f"0x{struct.unpack_from('<I', disk_sig, 0)[0]:08x}",
         "unused_bytes": "0x" + "-".join(f"{b:02X}" for b in unused_2),
@@ -413,5 +426,6 @@ def _analyze_mbr_uncached(path: str) -> dict[str, Any]:
             "gpt_partitions": len(gpt["partitions"]) if gpt else 0,
             "boot_insns": len(boot_disasm),
             "anomaly_count": len(anomalies),
+            "container_kind": container_kind,
         },
     }

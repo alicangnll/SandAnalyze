@@ -1229,7 +1229,7 @@ function renderInspection(r) {
   const hasPcap = Boolean(r.pcap_info);
   const hasDocker = Boolean(r.docker_info);
   const hasMbr = Boolean(r.mbr_info);
-  const hasWinArt = Boolean(r.win_artifact_info);
+  const hasWinArt = Boolean(r.win_artifact_info || r.browser_info);
   const hasUnixArt = Boolean(r.unix_artifact_info) || isMacho;
   const hasDoc = Boolean(r.doc_info);
   const fnLow = (r.filename || "").toLowerCase();
@@ -1294,7 +1294,7 @@ function renderInspection(r) {
   renderPcap(r.pcap_info || null);
   renderDocker(r.docker_info || null);
   renderMbr(r.mbr_info || null);
-  renderWinArtifact(r.win_artifact_info || null);
+  renderWinArtifact(r.win_artifact_info || r.browser_info || null);
   renderDoc(r.doc_info || null);
   renderFirmware(null);
   renderUnixArtifact(r.unix_artifact_info || null);
@@ -3954,6 +3954,7 @@ function renderPcap(pc) {
         <div class="rh-meta-cell"><span class="rh-meta-k">Bidirectional Flows</span><span class="rh-meta-v">${s.flow_count || 0}</span></div>
         <div class="rh-meta-cell"><span class="rh-meta-k">Capture Duration</span><span class="rh-meta-v">${pc.duration_s ?? s.duration_sec ?? 0}s</span></div>
         <div class="rh-meta-cell"><span class="rh-meta-k">DNS / HTTP / TLS</span><span class="rh-meta-v">${s.dns_count || 0} / ${s.http_count || 0} / ${s.tls_count || 0}</span></div>
+        <div class="rh-meta-cell"><span class="rh-meta-k">SMB / Auth / Decrypted</span><span class="rh-meta-v">${s.smb_count || 0} / ${s.auth_count || 0} / ${s.tls_decrypted_count || 0}</span></div>
         <div class="rh-meta-cell"><span class="rh-meta-k">Carved Objects</span><span class="rh-meta-v">${s.carved_count || 0}</span></div>
         <div class="rh-meta-cell"><span class="rh-meta-k">Behavioral Anomalies</span><span class="rh-meta-v ${(s.anomaly_count || 0) ? "bad" : "ok"}">${s.anomaly_count || 0}</span></div>
       </div>
@@ -4008,6 +4009,64 @@ function renderPcap(pc) {
         <div class="pane-head kbn-table-head">Pattern-Free Behavioral &amp; Statistical Network Anomalies (0)</div>
         <div style="padding:10px 12px;" class="muted mono">No beaconing, port-scan, exfiltration, or statistical DNS anomalies detected.</div>
       </div>`);
+  }
+
+  if (pc.smb?.length || pc.auth?.length || pc.tls_decrypted?.length) {
+    if (pc.auth?.length) {
+      panes.overview.push(`
+        <div class="activity-block kbn-table-card">
+          <div class="pane-head kbn-table-head">Kerberos v5 &amp; NTLMSSP Authentication Summary (${pc.auth.length})</div>
+          <div class="kbn-table-scroll" style="max-height:260px;">
+            <table class="kbn-table">
+              <thead><tr><th>Pkt</th><th>Protocol / Stage</th><th>Domain / User</th><th>Endpoints</th><th>Detail</th></tr></thead>
+              <tbody>
+                ${pc.auth.map((a) => `
+                  <tr class="kbn-row sev-info">
+                    <td class="mono muted">#${a.pkt}</td>
+                    <td><span class="kbn-cat-badge">${escapeHtml(a.protocol)}</span> <span class="mono">${escapeHtml(a.stage)}</span></td>
+                    <td class="mono">${escapeHtml([a.domain, a.username].filter(Boolean).join("\\") || "—")}</td>
+                    <td class="mono muted">${escapeHtml(a.src_ip)} &rarr; ${escapeHtml(a.dst_ip)}</td>
+                    <td class="mono">${escapeHtml(a.detail || "—")}</td>
+                  </tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>`);
+    }
+    if (pc.smb?.length) {
+      panes.overview.push(`
+        <div class="activity-block kbn-table-card">
+          <div class="pane-head kbn-table-head">SMB2 / SMB3 Activity (${pc.smb.length} ops · ${(pc.smb_files || []).length} transferred file(s))</div>
+          <div class="kbn-table-scroll" style="max-height:260px;">
+            <table class="kbn-table">
+              <thead><tr><th>Pkt</th><th>Command</th><th>Endpoints</th><th>Share / Filename</th><th>Status</th></tr></thead>
+              <tbody>
+                ${pc.smb.slice(0, 80).map((m) => `
+                  <tr class="kbn-row sev-info">
+                    <td class="mono muted">#${m.pkt}</td>
+                    <td><span class="kbn-cat-badge">${escapeHtml(m.command)}${m.is_response ? " RESP" : ""}</span></td>
+                    <td class="mono muted">${escapeHtml(m.src_ip)} &rarr; ${escapeHtml(m.dst_ip)}</td>
+                    <td class="mono">${escapeHtml(m.share_path || m.filename || m.file_id || "—")}</td>
+                    <td class="mono muted">${escapeHtml(m.status || "—")}</td>
+                  </tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>`);
+    }
+    if (pc.tls_decrypted?.length) {
+      panes.overview.push(`
+        <div class="activity-block kbn-table-card">
+          <div class="pane-head kbn-table-head">SSLKEYLOGFILE TLS Decryption (${pc.tls_decrypted.length} matched flow(s))</div>
+          <div style="padding:8px 10px;display:flex;flex-direction:column;gap:8px;">
+            ${pc.tls_decrypted.map((d) => `
+              <div style="border:1px solid var(--border);border-radius:3px;padding:6px 8px;background:var(--bg);">
+                <div class="mono" style="font-size:11.5px;margin-bottom:4px;"><strong>${escapeHtml(d.sni || d.flow_id)}</strong> (${escapeHtml(d.tls_version)}) · Keys: ${escapeHtml((d.matched_labels || []).join(", "))}</div>
+                ${(d.decrypted_records || []).map((r) => `<pre style="margin:4px 0 0;max-height:120px;overflow:auto;">[${escapeHtml(r.direction)}] ${escapeHtml(r.preview)}</pre>`).join("") || `<div class="muted mono" style="font-size:11px;">Key matched; no TLS 1.3 application records decrypted.</div>`}
+              </div>`).join("")}
+          </div>
+        </div>`);
+    }
   }
 
   // --- TAB 2: TCP / UDP Conversations (single-click -> Follow Stream Modal) ---
@@ -4149,6 +4208,13 @@ function renderPcap(pc) {
       </div>
 
       <div id="pcap-ht-pane-tls" class="${defaultHtView === "tls" ? "" : "hidden"}">
+        <div class="activity-block kbn-table-card" style="margin:0 0 10px;">
+          <div class="pane-head kbn-table-head">SSLKEYLOGFILE TLS 1.3 Decryption</div>
+          <div style="padding:8px 10px;display:flex;gap:8px;align-items:flex-start;">
+            <textarea id="pcap-keylog-input" rows="2" placeholder="Paste NSS SSLKEYLOGFILE lines (CLIENT_TRAFFIC_SECRET_0 / SERVER_TRAFFIC_SECRET_0)..." style="flex:1;font-family:var(--mono);font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:3px;padding:5px 7px;"></textarea>
+            <button type="button" class="btn btn-primary btn-sm" id="pcap-decrypt-btn">Decrypt TLS</button>
+          </div>
+        </div>
         ${tlsList.length ? `
           <div class="activity-block kbn-table-card" style="margin:0;">
             <div class="pane-head kbn-table-head">TLS ClientHello Handshakes — SNI &amp; JA3 Fingerprints (click JA3 to copy)</div>
@@ -4158,12 +4224,12 @@ function renderPcap(pc) {
                   <tr>
                     <th style="width:104px;">Packet / Ver</th>
                     <th>SNI Hostname &amp; Endpoint</th>
-                    <th style="width:300px;">JA3 MD5 &amp; Ciphers</th>
+                    <th style="width:360px;">JA3 / JA4 / JA4S Fingerprints</th>
                   </tr>
                 </thead>
                 <tbody>
                   ${tlsList.map((t) => {
-                    const sb = `${t.pkt} ${t.src_ip} ${t.dst_ip}:${t.dst_port} ${t.sni} ${t.ja3} ${t.tls_version}`.toLowerCase();
+                    const sb = `${t.pkt} ${t.src_ip} ${t.dst_ip}:${t.dst_port} ${t.sni} ${t.ja3} ${t.ja4 || ""} ${t.ja4s || ""} ${t.tls_version}`.toLowerCase();
                     return `
                       <tr class="kbn-row sev-info pcap-tls-row" data-search="${escapeHtml(sb)}">
                         <td style="padding:8px 10px;">
@@ -4171,12 +4237,14 @@ function renderPcap(pc) {
                           <div style="margin-top:3px;"><span class="kbn-cat-badge">${escapeHtml(t.tls_version)}</span></div>
                         </td>
                         <td style="padding:8px 10px;">
-                          <div style="margin-bottom:4px;"><span class="kbn-src-badge" style="font-size:11.5px;padding:2px 7px;">${escapeHtml(t.sni || "(no SNI)")}</span></div>
+                          <div style="margin-bottom:4px;"><span class="kbn-src-badge" style="font-size:11.5px;padding:2px 7px;">${escapeHtml(t.sni || "(no SNI)")}</span>${t.alpn ? ` <span class="kbn-cat-badge">${escapeHtml(t.alpn)}</span>` : ""}</div>
                           <div class="mono muted" style="font-size:11px;">${escapeHtml(t.src_ip)} &rarr; ${escapeHtml(t.dst_ip)}:${t.dst_port}</div>
                         </td>
                         <td style="padding:8px 10px;">
-                          <div class="mono pcap-copy-ja3" data-copy="${escapeHtml(t.ja3 || "")}" style="cursor:pointer;font-size:11.5px;color:#93c5fd;" title="Click to copy JA3 MD5">${escapeHtml(t.ja3)}</div>
-                          <div class="mono muted" style="font-size:10.5px;margin-top:3px;">${t.cipher_count} cipher suites</div>
+                          <div class="mono pcap-copy-ja3" data-copy="${escapeHtml(t.ja3 || "")}" style="cursor:pointer;font-size:11px;color:#93c5fd;" title="Click to copy JA3 MD5">JA3: ${escapeHtml(t.ja3)}</div>
+                          ${t.ja4 ? `<div class="mono pcap-copy-ja3" data-copy="${escapeHtml(t.ja4)}" style="cursor:pointer;font-size:11px;color:#34d399;margin-top:2px;" title="Click to copy JA4">JA4: ${escapeHtml(t.ja4)}</div>` : ""}
+                          ${t.ja4s ? `<div class="mono pcap-copy-ja3" data-copy="${escapeHtml(t.ja4s)}" style="cursor:pointer;font-size:11px;color:#fbbf24;margin-top:2px;" title="Click to copy JA4S">JA4S: ${escapeHtml(t.ja4s)}</div>` : ""}
+                          <div class="mono muted" style="font-size:10.5px;margin-top:2px;">${t.cipher_count} cipher suites${t.selected_cipher ? ` · selected ${escapeHtml(t.selected_cipher)}` : ""}</div>
                         </td>
                       </tr>`;
                   }).join("")}
@@ -4384,6 +4452,24 @@ function renderPcap(pc) {
     })
   );
   $("#pcap-ht-filter")?.addEventListener("input", applyHtFilter);
+  $("#pcap-decrypt-btn")?.addEventListener("click", async () => {
+    const kl = ($("#pcap-keylog-input")?.value || "").trim();
+    if (!kl || !state.selectedSample) return;
+    try {
+      setLoading("#subtab-pcap", true, "Decrypting TLS traffic with SSLKEYLOGFILE...");
+      const dec = await api(`/api/pcap/${encodeURIComponent(state.selectedSample)}/decrypt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keylog: kl }),
+      });
+      state.pcapSubTab = "overview";
+      renderPcap(dec);
+    } catch (err) {
+      await showAlert("TLS Decryption Error", err.message);
+    } finally {
+      setLoading("#subtab-pcap", false);
+    }
+  });
   $("#pcap-pkt-filter")?.addEventListener("input", (e) => {
     const q = (e.target.value || "").trim().toLowerCase();
     $$("#insp-pcap-body .pcap-pkt-row").forEach((r) => r.classList.toggle("hidden", Boolean(q && !r.dataset.search.includes(q))));
@@ -4977,6 +5063,17 @@ function renderMbr(mb) {
     return rows.join("\n");
   };
 
+  if (mb.container && mb.container.container && mb.container.container !== "raw") {
+    panes.overview.push(`
+      <div class="activity-block">
+        <div class="pane-head">Forensic / Virtual Disk Container — ${escapeHtml(mb.container.format || mb.container.container.toUpperCase())}</div>
+        <div class="env-grid">
+          ${Object.entries(mb.container).filter(([k, v]) => v !== "" && v !== null && k !== "descriptor_preview").map(([k, v]) => `
+            <div class="env-item"><span class="env-key">${escapeHtml(k)}</span><span class="env-val mono">${escapeHtml(String(v))}</span></div>`).join("")}
+        </div>
+      </div>`);
+  }
+
   // --- TAB 1: MBR Header, Anomalies & 4 Partition Entries ---
   panes.overview.push(`
     <div class="activity-block">
@@ -5288,6 +5385,132 @@ function renderWinArtifact(wa) {
           <tbody>
             ${wa.events.map((ev) => `<tr><td class="mono muted">${ev.record_id}</td><td class="mono muted">${escapeHtml(ev.timestamp_utc || "—")}</td><td class="mono">${escapeHtml(ev.preview || "—")}</td></tr>`).join("")}
           </tbody>
+        </table>
+      </div>`);
+  } else if (wa.kind === "usnjrnl" && wa.records?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">NTFS USN Change Journal Records (${wa.records.length})</div>
+        <table class="data-table">
+          <thead><tr><th>USN</th><th>Timestamp (UTC)</th><th>Filename</th><th>MFT#</th><th>Reasons</th></tr></thead>
+          <tbody>
+            ${wa.records.map((r) => `<tr><td class="mono muted">${r.usn}</td><td class="mono muted">${escapeHtml(r.timestamp_utc || "—")}</td><td class="mono">${escapeHtml(r.filename)}</td><td class="mono muted">${r.mft_entry}</td><td class="mono">${escapeHtml((r.reasons || []).join(", "))}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`);
+  } else if (wa.kind === "jumplist") {
+    if (wa.destlist?.length) {
+      blocks.push(`
+        <div class="activity-block">
+          <div class="pane-head">JumpList DestList Entries (${wa.destlist.length})</div>
+          <table class="data-table">
+            <thead><tr><th>Entry</th><th>Path</th><th>Hostname</th><th>Last Access (UTC)</th></tr></thead>
+            <tbody>${wa.destlist.map((d) => `<tr><td class="mono muted">${escapeHtml(d.entry_id)}</td><td class="mono">${escapeHtml(d.path)}</td><td class="mono muted">${escapeHtml(d.hostname || "—")}</td><td class="mono muted">${escapeHtml(d.last_access_utc || "—")}</td></tr>`).join("")}</tbody>
+          </table>
+        </div>`);
+    }
+    if (wa.entries?.length) {
+      blocks.push(`
+        <div class="activity-block">
+          <div class="pane-head">JumpList Embedded Shortcuts (${wa.entries.length})</div>
+          <table class="data-table">
+            <thead><tr><th>Stream</th><th>Target Path</th><th>Arguments</th><th>Written (UTC)</th></tr></thead>
+            <tbody>${wa.entries.map((e) => `<tr><td class="mono muted">${escapeHtml(e.stream)}</td><td class="mono">${escapeHtml(e.target_path)}</td><td class="mono">${escapeHtml(e.arguments || "—")}</td><td class="mono muted">${escapeHtml(e.written_utc || e.created_utc || "—")}</td></tr>`).join("")}</tbody>
+          </table>
+        </div>`);
+    }
+  } else if (wa.kind === "srum") {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">SRUM Provider Tables (${(wa.providers || []).length}) &amp; Tracked Apps (${(wa.applications || []).length})</div>
+        <table class="data-table">
+          <thead><tr><th>GUID</th><th>Provider Name</th></tr></thead>
+          <tbody>${(wa.providers || []).map((p) => `<tr><td class="mono muted">${escapeHtml(p.guid)}</td><td>${escapeHtml(p.provider)}</td></tr>`).join("")}</tbody>
+        </table>
+        ${(wa.applications || []).length ? `<pre style="margin-top:8px;">${escapeHtml(wa.applications.join("\n"))}</pre>` : ""}
+      </div>`);
+  }
+
+  // Enriched Registry sub-artifacts (Shimcache / Amcache / Shellbags)
+  if (wa.shimcache?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">Shimcache / AppCompatCache Entries (${wa.shimcache.length})</div>
+        <table class="data-table">
+          <thead><tr><th>#</th><th>Executable Path</th><th>Last Modified (UTC)</th><th>Format</th></tr></thead>
+          <tbody>${wa.shimcache.map((e) => `<tr><td class="mono muted">${e.index}</td><td class="mono">${escapeHtml(e.path)}</td><td class="mono muted">${escapeHtml(e.last_modified_utc || "—")}</td><td class="mono muted">${escapeHtml(e.format || "")}</td></tr>`).join("")}</tbody>
+        </table>
+      </div>`);
+  }
+  if (wa.amcache?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">Amcache Inventory Entries (${wa.amcache.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Path</th><th>SHA-1 / FileId</th><th>Publisher</th><th>LastWrite (UTC)</th></tr></thead>
+          <tbody>${wa.amcache.map((e) => `<tr><td class="mono">${escapeHtml(e.path)}</td><td class="mono muted">${escapeHtml(e.sha1 || "—")}</td><td>${escapeHtml(e.publisher || "—")}</td><td class="mono muted">${escapeHtml(e.last_write_utc || "—")}</td></tr>`).join("")}</tbody>
+        </table>
+      </div>`);
+  }
+  if (wa.shellbags?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">Shellbags (BagMRU) Folder Access (${wa.shellbags.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Type</th><th>Name</th><th>BagMRU Key</th><th>Timestamp (UTC)</th></tr></thead>
+          <tbody>${wa.shellbags.map((e) => `<tr><td class="mono muted">${escapeHtml(e.type)}</td><td class="mono">${escapeHtml(e.name)}</td><td class="mono muted">${escapeHtml(e.key_path || "")}</td><td class="mono muted">${escapeHtml(e.modified_utc || e.key_last_write_utc || "—")}</td></tr>`).join("")}</tbody>
+        </table>
+      </div>`);
+  }
+
+  // Browser Forensics (Chrome/Edge, Firefox, Safari)
+  if (wa.urls?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">Browser History URLs (${wa.urls.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Last Visit (UTC)</th><th>Visits</th><th>Title</th><th>URL</th></tr></thead>
+          <tbody>${wa.urls.map((u) => `<tr><td class="mono muted">${escapeHtml(u.last_visit_utc || "—")}</td><td class="mono">${u.visit_count || 0}</td><td>${escapeHtml(u.title || "—")}</td><td class="mono" style="word-break:break-all;">${escapeHtml(u.url)}</td></tr>`).join("")}</tbody>
+        </table>
+      </div>`);
+  }
+  if (wa.downloads?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">Browser Downloads (${wa.downloads.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Start (UTC)</th><th>Target Path</th><th>Source URL</th><th>Size</th></tr></thead>
+          <tbody>${wa.downloads.map((d) => `<tr><td class="mono muted">${escapeHtml(d.start_utc || "—")}</td><td class="mono">${escapeHtml(d.target_path)}</td><td class="mono" style="word-break:break-all;">${escapeHtml(d.url)}</td><td class="mono muted">${formatBytes(d.total_bytes || 0)}</td></tr>`).join("")}</tbody>
+        </table>
+      </div>`);
+  }
+  if (wa.cookies?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">Browser Cookies (${wa.cookies.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Host</th><th>Name</th><th>Scheme</th><th>Last Access (UTC)</th></tr></thead>
+          <tbody>${wa.cookies.map((c) => `<tr><td class="mono">${escapeHtml(c.host)}</td><td class="mono">${escapeHtml(c.name)}</td><td class="mono muted">${escapeHtml(c.encryption || "")}</td><td class="mono muted">${escapeHtml(c.last_access_utc || "—")}</td></tr>`).join("")}</tbody>
+        </table>
+      </div>`);
+  }
+  if (wa.logins?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">Saved Browser Credentials (${wa.logins.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Origin URL</th><th>Username</th><th>Protection</th><th>Created (UTC)</th></tr></thead>
+          <tbody>${wa.logins.map((l) => `<tr><td class="mono">${escapeHtml(l.origin_url)}</td><td class="mono">${escapeHtml(l.username)}</td><td class="mono muted">${escapeHtml(l.password_scheme || "")}</td><td class="mono muted">${escapeHtml(l.created_utc || "—")}</td></tr>`).join("")}</tbody>
+        </table>
+      </div>`);
+  }
+  if (wa.extensions?.length) {
+    blocks.push(`
+      <div class="activity-block">
+        <div class="pane-head">Browser Extension Audit (${wa.extensions.length})</div>
+        <table class="data-table">
+          <thead><tr><th>Name</th><th>Version</th><th>MV</th><th>High-Risk Permissions</th></tr></thead>
+          <tbody>${wa.extensions.map((x) => `<tr><td>${escapeHtml(x.name)}</td><td class="mono">${escapeHtml(x.version)}</td><td class="mono">${escapeHtml(String(x.manifest_version || ""))}</td><td class="mono" style="color:#f87171;">${escapeHtml((x.high_risk_permissions || []).join(", ") || "None")}</td></tr>`).join("")}</tbody>
         </table>
       </div>`);
   }

@@ -211,18 +211,20 @@ _CARVE_SIGNATURES = [
 
 
 def carve_raw_files(path: str, max_scan_mb: int = 128, max_hits: int = 120) -> dict[str, Any]:
-    """Scan a raw disk image, RAM dump, or binary blob for structurally valid embedded files."""
+    """Scan a raw/container disk image (E01/QCOW2/VHDX/VMDK), RAM dump, or binary blob for embedded files."""
     if not os.path.isfile(path):
         raise FileNotFoundError(f"File not found: {path}")
 
-    file_size = os.path.getsize(path)
-    scan_limit = min(file_size, max_scan_mb * 1024 * 1024)
+    from sandanalyze.disk_image import open_disk_image
+
     chunk_size = 8 * 1024 * 1024
     hits: list[dict[str, Any]] = []
     seen_offsets: set[int] = set()
     by_kind: dict[str, int] = {}
 
-    with open(path, "rb") as f:
+    with open_disk_image(path) as f:
+        file_size = f.size
+        scan_limit = min(file_size, max_scan_mb * 1024 * 1024)
         base_off = 0
         while base_off < scan_limit and len(hits) < max_hits:
             f.seek(base_off)
@@ -288,12 +290,14 @@ def carve_raw_files(path: str, max_scan_mb: int = 128, max_hits: int = 120) -> d
 
 
 def extract_carved_file(path: str, offset: int, size: int, suggested_name: str = "") -> tuple[str, bytes]:
-    """Slice exact carved file bytes from `path` at `(offset, size)`."""
-    file_size = os.path.getsize(path)
-    if offset < 0 or offset >= file_size:
-        raise ValueError(f"Offset out of range: {hex(offset)}")
-    take = max(1, min(size, file_size - offset, _MAX_CARVE_BYTES))
-    with open(path, "rb") as f:
+    """Slice exact carved file bytes from `path` (raw or virtual disk container) at `(offset, size)`."""
+    from sandanalyze.disk_image import open_disk_image
+
+    with open_disk_image(path) as f:
+        file_size = f.size
+        if offset < 0 or offset >= file_size:
+            raise ValueError(f"Offset out of range: {hex(offset)}")
+        take = max(1, min(size, file_size - offset, _MAX_CARVE_BYTES))
         f.seek(offset)
         raw = f.read(take)
     name = os.path.basename(suggested_name) if suggested_name else f"carved_{offset:x}.bin"

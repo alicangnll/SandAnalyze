@@ -51,7 +51,7 @@ def detect_document_file(path: str, head: bytes | None = None) -> dict[str, Any]
 
     if head.startswith(b"%PDF-"):
         return {"is_doc": True, "kind": "pdf", "format": "PDF Document"}
-    if len(head) >= 8 and head[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+    if len(head) >= 8 and head[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" and ext not in (".automaticdestinations-ms", ".customdestinations-ms"):
         return {"is_doc": True, "kind": "ole2", "format": "Microsoft OLE2 Compound Document"}
     if head[:4] == b"PK\x03\x04":
         try:
