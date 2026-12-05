@@ -4,6 +4,7 @@ x-tunnel: &tunnel
   user: "65532:65532"
   restart: unless-stopped
   init: true
+  network_mode: "service:egress-guard"
   depends_on:
     sandanalyze:
       condition: service_healthy
@@ -17,6 +18,32 @@ x-tunnel: &tunnel
     core: 0
 
 services:
+  # Owns the network namespace shared by every SandAnalyze container and refuses, at the kernel
+  # level, any outbound connection to the Docker host, the host's localhost services, private
+  # networks and cloud metadata endpoints. The app and the tunnel sidecars can only reach the
+  # public internet. The application does not start until this policy is in place.
+  egress-guard:
+    build:
+      context: ./docker/egress-guard
+    container_name: sandanalyze-egress-guard
+    restart: unless-stopped
+    user: "0:0"
+    ports:
+      # Localhost only. For LAN / remote access start the on-demand Cloudflare Tunnel below
+      # (or use an SSH tunnel) instead of publishing the port on all interfaces.
+      - "127.0.0.1:5050:5050"
+    read_only: true
+    tmpfs:
+      - /tmp:nosuid,nodev,noexec,size=1m,mode=0700
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 16
+
   sandanalyze:
     platform: linux/amd64
     build:
@@ -25,25 +52,21 @@ services:
     container_name: sandanalyze
     restart: unless-stopped
     init: true
-    ports:
-      # Localhost only. For LAN / remote access start the on-demand Cloudflare Tunnel below
-      # (or use an SSH tunnel) instead of publishing the port on all interfaces.
-      - "127.0.0.1:5050:5050"
+    depends_on:
+      egress-guard:
+        condition: service_healthy
+    # No network of its own: it joins the egress-filtered namespace owned by egress-guard.
+    network_mode: "service:egress-guard"
     env_file:
       - path: .env
         required: false
     environment:
       - HOST=0.0.0.0
       - PORT=5050
-      # Only the Cloudflare Tunnel sidecars below may vouch for a client IP (X-Forwarded-For).
-      - SANDANALYZE_TRUSTED_PROXIES=${SANDANALYZE_TRUSTED_PROXIES:-10.254.254.3,10.254.254.4}
-      # The tunnel token from .env belongs to the sidecar only: blank it out for the app container.
+      # The tunnel sidecars share this namespace, so only loopback may vouch for a client IP.
+      - SANDANALYZE_TRUSTED_PROXIES=${SANDANALYZE_TRUSTED_PROXIES:-127.0.0.1}
+      # A tunnel token is typed by hand at launch (cf-tunnel.sh) and never belongs to this container.
       - SANDANALYZE_TUNNEL_TOKEN=
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks:
-      default:
-        ipv4_address: 10.254.254.2
     # No host bind mounts: uploads, cases, reports, sessions and rules live in Docker-managed
     # volumes (`docker compose down -v` erases them). Nothing is written to local folders.
     volumes:
@@ -74,30 +97,16 @@ services:
     <<: *tunnel
     profiles: ["tunnel-quick"]
     # Ephemeral random https://<name>.trycloudflare.com (no Cloudflare account), printed in the logs.
-    command: tunnel --no-autoupdate --url http://sandanalyze:5050
-    networks:
-      default:
-        ipv4_address: 10.254.254.3
+    command: tunnel --no-autoupdate --url http://127.0.0.1:5050
 
   tunnel:
     <<: *tunnel
     profiles: ["tunnel"]
-    # Named tunnel with a stable hostname, routed by the public hostname configured in the
-    # Cloudflare Zero Trust dashboard. Requires SANDANALYZE_TUNNEL_TOKEN in .env (without it
-    # cloudflared exits with "requires the ID or name of the tunnel to run as ...").
+    # Named tunnel with a stable hostname. Start it with ./cf-tunnel.sh, which prompts for the
+    # tunnel token; the public hostname must point to http://localhost:5050 in Cloudflare.
     command: tunnel --no-autoupdate run
     environment:
       TUNNEL_TOKEN: ${SANDANALYZE_TUNNEL_TOKEN:-}
-    networks:
-      default:
-        ipv4_address: 10.254.254.4
-
-networks:
-  default:
-    # Fixed small subnet so the tunnel sidecars keep predictable, individually trusted addresses.
-    ipam:
-      config:
-        - subnet: 10.254.254.0/24
 
 volumes:
   uploads:

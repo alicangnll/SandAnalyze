@@ -26,6 +26,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
 
 COPY app.py ./
 COPY sandanalyze/ ./sandanalyze/
+COPY docker/app-run.sh /usr/local/bin/sandanalyze-run.sh
 COPY templates/ ./templates/
 COPY static/ ./static/
 # Emulation writes into the rootfs (sample bin/, dropped files), so it is owned by the service account.
@@ -45,8 +46,10 @@ USER sandanalyze
 EXPOSE 5050
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:5050/api/health >/dev/null || exit 1
+    CMD curl -fsS http://127.0.0.1:5050/api/health >/dev/null && grep -q up /sys/class/net/eth0/operstate || exit 1
 
 # One worker process: the JWT session registry is kept in memory, so raising --workers
 # would invalidate sessions. CPU-heavy analyses run in their own subprocesses regardless.
-CMD ["sh", "-c", "gunicorn --worker-class gthread --workers 1 --threads ${SANDANALYZE_THREADS:-16} --timeout 600 --keep-alive 5 --worker-tmp-dir /dev/shm --bind ${HOST:-0.0.0.0}:${PORT:-5050} app:app"]
+# The entrypoint also re-attaches the app when the egress-guard container it shares a network
+# namespace with is restarted.
+CMD ["/bin/sh", "/usr/local/bin/sandanalyze-run.sh"]

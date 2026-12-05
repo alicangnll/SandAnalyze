@@ -135,7 +135,7 @@ Open **http://127.0.0.1:5050** in your browser. Use `--host` and `--port` (or `H
 
 ```bash
 # dev server: read the "bootstrap admin account" banner in the terminal
-# Docker:      docker compose logs sandanalyze | grep -A3 "bootstrap admin"
+# Docker:      docker compose logs sandanalyze | grep "password :" | tail -n 1
 ```
 All API and MCP endpoints require a signed JWT session (see [Security & Authentication](#security--authentication--kimlik-doğrulama)).
 
@@ -147,20 +147,28 @@ git clone https://github.com/alicangnll/SandAnalyze.git
 cd SandAnalyze
 cp .env.example .env   # optional: AI provider keys only
 docker compose up --build -d
-docker compose logs sandanalyze | grep -A3 "bootstrap admin"   # per-boot admin password
+docker compose logs sandanalyze | grep "password :" | tail -n 1   # per-boot admin password
 ```
 Open **http://127.0.0.1:5050** in your browser and sign in with the printed password.
 
 #### Option B — Standalone Docker (`docker build` + `docker run`)
-The container is immutable and unprivileged: read-only root filesystem, all capabilities dropped, `no-new-privileges`, and Docker-managed named volumes instead of host bind mounts.
+The container is immutable and unprivileged: read-only root filesystem, all capabilities dropped, `no-new-privileges`, Docker-managed named volumes instead of host bind mounts, and no network path to the host (it joins the egress-filtered namespace of the guard container).
 ```bash
+docker build -t sandanalyze:egress-guard ./docker/egress-guard
 docker build --platform linux/amd64 -t sandanalyze:latest .
-docker run -d --name sandanalyze \
+# 1. Egress guard: owns the network namespace, publishes localhost:5050 and refuses non-public destinations
+docker run -d --name sandanalyze-egress-guard \
   -p 127.0.0.1:5050:5050 \
+  --read-only --tmpfs /tmp:nosuid,nodev,noexec,size=1m,mode=0700 \
+  --cap-drop=ALL --cap-add=NET_ADMIN --cap-add=NET_RAW --security-opt=no-new-privileges:true \
+  sandanalyze:egress-guard
+# 2. Application: start it only once the guard reports healthy
+until [ "$(docker inspect --format '{{.State.Health.Status}}' sandanalyze-egress-guard)" = "healthy" ]; do sleep 2; done
+docker run -d --name sandanalyze \
+  --network container:sandanalyze-egress-guard \
   --read-only --tmpfs /tmp:nosuid,nodev,noexec,size=4g,mode=1777 \
   --cap-drop=ALL --security-opt=no-new-privileges:true \
   --init --pids-limit 512 --ulimit core=0 \
-  --add-host=host.docker.internal:host-gateway \
   -v sandanalyze_uploads:/app/uploads \
   -v sandanalyze_cases:/app/cases \
   -v sandanalyze_reports:/app/reports \
@@ -169,10 +177,12 @@ docker run -d --name sandanalyze \
   -v sandanalyze_symbols:/app/symbols \
   -v sandanalyze_annotations:/app/annotations \
   -v sandanalyze_rootfs:/app/examples/rootfs \
+  -e SANDANALYZE_TRUSTED_PROXIES=127.0.0.1 \
   --env-file .env \
   sandanalyze:latest
-docker logs sandanalyze 2>&1 | grep -A3 "bootstrap admin"
+docker logs sandanalyze 2>&1 | grep "password :" | tail -n 1
 ```
+If the guard container is restarted, the application notices the lost interface within seconds and restarts itself to re-attach; if the guard is recreated, recreate the application container as well (`docker compose up -d` does this automatically).
 
 #### Useful Docker Commands & Operational Notes / Önemli Docker Notları
 - **No Host Bind Mounts / Yerel Klasör Bağlantısı Yok**: `uploads/`, `cases/`, `reports/`, `sessions/`, `yara/`, `symbols/`, `annotations/`, and `examples/rootfs/` are Docker-managed named volumes. Nothing on the host filesystem is mounted into the container and the container cannot write to the host. To move an existing local workspace into the volumes (one-time):
@@ -182,28 +192,26 @@ docker logs sandanalyze 2>&1 | grep -A3 "bootstrap admin"
   ```
   `docker compose down` keeps the volumes; `docker compose down -v` erases all uploaded evidence and paired-agent keys.
 - **Immutable Container / Değişmez Konteyner**: The root filesystem is read-only (`read_only: true`), Linux capabilities are dropped, privilege escalation is blocked, and core dumps are disabled. The in-app **Upgrade** action is therefore disabled in Docker (HTTP `409`); update by rebuilding the image (`docker compose up --build -d`). The **Restart** action still works and prints a fresh admin password.
+- **Host Isolation / Ana Bilgisayar Yalıtımı**: no SandAnalyze container has a network of its own (the guard itself runs as root with only `NET_ADMIN` + `NET_RAW`; its single job is to install and watch the rules). A tiny `egress-guard` container (Alpine + `iptables`, pinned by digest) owns the shared network namespace and refuses, in the kernel, every outbound connection to loopback, private, carrier-grade NAT and link-local/metadata ranges; the application starts only after that policy is in place. Even with code execution inside the app container, the Docker host, the host's `localhost` services, the LAN and cloud metadata endpoints are unreachable — only the public internet and Docker's embedded DNS remain. Consequences by design: no `host.docker.internal`, no Ollama/LiteLLM on the host or LAN, and no direct SandAcquire peering to LAN agents (use reverse-connect agents or the tunnel).
 - **Apple Silicon (M1/M2/M3/M4)**: `docker-compose.yml` pins `platform: linux/amd64` for full Unicorn / Qiling emulation stability.
-- **Local Ollama / Host AI**: To reach an Ollama or LM Studio instance running on the host from inside Docker, set `OLLAMA_BASE_URL=http://host.docker.internal:11434/v1` in `.env`.
+- **Local Ollama / Host AI**: AI providers must be reachable on the public internet (cloud APIs or a tunnel-exposed gateway). Endpoints on the host or a private network are refused by the egress policy on purpose.
 - **Remote SandAcquire Agents (LAN / Network)**: `docker-compose.yml` publishes `127.0.0.1:5050:5050` only. Agents enroll through four machine-authenticated endpoints (enrollment token, then per-agent AES-256-GCM) and never need the admin password. For remote agents, keep the localhost binding and expose the app through a TLS reverse proxy (Nginx/Caddy), an SSH tunnel, or the on-demand Cloudflare Tunnel below rather than publishing the plaintext port on all interfaces.
 
 #### On-Demand Cloudflare Tunnel / İsteğe Bağlı Cloudflare Tunnel
-The app is never reachable from the internet by default. When you need remote access, start a `cloudflared` sidecar that opens an **outbound-only** tunnel to Cloudflare — nothing is published on the host, and a plain `docker compose up -d` never starts it:
+The app is never reachable from the internet by default. When you need remote access, start a `cloudflared` sidecar that opens an **outbound-only** tunnel to Cloudflare — nothing is published on the host, and a plain `docker compose up -d` never starts it.
 ```bash
-# Ephemeral tunnel (no Cloudflare account): random https://<name>.trycloudflare.com, new on every start
-docker compose --profile tunnel-quick up -d
-docker compose logs tunnel-quick | grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' | head -1
-docker compose stop tunnel-quick            # close public access again
-
-# Named tunnel with a stable hostname: create a remotely-managed tunnel in Cloudflare Zero Trust,
-# route its public hostname to service http://sandanalyze:5050, put the tunnel token in .env as
-# SANDANALYZE_TUNNEL_TOKEN=eyJ... (it is handed to the sidecar only, never to the app container) and run:
-docker compose --profile tunnel up -d
-docker compose stop tunnel
+./cf-tunnel.sh quick     # ephemeral https://<name>.trycloudflare.com, no Cloudflare account needed
+./cf-tunnel.sh           # named tunnel: asks for the tunnel token (input hidden)
+./cf-tunnel.sh status    # running tunnel containers and the ephemeral URL
+./cf-tunnel.sh stop      # close public access
 ```
-`--profile` must precede the subcommand in current Docker Compose versions. Without a token the named sidecar exits with `requires the ID or name of the tunnel to run as ...`. A running sidecar is not affected by a later plain `docker compose up -d`, so public access lasts until you `stop` it; `docker compose down` only removes the services of the profiles it is given (stopped sidecars linger as exited containers).
+- **The token is typed by hand.** `./cf-tunnel.sh` reads it with a hidden prompt and passes it to the cloudflared container for that launch only: it is never written to `.env`, to disk or to the shell history, and the application container never receives it. Without the script: `docker compose --profile tunnel up -d --wait tunnel` with `SANDANALYZE_TUNNEL_TOKEN` exported for that one command.
+- **Route the public hostname to `http://localhost:5050`.** In Cloudflare Zero Trust open the tunnel's *Public Hostname* settings and set the service to `HTTP://localhost:5050`. The token alone only registers the connector: without a public hostname there is no address to open. This applies to the Windows service too — `cloudflared.exe service install <token>` (run from an elevated terminal) installs the tunnel on the host, where SandAnalyze also listens on `localhost:5050`; the Docker sidecar makes that service unnecessary.
+- **PowerShell**: `$t = Read-Host -AsSecureString "Tunnel token"; $env:SANDANALYZE_TUNNEL_TOKEN = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($t)); docker compose --profile tunnel up -d --wait tunnel; Remove-Item Env:SANDANALYZE_TUNNEL_TOKEN`
+- A running sidecar is not affected by a later plain `docker compose up -d`, so public access lasts until you stop it; `docker compose down` only removes the services of the profiles it is given (stopped sidecars linger as exited containers). `--profile` must precede the subcommand in current Docker Compose versions.
 - **Security**: the full JWT authentication, CSRF checks and CSP stay in force behind the tunnel. For a named tunnel, add a Cloudflare Access application in front of the hostname (approved e-mails / mTLS) so only identities you allow ever reach the sign-in page. Keep Cloudflare features that inject scripts into pages (e.g. Rocket Loader) disabled for this hostname — the strict nonce-based CSP blocks them.
-- **Sidecar hardening**: `cloudflared` is pinned by version and digest, runs as an unprivileged user on a read-only root filesystem with all capabilities dropped and `no-new-privileges`, publishes no ports, and only starts when its profile is requested.
-- **Real client IPs**: the tunnel sidecars (`10.254.254.3` / `10.254.254.4`) are the only trusted proxies, so sign-in throttling sees each visitor's own address instead of one shared gateway.
+- **Sidecar hardening**: `cloudflared` is pinned by version and digest, runs as an unprivileged user on a read-only root filesystem with all capabilities dropped and `no-new-privileges`, publishes no ports, shares the egress-filtered namespace, and only starts when it is asked for.
+- **Real client IPs**: the sidecar connects to the app from loopback, the only address allowed to vouch for a client IP, so sign-in throttling sees each visitor's own address instead of one shared gateway.
 - **Cloudflare limits**: responses longer than ~100 s are cut with HTTP 524 (run very long analyses locally or through `/api/tasks`), and upload size depends on the plan (100 MB on Free) — upload large evidence locally. Quick tunnels are for temporary use: no uptime guarantee and a URL that lives only as long as the container.
 
 #### Security & Authentication / Kimlik Doğrulama
@@ -222,7 +230,7 @@ docker compose stop tunnel
   - `SANDANALYZE_TRUSTED_PROXIES="172.18.0.0/16"` — CIDRs whose `X-Forwarded-For` may be trusted for client IPs (never set when the app is directly reachable).
   - `SANDANALYZE_USERS="alice:pass123:admin,bob:secret:analyst,eve:read:viewer"` — optional additional accounts with static passwords (viewer = read-only, analyst = no upgrade/restart/case deletion). Prefer omitting it and using the per-boot admin account.
   - `SANDANALYZE_ENROLL_TOKEN="SA-STATIC-TOKEN"` — optional static enrollment token for unattended SandAcquire agent onboarding.
-  - `SANDANALYZE_TUNNEL_TOKEN="eyJ..."` — token of a remotely-managed Cloudflare tunnel, used only by `docker compose --profile tunnel up -d` (see On-Demand Cloudflare Tunnel).
+  - `SANDANALYZE_TUNNEL_TOKEN` — tunnel token for the named Cloudflare tunnel. Never put it in `.env`: `./cf-tunnel.sh` prompts for it (see On-Demand Cloudflare Tunnel).
   - `SANDANALYZE_THREADS=16` — Gunicorn gthread worker thread count (default `16`). Keep one Gunicorn worker: the session registry is in-memory.
   - `GET /api/health` is the only unauthenticated API route and returns just `{"status":"ok"}` (used by the container healthcheck).
 - **Logs, Healthcheck & Stop**:
@@ -273,6 +281,8 @@ The HTTP transport `POST http://127.0.0.1:5050/mcp` is JWT-protected like every 
 - `sandanalyze/ai_agent.py` — Multi-provider SSE-streaming MCP tool-calling agent (`.env`-only credentials, live model discovery)
 - `sandanalyze/auth_rbac.py` — Always-on JWT (HS256) authentication, per-boot bootstrap admin, in-memory session registry, sign-in throttling and role checks
 - `sandanalyze/bp_auth_cases.py`, `sandanalyze/bp_dfir.py`, `sandanalyze/bp_re_sandbox.py`, `sandanalyze/bp_peers_pcap.py` — Flask blueprints: auth/cases/YARA/updater/background tasks, DFIR engines, static RE/sandbox/QDB/MCP/AI, and SandAcquire peers with the machine-authenticated agent endpoints
+- `docker/egress-guard/` — Minimal Alpine + iptables image that owns the shared network namespace and refuses non-public destinations; `docker/app-run.sh` — gunicorn supervisor that restarts the app if that namespace is ever lost
+- `cf-tunnel.sh` — On-demand Cloudflare Tunnel launcher (hidden token prompt, ephemeral quick tunnel, status, stop)
 - `sandanalyze/task_queue.py` — In-memory background task queue for long-running analyses (`/api/tasks`)
 - `sandanalyze/disk_image.py`, `sandanalyze/browser_artifacts.py` — Transparent E01/EWF, QCOW2, VHDX and VMDK disk container reader; Chrome/Edge, Firefox and Safari artifact parser
 - `tests/test_sandanalyze_core.py`, `tests/test_dfir_extended.py`, `tests/test_auth_hardening.py` — Automated regression, fuzz and authentication-hardening suites (`python3 -B -m unittest discover -s tests -v`)
