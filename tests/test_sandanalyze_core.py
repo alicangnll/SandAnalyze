@@ -18,7 +18,10 @@ import unittest
 import zipfile
 import zlib
 
+os.environ.setdefault("SANDANALYZE_QUIET_BOOT", "1")
+
 import app as web_app
+from auth_helpers import admin_client
 from sandanalyze import mcp_server, updater
 from sandanalyze.decoder_pipeline import _rc4_crypt, run_decoder_pipeline
 from sandanalyze.disk_fs import browse_disk_partition, extract_disk_file
@@ -208,24 +211,19 @@ class TestInlineDisasmAndWebSecurity(unittest.TestCase):
 
     def test_flask_security_headers_auth_and_mcp_count(self) -> None:
         client = web_app.app.test_client()
-        r = client.get("/api/status")
+        r = client.get("/api/health")
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff")
         self.assertEqual(r.headers.get("X-Frame-Options"), "SAMEORIGIN")
 
-        # Optional Auth Guard check
-        os.environ["SANDANALYZE_AUTH_TOKEN"] = "unit-test-secret-token"
-        try:
-            r_unauth = client.get("/api/pivot-graph")
-            self.assertEqual(r_unauth.status_code, 401)
-            r_auth = client.get("/api/pivot-graph", headers={"Authorization": "Bearer unit-test-secret-token"})
-            self.assertEqual(r_auth.status_code, 200)
-            self.assertIn("nodes", json.loads(r_auth.data))
-        finally:
-            os.environ.pop("SANDANALYZE_AUTH_TOKEN", None)
+        # JWT is mandatory: anonymous API access is denied, the bootstrap admin session is honored
+        self.assertEqual(client.get("/api/status").status_code, 401)
+        r_auth = admin_client().get("/api/pivot-graph")
+        self.assertEqual(r_auth.status_code, 200)
+        self.assertIn("nodes", json.loads(r_auth.data))
 
-        # Decoder API endpoint check
-        r_dec = client.post("/api/decode", json={"data": base64.b64encode(b"SandAnalyze").decode(), "steps": [{"op": "from_base64"}]})
+        # Decoder API endpoint check (authenticated session)
+        r_dec = admin_client().post("/api/decode", json={"data": base64.b64encode(b"SandAnalyze").decode(), "steps": [{"op": "from_base64"}]})
         self.assertEqual(r_dec.status_code, 200)
         self.assertEqual(json.loads(r_dec.data)["ascii_preview"], "SandAnalyze")
 
@@ -273,13 +271,13 @@ class TestInlineDisasmAndWebSecurity(unittest.TestCase):
         client = web_app.app.test_client()
         os.environ["SANDANALYZE_USERS"] = "adm:p1:admin,ana:p2:analyst,vwr:p3:viewer"
         try:
-            rv = client.post("/api/auth/login", json={"username": "vwr", "password": "p3"})
+            rv = client.post("/api/auth/login", json={"username": "vwr", "password": "p3", "include_token": True})
             self.assertEqual(rv.status_code, 200)
             v_tok = json.loads(rv.data)["token"]
             self.assertEqual(client.get("/api/cases", headers={"Authorization": f"Bearer {v_tok}"}).status_code, 200)
             self.assertEqual(client.post("/api/decode", json={"data": "AA==", "steps": []}, headers={"Authorization": f"Bearer {v_tok}"}).status_code, 403)
 
-            ra = client.post("/api/auth/login", json={"username": "ana", "password": "p2"})
+            ra = client.post("/api/auth/login", json={"username": "ana", "password": "p2", "include_token": True})
             a_tok = json.loads(ra.data)["token"]
             self.assertEqual(client.post("/api/decode", json={"data": "SGk=", "steps": [{"op": "from_base64"}]}, headers={"Authorization": f"Bearer {a_tok}"}).status_code, 200)
             self.assertEqual(client.delete("/api/cases/nonexistent", headers={"Authorization": f"Bearer {a_tok}"}).status_code, 403)
@@ -373,7 +371,8 @@ class TestInlineDisasmAndWebSecurity(unittest.TestCase):
         with self.assertRaises(ValueError):
             aes256_gcm_decrypt(key, bytes(bad))
 
-        client = web_app.app.test_client()
+        # UI-facing peer endpoints are JWT-only; the machine-authenticated agent endpoints stay public
+        client = admin_client()
         r = client.get("/api/peers")
         self.assertEqual(r.status_code, 200)
         self.assertIn("peers", json.loads(r.data))
@@ -437,7 +436,7 @@ class TestInlineDisasmAndWebSecurity(unittest.TestCase):
 
         # Verify Wazuh-style Auto-Enrollment (short token -> server issues unique AES-256-GCM key -> encrypted poll)
         from sandanalyze.peer_client import aes256_gcm_encrypt
-        client = web_app.app.test_client()
+        client = admin_client()  # UI mints enrollment tokens from a JWT session; agent endpoints stay machine-authenticated
         tok = json.loads(client.post("/api/peers/enroll/token").data)["token"]
         self.assertTrue(tok.startswith("SA-"))
         enr = client.post("/api/peers/enroll", json={

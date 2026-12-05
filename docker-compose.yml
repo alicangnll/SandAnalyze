@@ -5,7 +5,11 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: sandanalyze
+    restart: unless-stopped
+    init: true
     ports:
+      # Localhost only. For LAN / remote SandAcquire agents put a TLS reverse proxy in front
+      # (or use an SSH tunnel) instead of publishing the port on all interfaces.
       - "127.0.0.1:5050:5050"
     env_file:
       - path: .env
@@ -15,15 +19,36 @@ services:
       - PORT=5050
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # No host bind mounts: uploads, cases, reports, sessions and rules live in Docker-managed
+    # volumes (`docker compose down -v` erases them). Nothing is written to local folders.
     volumes:
-      - ./uploads:/app/uploads
-      - ./cases:/app/cases
-      - ./reports:/app/reports
-      - ./sessions:/app/sessions
-      - ./yara:/app/yara
-      - ./symbols:/app/symbols
-      - ./annotations:/app/annotations
-      - ./examples/rootfs:/app/examples/rootfs
-      # Uncomment below if you have a .env file and want live hot-reload without restarting the container:
-      # - ./.env:/app/.env:ro
-    restart: unless-stopped
+      - uploads:/app/uploads
+      - cases:/app/cases
+      - reports:/app/reports
+      - sessions:/app/sessions
+      - yara:/app/yara
+      - symbols:/app/symbols
+      - annotations:/app/annotations
+      - rootfs:/app/examples/rootfs
+    # Immutable, least-privilege runtime: read-only root filesystem, no Linux capabilities,
+    # no privilege escalation, no core dumps (evidence and keys never hit a core file).
+    read_only: true
+    tmpfs:
+      - /tmp:nosuid,nodev,noexec,size=4g,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    ulimits:
+      core: 0
+
+volumes:
+  uploads:
+  cases:
+  reports:
+  sessions:
+  yara:
+  symbols:
+  annotations:
+  rootfs:

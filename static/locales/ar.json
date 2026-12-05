@@ -1,4 +1,13 @@
 {
+  "login.title": "تسجيل الدخول",
+  "login.hint": "استخدم بيانات المسؤول التي تُنشأ عند تشغيل الخادم (راجع: docker compose logs sandanalyze).",
+  "login.username": "اسم المستخدم",
+  "login.password": "كلمة المرور",
+  "login.submit": "تسجيل الدخول",
+  "login.signout": "تسجيل الخروج",
+  "login.error": "اسم المستخدم أو كلمة المرور غير صحيحة.",
+  "login.locked": "محاولات دخول فاشلة كثيرة جدًا. انتظر قبل المحاولة مجددًا.",
+  "login.network_error": "فشل طلب تسجيل الدخول. هل الخادم متاح؟",
   "boot.initializing": "جاري تهيئة بيئة العمل...",
   "nav.sidebar": "الشريط الجانبي",
   "nav.show_sidebar": "إظهار الشريط",

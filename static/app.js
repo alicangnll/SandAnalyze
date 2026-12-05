@@ -439,10 +439,75 @@ function highlightPseudoC(code) {
 
 async function api(url, options = {}) {
   const res = await fetch(url, options);
+  if (res.status === 401) showLoginGate();
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
+
+/* Authentication gate: the JWT lives in an HttpOnly cookie and never reaches JavaScript */
+let _loginGateShown = false;
+
+function showLoginGate(message = "") {
+  const gate = $("#login-gate");
+  if (!gate) return;
+  if (!_loginGateShown) {
+    _loginGateShown = true;
+    $("#boot-splash")?.remove();
+    $("#auth-user-btn")?.classList.add("hidden");
+    $("#login-error")?.classList.add("hidden");
+  }
+  if (message) {
+    const err = $("#login-error");
+    if (err) {
+      err.textContent = message;
+      err.classList.remove("hidden");
+    }
+  }
+  gate.classList.remove("hidden");
+  setTimeout(() => $("#login-password")?.focus(), 0);
+}
+
+async function submitLogin() {
+  const btn = $("#login-submit");
+  const err = $("#login-error");
+  btn.disabled = true;
+  err.classList.add("hidden");
+  try {
+    const res = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: $("#login-username").value.trim(), password: $("#login-password").value }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const fallback = res.status === 429
+        ? "Too many failed sign-in attempts. Wait before trying again."
+        : "Invalid username or password.";
+      showLoginGate(res.status === 429 ? data.error || t("login.locked", fallback) : t("login.error", fallback));
+      return;
+    }
+    // The session cookie is set (HttpOnly): reboot the workbench so every module loads authenticated.
+    window.location.reload();
+  } catch (_) {
+    showLoginGate(t("login.network_error", "Sign-in request failed. Is the server reachable?"));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function signOut() {
+  try {
+    await api("/api/auth/logout", { method: "POST" });
+  } catch (_) {}
+  window.location.reload();
+}
+
+$("#login-form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  submitLogin();
+});
+$("#auth-user-btn")?.addEventListener("click", signOut);
 
 /* Floating / Draggable / Resizable / Snappable Window Manager */
 const LAYOUT_KEY = "sandanalyze_win_layout_v1";
@@ -6730,6 +6795,10 @@ function uploadFile(file) {
       try {
         let res = {};
         try { res = JSON.parse(xhr.responseText || "{}"); } catch {}
+        if (xhr.status === 401) {
+          showLoginGate();
+          throw new Error("Session expired — sign in again");
+        }
         if (xhr.status < 200 || xhr.status >= 300) {
           throw new Error(res.error || `HTTP ${xhr.status}`);
         }
@@ -9126,6 +9195,7 @@ async function sendAiPrompt(promptText) {
         messages: state.aiMessages,
       }),
     });
+    if (resp.status === 401) showLoginGate();
     if (!resp.ok || !resp.body) {
       throw new Error(`HTTP ${resp.status}`);
     }
@@ -10183,6 +10253,28 @@ window.addEventListener("beforeunload", () => {
   setUserLevel(initialLevel, false);
   initWindowManager();
   initTabCompletions();
+
+  // Sign-in gate: nothing loads until the server confirms a valid session cookie.
+  let me = null;
+  try {
+    const res = await fetch("/api/auth/me", { cache: "no-store" });
+    if (res.ok) me = await res.json();
+  } catch (_) {}
+  if (!me || !me.authenticated) {
+    showLoginGate();
+    return;
+  }
+  const userBtn = $("#auth-user-btn");
+  if (userBtn) {
+    const nameEl = document.createElement("span");
+    nameEl.className = "mono";
+    nameEl.textContent = me.username;
+    userBtn.textContent = "";
+    userBtn.title = t("login.signout", "Sign out");
+    userBtn.append(nameEl, document.createTextNode(` · ${userBtn.title}`));
+    userBtn.classList.remove("hidden");
+  }
+
   try {
     await Promise.all([loadEnvironment(), loadSamples(), loadJobList(), loadQdbSessions(), loadMcpTools(), loadYaraRules()]);
   } finally {

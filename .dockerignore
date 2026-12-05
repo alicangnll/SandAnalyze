@@ -15,3 +15,24 @@ pic/
 .vscode/
 .idea/
 *.log
+
+# Local evidence, credentials and runtime state never enter the image build context.
+cases/
+annotations/
+yara/
+symbols/
+.sandacquire_keys.json
+mem_*.raw*
+disk_*.raw*
+capture_*.pcap
+*.dmp
+*.pcapng
+*.vhdx
+*.vmdk
+*.qcow2
+*.e01
+*.E01
+.github/
+tests/
+tools/
+RELEASE.md

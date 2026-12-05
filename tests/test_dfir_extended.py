@@ -16,13 +16,18 @@ import os
 import random
 import sqlite3
 import struct
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
 import uuid
 import zlib
 
+os.environ.setdefault("SANDANALYZE_QUIET_BOOT", "1")
+
 import app as web_app
+from auth_helpers import admin_client
 from sandanalyze.browser_artifacts import analyze_browser_artifact
 from sandanalyze.disk_fs import browse_disk_partition, extract_disk_file
 from sandanalyze.disk_image import detect_disk_container, open_disk_image
@@ -697,9 +702,47 @@ class TestPcapProtocolDepth(unittest.TestCase):
             self.assertIn("kerberos_rc4_ticket", cats)
 
 
+class TestYaraFallbackEngine(unittest.TestCase):
+    """yara-python is optional: the built-in matcher must engage whenever the real module is absent."""
+
+    def test_rules_directory_cannot_masquerade_as_yara_python(self) -> None:
+        # A `yara/` directory on sys.path (as in the Docker image, where yara-python is not installed)
+        # imports as a module object without `compile`; the engine must treat that as "not installed".
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "yara"))
+            env = {**os.environ, "PYTHONPATH": os.pathsep.join([tmp, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))])}
+            env.pop("SANDANALYZE_QUIET_BOOT", None)
+            out = subprocess.run(
+                [sys.executable, "-B", "-W", "ignore", "-c", "import sandanalyze.yara_engine as ye; print(ye.yara is None)"],
+                env=env, capture_output=True, text=True, timeout=90,
+            )
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(out.stdout.strip(), "True")
+
+    def test_builtin_fallback_scans_when_yara_python_is_unavailable(self) -> None:
+        from sandanalyze import yara_engine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "yara"))
+            with open(os.path.join(tmp, "yara", "probe.yar"), "w", encoding="utf-8") as f:
+                f.write('rule SandAnalyzeProbe {\n  strings:\n    $a = "UNIQUE-MARKER-7f3a"\n  condition:\n    any of them\n}\n')
+            sample = os.path.join(tmp, "sample.bin")
+            with open(sample, "wb") as f:
+                f.write(b"MZ" + b"\x00" * 64 + b"UNIQUE-MARKER-7f3a" + b"\x00" * 16)
+            saved = yara_engine.yara
+            yara_engine.yara = None
+            try:
+                res = yara_engine.YaraManager(tmp).scan_binary(sample)
+            finally:
+                yara_engine.yara = saved
+            self.assertEqual(res["engine"], "builtin-fallback")
+            self.assertEqual(res["match_count"], 1)
+            self.assertEqual(res["matches"][0]["rule"], "SandAnalyzeProbe")
+
+
 class TestBlueprintsTasksAndFuzzing(unittest.TestCase):
     def test_modular_blueprints_and_background_task_queue(self) -> None:
-        client = web_app.app.test_client()
+        client = admin_client()
         self.assertEqual(client.get("/api/status").status_code, 200)
         self.assertEqual(client.get("/api/tasks").status_code, 200)
         self.assertEqual(client.get("/api/yara/rules").status_code, 200)

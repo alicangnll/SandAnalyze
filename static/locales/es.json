@@ -1,4 +1,13 @@
 {
+  "login.title": "Iniciar sesión",
+  "login.hint": "Usa las credenciales de administrador generadas al iniciar el servidor (ver: docker compose logs sandanalyze).",
+  "login.username": "Usuario",
+  "login.password": "Contraseña",
+  "login.submit": "Iniciar sesión",
+  "login.signout": "Cerrar sesión",
+  "login.error": "Usuario o contraseña incorrectos.",
+  "login.locked": "Demasiados intentos fallidos de inicio de sesión. Espera antes de volver a intentarlo.",
+  "login.network_error": "La solicitud de inicio de sesión falló. ¿Está accesible el servidor?",
   "boot.initializing": "Inicializando entorno de análisis...",
   "nav.sidebar": "Barra lateral",
   "nav.show_sidebar": "Mostrar barra",

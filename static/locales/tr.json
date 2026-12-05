@@ -1,4 +1,13 @@
 {
+  "login.title": "Giriş yap",
+  "login.hint": "Sunucu başlatıldığında üretilen admin bilgilerini kullanın (bkz. docker compose logs sandanalyze).",
+  "login.username": "Kullanıcı adı",
+  "login.password": "Parola",
+  "login.submit": "Giriş yap",
+  "login.signout": "Çıkış yap",
+  "login.error": "Kullanıcı adı veya parola hatalı.",
+  "login.locked": "Çok fazla başarısız giriş denemesi. Tekrar denemeden önce bekleyin.",
+  "login.network_error": "Giriş isteği başarısız oldu. Sunucuya ulaşılabiliyor mu?",
   "boot.initializing": "Çalışma ortamı başlatılıyor...",
   "nav.sidebar": "Kenar Çubuğu",
   "nav.show_sidebar": "Kenar Çubuğunu Göster",

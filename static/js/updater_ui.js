@@ -211,8 +211,9 @@ function openUpdateModal(initialState) {
         setTimeout(() => {
           const iv = setInterval(async () => {
             try {
-              const r = await fetch("/api/status");
-              if (r.ok) { clearInterval(iv); window.location.reload(); }
+              // 401 means the restarted server is back and issued fresh bootstrap credentials.
+              const r = await fetch("/api/status", { cache: "no-store" });
+              if (r.ok || r.status === 401) { clearInterval(iv); window.location.reload(); }
             } catch (_) {}
           }, 900);
         }, 1200);

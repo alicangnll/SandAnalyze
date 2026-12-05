@@ -4103,3 +4103,78 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   text-align: right;
   white-space: nowrap;
 }
+
+/* Authentication gate (JWT in HttpOnly cookie) */
+.login-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 100000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: var(--bg);
+}
+.login-card {
+  width: min(420px, 100%);
+  padding: 26px 28px 24px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+}
+.login-brand {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+.login-title {
+  margin-top: 14px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.login-sub {
+  margin: 6px 0 16px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.login-label {
+  display: block;
+  margin: 10px 0 4px;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+.login-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  font-size: 14px;
+  outline: none;
+}
+.login-input:focus {
+  border-color: var(--accent);
+}
+.login-error {
+  margin-top: 10px;
+  color: var(--red);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.login-submit {
+  width: 100%;
+  margin-top: 16px;
+  justify-content: center;
+}
+.auth-user-btn {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -16,6 +16,19 @@
       </div>
     </div>
   </div>
+  <div id="login-gate" class="login-gate hidden" role="dialog" aria-modal="true" aria-labelledby="login-title">
+    <form id="login-form" class="login-card" autocomplete="off" novalidate>
+      <div class="login-brand">SandAnalyze <span class="muted mono" id="login-version">v{{ version }}</span></div>
+      <div class="login-title" id="login-title" data-i18n="login.title">Sign in</div>
+      <div class="login-sub" data-i18n="login.hint">Use the admin credentials generated when the server started (see: docker compose logs sandanalyze).</div>
+      <label class="login-label" for="login-username" data-i18n="login.username">Username</label>
+      <input id="login-username" class="login-input mono" type="text" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" value="admin" />
+      <label class="login-label" for="login-password" data-i18n="login.password">Password</label>
+      <input id="login-password" class="login-input mono" type="password" autocomplete="one-time-code" autocapitalize="off" autocorrect="off" spellcheck="false" required />
+      <div id="login-error" class="login-error hidden" role="alert"></div>
+      <button type="submit" class="btn btn-primary login-submit" id="login-submit" data-i18n="login.submit">Sign in</button>
+    </form>
+  </div>
   <header class="menubar">
       <div class="menubar-left">
       <button class="btn-xs sidebar-toggle-btn" id="main-sidebar-toggle" title="Toggle Binaries sidebar">
@@ -43,6 +56,7 @@
       <span class="active-target-pill hidden" id="global-target-indicator"></span>
     </div>
     <div class="menubar-right">
+      <button type="button" class="btn-xs auth-user-btn hidden" id="auth-user-btn" title="Sign out"></button>
       <button type="button" class="btn-xs" id="live-peers-btn" title="SandAcquire Remote Agents (TLS + AES-256-GCM)">Agents</button>
       <div id="update-pill" class="update-pill hidden" title="New SandAnalyze version available on GitHub">
         <span class="update-pill-dot"></span>
@@ -1846,12 +1860,12 @@
 
   <div id="code-hover-card" class="code-hover-card hidden" role="tooltip"></div>
   <div id="toast" class="toast hidden"></div>
-  <script src="{{ url_for('static', filename='js/mnemonics.js') }}"></script>
-  <script src="{{ url_for('static', filename='js/updater_ui.js') }}"></script>
-  <script src="{{ url_for('static', filename='app.js') }}"></script>
-  <script src="{{ url_for('static', filename='js/timeline.js') }}"></script>
-  <script src="{{ url_for('static', filename='js/workbench_dfir.js') }}"></script>
-  <script src="{{ url_for('static', filename='js/case_yara.js') }}"></script>
-  <script src="{{ url_for('static', filename='js/peer_workbench.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/mnemonics.js') }}" nonce="{{ csp_nonce }}"></script>
+  <script src="{{ url_for('static', filename='js/updater_ui.js') }}" nonce="{{ csp_nonce }}"></script>
+  <script src="{{ url_for('static', filename='app.js') }}" nonce="{{ csp_nonce }}"></script>
+  <script src="{{ url_for('static', filename='js/timeline.js') }}" nonce="{{ csp_nonce }}"></script>
+  <script src="{{ url_for('static', filename='js/workbench_dfir.js') }}" nonce="{{ csp_nonce }}"></script>
+  <script src="{{ url_for('static', filename='js/case_yara.js') }}" nonce="{{ csp_nonce }}"></script>
+  <script src="{{ url_for('static', filename='js/peer_workbench.js') }}" nonce="{{ csp_nonce }}"></script>
 </body>
 </html>

@@ -1,8 +1,13 @@
-"""Flask Blueprint for SandAcquire Remote Endpoint Peering & Pure-Python PCAP Forensics."""
+"""Flask Blueprint for SandAcquire Remote Endpoint Peering & Pure-Python PCAP Forensics.
+
+Routes are JWT-protected by the app-wide guard except four machine-authenticated agent
+endpoints (enroll + reverse poll/result/upload), which carry their own cryptographic auth.
+"""
 
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 import os
 import secrets
@@ -12,11 +17,12 @@ from typing import Any
 
 from flask import Blueprint, jsonify, request
 
+from sandanalyze.auth_rbac import client_ip, public_endpoint
 from sandanalyze.pcap_analyzer import analyze_pcap_file
 from sandanalyze.peer_client import PeerRegistry, aes256_gcm_decrypt, aes256_gcm_encrypt, peer_pull_stream, peer_rpc
 
 
-def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) -> Blueprint:
+def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any, auth: Any) -> Blueprint:
     bp = Blueprint("peers_pcap", __name__)
     peer_registry = PeerRegistry(os.path.join(base_dir, "sessions", "peers.json"))
 
@@ -83,36 +89,51 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
         return jsonify({"token": tok, "expires_in_sec": ttl})
 
     @bp.route("/api/peers/enroll", methods=["POST"])
+    @public_endpoint
     def api_peer_enroll():
-        """Automatic agent enrollment: agent presents short token, server issues unique AES-256-GCM key."""
-        body = request.get_json(silent=True) or {}
-        tok = str(body.get("token") or "").strip().upper()
+        """Agent enrollment: a short-lived enrollment token is exchanged for a per-agent AES-256-GCM key."""
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            body = {}
+        tok = str(body.get("token") or "").strip().upper()[:128]
         env_tok = (os.environ.get("SANDANALYZE_ENROLL_TOKEN") or "").strip().upper()
+        ip = client_ip(request.remote_addr, request.headers.get("X-Forwarded-For"))
         now = time.time()
         with rev_lock:
-            valid_tok = (bool(env_tok) and tok == env_tok) or (tok in rev_tokens and rev_tokens[tok] >= now)
-            if not valid_tok:
-                return jsonify({"error": "Invalid or expired enrollment token"}), 401
-            hostname = str(body.get("hostname") or "endpoint").strip()
-            os_name = str(body.get("os") or "unknown").strip()
-            arch = str(body.get("arch") or "unknown").strip()
-            version = str(body.get("version") or "").strip()
-            safe_host = "".join(c if c.isalnum() or c == "-" else "-" for c in hostname.lower()).strip("-") or "agent"
-            aid = f"{safe_host}-{secrets.token_hex(3)}"
-            agent_key_hex = secrets.token_hex(32)
+            valid_tok = (bool(env_tok) and hmac.compare_digest(tok.encode("utf-8"), env_tok.encode("utf-8"))) or (
+                tok in rev_tokens and rev_tokens[tok] >= now
+            )
+        if not valid_tok:
+            wait = auth.enroll_retry_after(ip)
+            if wait:
+                resp = jsonify({"error": f"Too many rejected enrollment attempts. Try again in {wait} seconds."})
+                resp.status_code = 429
+                resp.headers["Retry-After"] = str(wait)
+                return resp
+            auth.enroll_failed(ip)
+            case_manager.log_audit("peer_enroll_rejected", f"from={ip or 'unknown'}")
+            return jsonify({"error": "Invalid or expired enrollment token"}), 401
+        hostname = str(body.get("hostname") or "endpoint").strip()
+        os_name = str(body.get("os") or "unknown").strip()
+        arch = str(body.get("arch") or "unknown").strip()
+        version = str(body.get("version") or "").strip()
+        safe_host = "".join(c if c.isalnum() or c == "-" else "-" for c in hostname.lower()).strip("-") or "agent"
+        aid = f"{safe_host}-{secrets.token_hex(3)}"
+        agent_key_hex = secrets.token_hex(32)
+        with rev_lock:
             rev_keys[aid] = agent_key_hex
             rev_agents[aid] = {
                 "agent_id": aid,
-                "hostname": hostname,
-                "os": os_name,
-                "arch": arch,
-                "version": version,
-                "cwd": str(body.get("cwd") or ""),
+                "hostname": hostname[:64],
+                "os": os_name[:32],
+                "arch": arch[:32],
+                "version": version[:48],
+                "cwd": str(body.get("cwd") or "")[:260],
                 "enrolled_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "last_seen_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
             _save_rev_store()
-        case_manager.log_audit("peer_auto_enrolled", f"agent={aid} host={hostname} os={os_name}/{arch}")
+        case_manager.log_audit("peer_auto_enrolled", f"agent={aid} host={hostname[:64]} os={os_name}/{arch} from={ip or 'unknown'}")
         return jsonify({
             "ok": True,
             "agent_id": aid,
@@ -120,10 +141,6 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
             "cipher": "AES-256-GCM",
             "poll_interval": 3,
         }), 201
-
-    @bp.route("/api/peers/reverse/config", methods=["GET"])
-    def api_rev_config():
-        return jsonify({"key_hex": rev_key_hex, "cipher": "AES-256-GCM"})
 
     @bp.route("/api/peers/reverse/agents", methods=["GET"])
     def api_rev_agents():
@@ -160,6 +177,7 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
         return jsonify({"ok": True})
 
     @bp.route("/api/peers/reverse/poll", methods=["POST"])
+    @public_endpoint
     def api_rev_poll():
         try:
             data, k = _rev_decode()
@@ -185,6 +203,7 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
         return _rev_encode({"ok": True, "tasks": tasks}, k)
 
     @bp.route("/api/peers/reverse/result", methods=["POST"])
+    @public_endpoint
     def api_rev_result():
         try:
             data, k = _rev_decode()
@@ -202,6 +221,7 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any) 
     rev_uploads: dict[str, dict[str, Any]] = {}
 
     @bp.route("/api/peers/reverse/upload", methods=["POST"])
+    @public_endpoint
     def api_rev_upload():
         """Receive AES-256-GCM encrypted file chunks pushed by an auto-enrolled agent into uploads/."""
         import hashlib as _hl

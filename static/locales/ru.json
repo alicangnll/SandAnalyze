@@ -1,4 +1,13 @@
 {
+  "login.title": "Вход",
+  "login.hint": "Используйте учётные данные администратора, созданные при запуске сервера (см. docker compose logs sandanalyze).",
+  "login.username": "Имя пользователя",
+  "login.password": "Пароль",
+  "login.submit": "Войти",
+  "login.signout": "Выйти",
+  "login.error": "Неверное имя пользователя или пароль.",
+  "login.locked": "Слишком много неудачных попыток входа. Подождите перед повторной попыткой.",
+  "login.network_error": "Не удалось выполнить вход. Сервер доступен?",
   "boot.initializing": "Инициализация рабочей среды...",
   "nav.sidebar": "Панель",
   "nav.show_sidebar": "Показать панель",

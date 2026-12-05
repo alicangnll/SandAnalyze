@@ -1,4 +1,13 @@
 {
+  "login.title": "Sign in",
+  "login.hint": "Use the admin credentials generated when the server started (see: docker compose logs sandanalyze).",
+  "login.username": "Username",
+  "login.password": "Password",
+  "login.submit": "Sign in",
+  "login.signout": "Sign out",
+  "login.error": "Invalid username or password.",
+  "login.locked": "Too many failed sign-in attempts. Wait before trying again.",
+  "login.network_error": "Sign-in request failed. Is the server reachable?",
   "boot.initializing": "Initializing workbench environment...",
   "nav.sidebar": "Sidebar",
   "nav.show_sidebar": "Show Sidebar",

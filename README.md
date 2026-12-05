@@ -45,6 +45,9 @@
   - **Interactive Multi-Architecture Code Reference Popover (Simple C Equivalents)**: Hovering (`1.5s`) or **double-clicking** any Assembly, Dalvik/Smali, register, or Pseudo-Code token opens a localized reference card with a **C code equivalent** — featuring a structural suffix/prefix decoder for **x86/x64** (`j<cc>`, `cmov<cc>`, `set<cc>`, `rep*`, SSE/AVX SIMD), **ARM/ARM64** (longest-prefix + 17 condition codes, `s` flags, `b/h/d/ia/fd` suffixes, `andeq`, `rsbvc`, `b.eq`), **MIPS**, **RISC-V** (`c.*`, `amo*`), and **PowerPC** (`.`).
   - **Background GitHub Auto-Updater**: Periodically checks GitHub Releases & active branch HEAD in the background without blocking startup; displays an interactive top-bar notification badge + **Upgrade** modal (`git fetch` + `git pull --ff-only` + automatic `pip install -r requirements.txt` + 1-click server restart).
   - Selecting a binary once in the left sidebar automatically syncs it across all windows, with custom matte dark modals (`Confirm`/`Prompt`/`Alert`), loading overlays, `Hide/Show` pane toggles, and Bash-style `Tab` autocomplete.
+- **Always-On JWT Authentication & Per-Boot Bootstrap Admin / Zorunlu JWT Kimlik Doğrulama**:
+  - Every start generates a random `admin` password (printed to the server log) and a fresh JWT signing key. All API and MCP endpoints deny access by default and require an HS256 JWT carried by the `HttpOnly` + `SameSite=Strict` session cookie or an `Authorization: Bearer` header; sessions are revoked on logout and restart. Sign-in is PBKDF2-hashed and throttled, cookie-authenticated state changes pass a same-origin (CSRF) check, and the UI ships a nonce-based Content-Security-Policy, `Permissions-Policy`, `Cross-Origin-*` headers and `Cache-Control: no-store` on API responses. Only the sign-in endpoint, the liveness probe and the machine-authenticated SandAcquire agent endpoints are public.
+  - The Docker image runs immutable and unprivileged: read-only root filesystem, all Linux capabilities dropped, `no-new-privileges`, core dumps disabled, a high-UID service account, and Docker-managed named volumes instead of host bind mounts.
 - **DIE-Style Static Binary Inspector (`Inspector`)**:
   - Supports **PE (EXE/DLL)**, **ELF (32/64)**, **Mach-O**, **Android APK / Multi-DEX**, and raw binaries.
   - Collapsible left structure tree: **Hex** (interactive offset jump & paging), **Disasm**, **Summary** (`CRC32`, `MD5`, `SHA1`, `SHA256`, `SHA512`, `Imphash`, security mitigations, `VS_VERSIONINFO`), **Strings** (ASCII + UTF-16LE with live filter), **Signatures** (packer/compiler/linker heuristics, Rich Header parser, and **Authenticode** X.509 certificate chain), **Memory Map**, **Entropy**, **Extractor / Unpack**, **Xrefs**, **Search**, **Patcher**, **Binary Diff**, **Notes & Bookmarks**, **Tools**, PE headers (`IMAGE_DOS_HEADER`, DOS Stub, `IMAGE_NT_HEADERS`, `IMAGE_FILE_HEADER`, `IMAGE_OPTIONAL_HEADER`, 16 `IMAGE_DIRECTORY_ENTRIES`, Sections, Imports, Exports, `.pdata` Exceptions, TLS Callbacks), **ELF** (`ELF Header`, `Program Headers`, `Dynamic`, `Symbols`), **Mach-O** (`Mach-O Header`, `Load Commands`, `Segments`, `Linked Dylibs`), and **APK → Java Project**.
@@ -128,46 +131,79 @@ python3 app.py
 ```
 Open **http://127.0.0.1:5050** in your browser. Use `--host` and `--port` (or `HOST` / `PORT` env vars) to customize the bind address.
 
+**Sign-in is mandatory.** Every start generates a random bootstrap admin password and prints it to the server log (username `admin`):
+
+```bash
+# dev server: read the "bootstrap admin account" banner in the terminal
+# Docker:      docker compose logs sandanalyze | grep -A3 "bootstrap admin"
+```
+All API and MCP endpoints require a signed JWT session (see [Security & Authentication](#security--authentication--kimlik-doğrulama)).
+
 ### 5. Docker / Docker Compose Installation & Notes / Docker Kurulum Notları
 
 #### Option A — Docker Compose (Recommended / Önerilen)
 ```bash
 git clone https://github.com/alicangnll/SandAnalyze.git
 cd SandAnalyze
-cp .env.example .env   # optional: AI keys, RBAC users, auth tokens
+cp .env.example .env   # optional: AI provider keys only
 docker compose up --build -d
+docker compose logs sandanalyze | grep -A3 "bootstrap admin"   # per-boot admin password
 ```
-Open **http://127.0.0.1:5050** in your browser.
+Open **http://127.0.0.1:5050** in your browser and sign in with the printed password.
 
 #### Option B — Standalone Docker (`docker build` + `docker run`)
+The container is immutable and unprivileged: read-only root filesystem, all capabilities dropped, `no-new-privileges`, and Docker-managed named volumes instead of host bind mounts.
 ```bash
 docker build --platform linux/amd64 -t sandanalyze:latest .
 docker run -d --name sandanalyze \
   -p 127.0.0.1:5050:5050 \
+  --read-only --tmpfs /tmp:nosuid,nodev,noexec,size=4g,mode=1777 \
+  --cap-drop=ALL --security-opt=no-new-privileges:true \
+  --init --pids-limit 512 --ulimit core=0 \
   --add-host=host.docker.internal:host-gateway \
-  -v "$(pwd)/uploads:/app/uploads" \
-  -v "$(pwd)/cases:/app/cases" \
-  -v "$(pwd)/reports:/app/reports" \
-  -v "$(pwd)/sessions:/app/sessions" \
-  -v "$(pwd)/yara:/app/yara" \
-  -v "$(pwd)/symbols:/app/symbols" \
-  -v "$(pwd)/annotations:/app/annotations" \
-  -v "$(pwd)/examples/rootfs:/app/examples/rootfs" \
+  -v sandanalyze_uploads:/app/uploads \
+  -v sandanalyze_cases:/app/cases \
+  -v sandanalyze_reports:/app/reports \
+  -v sandanalyze_sessions:/app/sessions \
+  -v sandanalyze_yara:/app/yara \
+  -v sandanalyze_symbols:/app/symbols \
+  -v sandanalyze_annotations:/app/annotations \
+  -v sandanalyze_rootfs:/app/examples/rootfs \
   --env-file .env \
   sandanalyze:latest
+docker logs sandanalyze 2>&1 | grep -A3 "bootstrap admin"
 ```
 
 #### Useful Docker Commands & Operational Notes / Önemli Docker Notları
-- **Persistent Volumes / Kalıcı Dizinler**: `uploads/`, `cases/`, `reports/`, `sessions/`, `yara/`, `symbols/`, `annotations/`, and `examples/rootfs/` are mounted from your host so evidence, cases, paired SandAcquire agent keys, and reports survive container rebuilds.
+- **No Host Bind Mounts / Yerel Klasör Bağlantısı Yok**: `uploads/`, `cases/`, `reports/`, `sessions/`, `yara/`, `symbols/`, `annotations/`, and `examples/rootfs/` are Docker-managed named volumes. Nothing on the host filesystem is mounted into the container and the container cannot write to the host. To move an existing local workspace into the volumes (one-time):
+  ```bash
+  docker compose cp ./uploads/. sandanalyze:/app/uploads/
+  docker compose cp ./cases/.   sandanalyze:/app/cases/
+  ```
+  `docker compose down` keeps the volumes; `docker compose down -v` erases all uploaded evidence and paired-agent keys.
+- **Immutable Container / Değişmez Konteyner**: The root filesystem is read-only (`read_only: true`), Linux capabilities are dropped, privilege escalation is blocked, and core dumps are disabled. The in-app **Upgrade** action is therefore disabled in Docker (HTTP `409`); update by rebuilding the image (`docker compose up --build -d`). The **Restart** action still works and prints a fresh admin password.
 - **Apple Silicon (M1/M2/M3/M4)**: `docker-compose.yml` pins `platform: linux/amd64` for full Unicorn / Qiling emulation stability.
 - **Local Ollama / Host AI**: To reach an Ollama or LM Studio instance running on the host from inside Docker, set `OLLAMA_BASE_URL=http://host.docker.internal:11434/v1` in `.env`.
-- **Remote SandAcquire Agents (LAN / Network)**: By default `docker-compose.yml` binds `127.0.0.1:5050:5050` (localhost-only). To enroll remote **SandAcquire** agents from other machines on your network, change `ports` to `"0.0.0.0:5050:5050"` (and ideally place behind a TLS reverse proxy such as Nginx/Caddy).
-- **Security & RBAC Environment Variables**:
-  - `SANDANALYZE_USERS="admin:pass1:admin,analyst:pass2:analyst,viewer:pass3:viewer"` — enables multi-user RBAC login.
-  - `SANDANALYZE_AUTH_TOKEN="your-secret-token"` — enables single-token API protection.
+- **Remote SandAcquire Agents (LAN / Network)**: `docker-compose.yml` publishes `127.0.0.1:5050:5050` only. Agents enroll through four machine-authenticated endpoints (enrollment token, then per-agent AES-256-GCM) and never need the admin password. For remote agents, keep the localhost binding and expose the app through a TLS reverse proxy (Nginx/Caddy) or an SSH tunnel rather than publishing the plaintext port on all interfaces.
+
+#### Security & Authentication / Kimlik Doğrulama
+- **Per-boot bootstrap admin**: every process start creates the account `admin` with a new ~124-bit random password (printed once to the log) and a new JWT signing key. A restart therefore invalidates the previous password and every active session.
+- **JWT everywhere (default deny)**: all `/api/*` and `/mcp` routes require a valid HS256 JWT — RFC 7519 with `iss`/`sub`/`role`/`jti`/`iat`/`nbf`/`exp` claims — carried by the `HttpOnly` + `SameSite=Strict` session cookie (path `/api`) or an `Authorization: Bearer` header. Tokens are also checked against an in-memory session registry, so logout and restart revoke them immediately. New routes are protected automatically; only views explicitly marked `@public_endpoint` (sign-in, liveness probe, and the SandAcquire agent endpoints with their own cryptographic authentication) are reachable anonymously.
+- **Browser protections**: nonce-based `Content-Security-Policy` (no inline script), `X-Frame-Options`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, `Cross-Origin-*` policies, `Cache-Control: no-store` on API responses, HSTS behind TLS, and a same-origin check on every cookie-authenticated state-changing request (CSRF defense).
+- **Sign-in hardening**: PBKDF2-HMAC-SHA256 (600,000 iterations) credential storage, generic errors, throttling (5 failures per client / 50 globally per 10 minutes), and bounded concurrent KDF work.
+- **API / MCP clients** obtain a JWT explicitly and send it as a Bearer header:
+  ```bash
+  TOKEN=$(curl -s http://127.0.0.1:5050/api/auth/login -H 'Content-Type: application/json' \
+    -d '{"username":"admin","password":"<printed password>","include_token":true}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+  curl -s http://127.0.0.1:5050/api/status -H "Authorization: Bearer $TOKEN"
+  ```
+- **Environment Variables**:
+  - `SANDANALYZE_SESSION_TTL_MINUTES=480` — session lifetime (5–1440 minutes, default 8 hours).
+  - `SANDANALYZE_TRUSTED_PROXIES="172.18.0.0/16"` — CIDRs whose `X-Forwarded-For` may be trusted for client IPs (never set when the app is directly reachable).
+  - `SANDANALYZE_USERS="alice:pass123:admin,bob:secret:analyst,eve:read:viewer"` — optional additional accounts with static passwords (viewer = read-only, analyst = no upgrade/restart/case deletion). Prefer omitting it and using the per-boot admin account.
   - `SANDANALYZE_ENROLL_TOKEN="SA-STATIC-TOKEN"` — optional static enrollment token for unattended SandAcquire agent onboarding.
-  - `SANDANALYZE_THREADS=16` — Gunicorn gthread worker thread count (default `16`).
-- **In-Container Auto-Updates**: Even though the container image has no `.git` folder, **SandAnalyze GitHub Update Manager** automatically falls back to downloading the signed GitHub Release ZIP archive and updating application files while preserving all mounted data volumes and `.env`.
+  - `SANDANALYZE_THREADS=16` — Gunicorn gthread worker thread count (default `16`). Keep one Gunicorn worker: the session registry is in-memory.
+  - `GET /api/health` is the only unauthenticated API route and returns just `{"status":"ok"}` (used by the container healthcheck).
 - **Logs, Healthcheck & Stop**:
   ```bash
   docker compose logs -f sandanalyze
@@ -176,10 +212,11 @@ docker run -d --name sandanalyze \
   ```
 
 ### 6. External MCP Clients (Optional)
-Connect external MCP clients (Claude Desktop, Cursor, etc.) either via HTTP `POST http://127.0.0.1:5050/mcp` or stdio:
+Connect external MCP clients (Claude Desktop, Cursor, etc.) via stdio (no HTTP involved):
 ```bash
 python3 -m sandanalyze.mcp_server
 ```
+The HTTP transport `POST http://127.0.0.1:5050/mcp` is JWT-protected like every other endpoint: sign in with `include_token: true` and configure the client to send `Authorization: Bearer <JWT>`.
 
 ---
 
@@ -213,6 +250,11 @@ python3 -m sandanalyze.mcp_server
 - `sandanalyze/dotnet_analyzer.py`, `sandanalyze/gorust_analyzer.py`, `sandanalyze/cache.py` — Pure-Python .NET CLR/CIL & Go/Rust analyzers and thread-safe `SingleFlightLRUCache`
 - `sandanalyze/mcp_server.py` — Deep MCP JSON-RPC 2.0 server with 65 reverse-engineering & DFIR tools (HTTP + stdio)
 - `sandanalyze/ai_agent.py` — Multi-provider SSE-streaming MCP tool-calling agent (`.env`-only credentials, live model discovery)
+- `sandanalyze/auth_rbac.py` — Always-on JWT (HS256) authentication, per-boot bootstrap admin, in-memory session registry, sign-in throttling and role checks
+- `sandanalyze/bp_auth_cases.py`, `sandanalyze/bp_dfir.py`, `sandanalyze/bp_re_sandbox.py`, `sandanalyze/bp_peers_pcap.py` — Flask blueprints: auth/cases/YARA/updater/background tasks, DFIR engines, static RE/sandbox/QDB/MCP/AI, and SandAcquire peers with the machine-authenticated agent endpoints
+- `sandanalyze/task_queue.py` — In-memory background task queue for long-running analyses (`/api/tasks`)
+- `sandanalyze/disk_image.py`, `sandanalyze/browser_artifacts.py` — Transparent E01/EWF, QCOW2, VHDX and VMDK disk container reader; Chrome/Edge, Firefox and Safari artifact parser
+- `tests/test_sandanalyze_core.py`, `tests/test_dfir_extended.py`, `tests/test_auth_hardening.py` — Automated regression, fuzz and authentication-hardening suites (`python3 -B -m unittest discover -s tests -v`)
 - `templates/index.html`, `static/style.css`, `static/app.js` — Matte dark multi-window workbench frontend (8-direction resize, Beginner/Expert guides, 1.5s hover/dblclick C reference cards)
 - `static/locales/{en,tr,ar,ru,es,pt}.json` — 6-language localization packs (577 keys each, with Arabic RTL support)
 - `dylibcollector_macos.sh`, `dllscollector.bat` — Host rootfs library collectors (with `ipsw` dyld shared cache extraction on macOS 11+)

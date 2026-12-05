@@ -10,11 +10,14 @@ os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
 import argparse
 import gzip
+import secrets
+from typing import Any
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, g, jsonify, render_template, request
 
 from sandanalyze import __version__
 from sandanalyze.ai_agent import load_dotenv
+from sandanalyze.auth_rbac import BOOTSTRAP_USERNAME, SAFE_METHODS, SESSION_COOKIE, AuthManager, is_same_origin, role_allows
 from sandanalyze.bp_auth_cases import create_auth_cases_blueprint
 from sandanalyze.bp_dfir import create_dfir_blueprint
 from sandanalyze.bp_peers_pcap import create_peers_pcap_blueprint
@@ -39,32 +42,68 @@ app = Flask(
 _MAX_UPLOAD_MB = max(64, int(os.environ.get("SANDANALYZE_MAX_UPLOAD_MB", "4096")))
 app.config["MAX_CONTENT_LENGTH"] = _MAX_UPLOAD_MB * 1024 * 1024  # Default 4 GB (for RAM/disk images)
 
+# Routes reachable without a JWT: the sign-in shell with its static assets, plus views
+# flagged with @public_endpoint (finalized after the blueprints are registered below).
+_PUBLIC_ENDPOINTS: frozenset[str] = frozenset({"static", "index"})
+_CSP_DOCUMENT = (
+    "default-src 'self'; script-src 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; "
+    "worker-src 'self' blob:; child-src 'self' blob:; "
+    "base-uri 'none'; object-src 'none'; form-action 'self'; frame-ancestors 'self'"
+)
+_CSP_LOCKED_DOWN = "default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'self'; frame-ancestors 'self'"
+
 
 @app.errorhandler(413)
 def _handle_413(_err):
     return jsonify({"error": f"File too large. Maximum upload size is {_MAX_UPLOAD_MB} MB (set SANDANALYZE_MAX_UPLOAD_MB to raise)."}), 413
 
 
-@app.before_request
-def _optional_auth_guard():
-    """Optional multi-user RBAC (`SANDANALYZE_USERS`) or Admin Token (`SANDANALYZE_AUTH_TOKEN`) guard."""
-    from sandanalyze.auth_rbac import is_auth_enabled, resolve_request_identity, role_allows
+def _is_api_path(path: str) -> bool:
+    return path.startswith("/api/") or path == "/mcp"
 
-    if not is_auth_enabled():
+
+def _bearer_token(req: Any) -> str | None:
+    scheme, _, credentials = req.headers.get("Authorization", "").partition(" ")
+    credentials = credentials.strip()
+    return credentials if scheme.lower() == "bearer" and credentials else None
+
+
+def _unauthorized() -> Any:
+    resp = jsonify({"error": "Authentication required — sign in via POST /api/auth/login and send the JWT as Bearer or session cookie."})
+    resp.status_code = 401
+    resp.headers["WWW-Authenticate"] = 'Bearer realm="SandAnalyze"'
+    return resp
+
+
+@app.before_request
+def _auth_guard():
+    """Deny by default: every endpoint requires a valid JWT unless it is explicitly public."""
+    endpoint = request.endpoint
+    view = app.view_functions.get(endpoint) if endpoint else None
+    if endpoint in _PUBLIC_ENDPOINTS or getattr(view, "_sa_public", False):
         return None
-    if not (request.path.startswith("/api/") or request.path == "/mcp"):
-        return None
-    if request.path in ("/api/status", "/api/auth/login", "/api/auth/logout"):
-        return None
-    ident = resolve_request_identity(
-        request.headers.get("Authorization") or "",
-        request.headers.get("X-API-Key") or "",
-        request.cookies.get("sa_auth_token") or "",
-    )
-    if not ident:
-        return jsonify({"error": "Unauthorized — login via /api/auth/login or provide Bearer / X-API-Key."}), 401
-    if not role_allows(ident["role"], request.method, request.path):
-        return jsonify({"error": f"Forbidden — role '{ident['role']}' is not permitted to {request.method} {request.path}."}), 403
+    identity = auth.authenticate(_bearer_token(request), request.cookies.get(SESSION_COOKIE))
+    if not identity:
+        # Unknown non-API paths fall through to a plain 404; API paths never reveal their route layout.
+        if endpoint is None and not _is_api_path(request.path):
+            return None
+        return _unauthorized()
+    g.auth = identity
+    # Cookie-authenticated state changes must originate from this origin (CSRF defense in depth).
+    if (
+        request.method not in SAFE_METHODS
+        and identity["via"] == "cookie"
+        and not is_same_origin(
+            request.headers.get("Origin"),
+            request.headers.get("Host"),
+            request.headers.get("Sec-Fetch-Site"),
+            request.headers.get("X-Forwarded-Host"),
+        )
+    ):
+        return jsonify({"error": "Cross-origin request rejected"}), 403
+    if not role_allows(identity["role"], request.method, request.path):
+        return jsonify({"error": f"Forbidden — role '{identity['role']}' is not permitted to {request.method} {request.path}."}), 403
     return None
 
 
@@ -73,6 +112,17 @@ def _security_headers(resp):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+    resp.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+    resp.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    is_html = resp.content_type.split(";")[0].strip().lower() == "text/html"
+    nonce = g.get("csp_nonce") or (secrets.token_urlsafe(18) if is_html else None)
+    resp.headers.setdefault("Content-Security-Policy", _CSP_DOCUMENT.format(nonce=nonce) if nonce else _CSP_LOCKED_DOWN)
+    if request.path == "/" or _is_api_path(request.path):
+        resp.headers["Cache-Control"] = "no-store"
+    forwarded_proto = request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
+    if request.is_secure or forwarded_proto == "https":
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return resp
 
 
@@ -110,10 +160,33 @@ update_manager = UpdateManager(BASE_DIR)
 task_queue = BackgroundTaskQueue(max_workers=4)
 mcp_server = SandAnalyzeMCP(manager, qdb_manager, yara_manager, annotations_store)
 
+# Fresh bootstrap admin password and JWT signing key on every start (invalidates all earlier sessions).
+auth = AuthManager()
+
+
+def _print_bootstrap_credentials(password: str) -> None:
+    if os.environ.get("SANDANALYZE_QUIET_BOOT"):
+        return
+    print(
+        "\n".join([
+            "=" * 72,
+            " SandAnalyze bootstrap admin account (regenerated on every start)",
+            f"   username : {BOOTSTRAP_USERNAME}",
+            f"   password : {password}",
+            " Show again with: docker compose logs sandanalyze",
+            "=" * 72,
+        ]),
+        flush=True,
+    )
+
+
+_print_bootstrap_credentials(auth.rotate_secrets())
+
 
 @app.route("/")
 def index():
-    return render_template("index.html", version=__version__)
+    g.csp_nonce = secrets.token_urlsafe(18)
+    return render_template("index.html", version=__version__, csp_nonce=g.csp_nonce)
 
 
 @app.route("/api/status", methods=["GET"])
@@ -122,10 +195,14 @@ def api_status():
 
 
 # Register Modular Blueprints
-app.register_blueprint(create_auth_cases_blueprint(BASE_DIR, manager, case_manager, yara_manager, update_manager, task_queue))
+app.register_blueprint(create_auth_cases_blueprint(BASE_DIR, manager, case_manager, yara_manager, update_manager, task_queue, auth))
 app.register_blueprint(create_dfir_blueprint(BASE_DIR, manager, annotations_store))
 app.register_blueprint(create_re_sandbox_blueprint(manager, qdb_manager, annotations_store, mcp_server))
-app.register_blueprint(create_peers_pcap_blueprint(BASE_DIR, manager, case_manager))
+app.register_blueprint(create_peers_pcap_blueprint(BASE_DIR, manager, case_manager, auth))
+
+_PUBLIC_ENDPOINTS = frozenset(
+    {"static", "index", *(name for name, view in app.view_functions.items() if getattr(view, "_sa_public", False))}
+)
 
 
 def main() -> None:
@@ -134,6 +211,8 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "5050")))
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args()
+    if args.debug and args.host not in ("127.0.0.1", "localhost", "::1"):
+        sys.exit("Refusing to expose the Werkzeug debugger on a non-loopback address.")
 
     update_manager.start_background_checker()
     print(f"SandAnalyze v{__version__} listening on http://{args.host}:{args.port}")

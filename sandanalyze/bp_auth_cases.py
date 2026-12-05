@@ -7,10 +7,23 @@ import os
 import tempfile
 from typing import Any
 
-from flask import Blueprint, jsonify, request, send_file
+from flask import Blueprint, g, jsonify, request, send_file
 from werkzeug.utils import secure_filename
 
+from sandanalyze.auth_rbac import SESSION_COOKIE, AuthError, client_ip, public_endpoint
 from sandanalyze.updater import schedule_server_restart
+
+
+def _cookie_is_secure(req: Any) -> bool:
+    forwarded_proto = (req.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+    return bool(req.is_secure or forwarded_proto == "https")
+
+
+def _root_fs_readonly(root: str) -> bool:
+    try:
+        return bool(os.statvfs(root).f_flag & getattr(os, "ST_RDONLY", 0))
+    except OSError:
+        return False
 
 
 def create_auth_cases_blueprint(
@@ -20,45 +33,69 @@ def create_auth_cases_blueprint(
     yara_manager: Any,
     update_manager: Any,
     task_queue: Any,
+    auth: Any,
 ) -> Blueprint:
     bp = Blueprint("auth_cases", __name__)
 
     # -----------------------------------------------------------------------
-    # Authentication & RBAC
+    # Authentication (JWT in HttpOnly cookie, or Bearer for API clients)
     # -----------------------------------------------------------------------
     @bp.route("/api/auth/login", methods=["POST"])
+    @public_endpoint
     def api_auth_login():
-        from sandanalyze.auth_rbac import authenticate_credentials
-
-        payload = request.get_json(silent=True) or {}
-        res = authenticate_credentials(str(payload.get("username") or ""), str(payload.get("password") or ""))
-        if not res:
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Invalid login request"}), 400
+        username = payload.get("username")
+        password = payload.get("password")
+        if not isinstance(username, str) or not isinstance(password, str):
             return jsonify({"error": "Invalid username or password"}), 401
-        case_manager.log_audit("auth_login", f"User '{res['username']}' ({res['role']}) logged in")
-        resp = jsonify(res)
-        resp.set_cookie("sa_auth_token", res["token"], httponly=True, samesite="Lax", max_age=86400)
+        ip = client_ip(request.remote_addr, request.headers.get("X-Forwarded-For"))
+        try:
+            sess = auth.login(username, password, remote_addr=ip)
+        except AuthError as exc:
+            if exc.status_code == 401:
+                case_manager.log_audit("auth_login_failed", f"User '{username.strip()[:64]}' from {ip or 'unknown'}")
+            resp = jsonify({"error": exc.message})
+            resp.status_code = exc.status_code
+            if exc.retry_after:
+                resp.headers["Retry-After"] = str(exc.retry_after)
+            return resp
+        case_manager.log_audit("auth_login", f"User '{sess['username']}' ({sess['role']}) logged in from {ip or 'unknown'}")
+        body: dict[str, Any] = {"ok": True, "username": sess["username"], "role": sess["role"], "expires_in": sess["expires_in"]}
+        if payload.get("include_token") is True:
+            body["token"] = sess["token"]
+        resp = jsonify(body)
+        resp.set_cookie(
+            SESSION_COOKIE, sess["token"], max_age=sess["expires_in"], httponly=True,
+            secure=_cookie_is_secure(request), samesite="Strict", path="/api",
+        )
         return resp
 
     @bp.route("/api/auth/me", methods=["GET"])
     def api_auth_me():
-        from sandanalyze.auth_rbac import is_auth_enabled, resolve_request_identity
-
-        if not is_auth_enabled():
-            return jsonify({"auth_enabled": False, "username": "local", "role": "admin"})
-        ident = resolve_request_identity(
-            request.headers.get("Authorization") or "",
-            request.headers.get("X-API-Key") or "",
-            request.cookies.get("sa_auth_token") or "",
-        )
-        if not ident:
-            return jsonify({"auth_enabled": True, "authenticated": False}), 401
-        return jsonify({"auth_enabled": True, "authenticated": True, **ident})
+        ident = g.auth
+        return jsonify({
+            "auth_enabled": True,
+            "authenticated": True,
+            "username": ident["username"],
+            "role": ident["role"],
+            "expires_at": ident["exp"],
+        })
 
     @bp.route("/api/auth/logout", methods=["POST"])
     def api_auth_logout():
+        auth.revoke(g.auth.get("jti"))
+        case_manager.log_audit("auth_logout", f"User '{g.auth.get('username')}' signed out")
         resp = jsonify({"ok": True})
-        resp.delete_cookie("sa_auth_token")
+        resp.set_cookie(SESSION_COOKIE, "", expires=0, max_age=0, httponly=True, secure=_cookie_is_secure(request), samesite="Strict", path="/api")
         return resp
+
+    @bp.route("/api/health", methods=["GET"])
+    @public_endpoint
+    def api_health():
+        """Liveness probe for container orchestration; carries no version or environment detail."""
+        return jsonify({"status": "ok"})
 
     # -----------------------------------------------------------------------
     # Symbol Profiles (Volatility ISF / PDB 7.00)
@@ -201,6 +238,12 @@ def create_auth_cases_blueprint(
 
     @bp.route("/api/update/upgrade", methods=["POST"])
     def api_update_upgrade():
+        if _root_fs_readonly(base_dir):
+            return jsonify({
+                "ok": False,
+                "error": "Immutable deployment: the application directory is read-only, so in-place upgrades are disabled. "
+                         "Update by rebuilding the image: docker compose up --build -d",
+            }), 409
         res = update_manager.perform_upgrade()
         return jsonify(res), (200 if res.get("ok") else 400)
 

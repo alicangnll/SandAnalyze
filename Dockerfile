@@ -28,17 +28,25 @@ COPY app.py ./
 COPY sandanalyze/ ./sandanalyze/
 COPY templates/ ./templates/
 COPY static/ ./static/
-COPY examples/rootfs/ ./examples/rootfs/
+# Emulation writes into the rootfs (sample bin/, dropped files), so it is owned by the service account.
+COPY --chown=10001:10001 examples/rootfs/ ./examples/rootfs/
 
-RUN mkdir -p /app/uploads /app/cases /app/reports /app/sessions /app/yara /app/symbols /app/annotations && \
-    useradd -m -u 1000 sandanalyze && \
-    chown -R sandanalyze:sandanalyze /app
+# Unprivileged service account on a high UID/GID. Application code stays root-owned and
+# read-only for the service; only the state directories below (Docker-managed volumes)
+# are writable.
+RUN groupadd --gid 10001 sandanalyze && \
+    useradd --system --uid 10001 --gid 10001 --home-dir /tmp --shell /usr/sbin/nologin sandanalyze && \
+    mkdir -p /app/uploads /app/cases /app/reports /app/sessions /app/yara /app/symbols /app/annotations && \
+    chown sandanalyze:sandanalyze \
+        /app/uploads /app/cases /app/reports /app/sessions /app/yara /app/symbols /app/annotations
 
 USER sandanalyze
 
 EXPOSE 5050
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:5050/api/status >/dev/null || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:5050/api/health >/dev/null || exit 1
 
-CMD ["sh", "-c", "gunicorn --worker-class gthread --workers 1 --threads ${SANDANALYZE_THREADS:-16} --timeout 600 --keep-alive 5 --bind ${HOST:-0.0.0.0}:${PORT:-5050} app:app"]
+# One worker process: the JWT session registry is kept in memory, so raising --workers
+# would invalidate sessions. CPU-heavy analyses run in their own subprocesses regardless.
+CMD ["sh", "-c", "gunicorn --worker-class gthread --workers 1 --threads ${SANDANALYZE_THREADS:-16} --timeout 600 --keep-alive 5 --worker-tmp-dir /dev/shm --bind ${HOST:-0.0.0.0}:${PORT:-5050} app:app"]

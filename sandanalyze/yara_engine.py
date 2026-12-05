@@ -21,7 +21,10 @@ import requests
 
 try:
     import yara  # type: ignore
-except ImportError:
+
+    # Without yara-python, the project's `yara/` rules directory imports as an empty namespace package.
+    yara.compile
+except (ImportError, AttributeError):
     yara = None
 
 
@@ -153,7 +156,8 @@ def _hex_pattern_to_regex(hex_str: str) -> bytes | None:
 
 def _fallback_scan_file(rule_path: str, rel_name: str, data: bytes) -> list[dict[str, Any]]:
     try:
-        src = open(rule_path, "r", encoding="utf-8", errors="ignore").read()
+        with open(rule_path, "r", encoding="utf-8", errors="ignore") as fh:
+            src = fh.read()
     except OSError:
         return []
 
