@@ -21,6 +21,8 @@ import zlib
 from collections import Counter
 from typing import Any
 
+from sandanalyze.safe_io import safe_zip_read
+
 try:
     import capstone  # type: ignore
 except ImportError:
@@ -558,6 +560,12 @@ def _annotate_disassembly(
 
         if comment:
             ins["comment"] = comment
+
+
+def _zip_prefix(zf: zipfile.ZipFile, name: str, limit: int = 1024 * 1024) -> bytes:
+    """First bytes of an archive member, inflated incrementally so a zip bomb is never expanded whole."""
+    with zf.open(name) as f:
+        return f.read(limit)
 
 
 def _detect_magic(blob: bytes) -> str:
@@ -1121,7 +1129,7 @@ def _parse_pe_with_pefile(path: str, data: bytes) -> dict[str, Any]:
     # Resources
     resources = []
     if hasattr(pe, "DIRECTORY_ENTRY_RESOURCE"):
-        for res_type in pe.DIRECTORY_ENTRY_RESOURCE.entries:
+        for res_type in pe.DIRECTORY_ENTRY_RESOURCE.entries[:64]:
             type_name = str(res_type.name) if res_type.name else pefile.RESOURCE_TYPE.get(res_type.struct.Id, str(res_type.struct.Id))
             if not hasattr(res_type, "directory"):
                 continue
@@ -1129,7 +1137,9 @@ def _parse_pe_with_pefile(path: str, data: bytes) -> dict[str, Any]:
                 id_name = str(res_id.name) if res_id.name else str(res_id.struct.Id)
                 if not hasattr(res_id, "directory"):
                     continue
-                for res_lang in res_id.directory.entries:
+                for res_lang in res_id.directory.entries[:32]:
+                    if len(resources) >= 512:  # a padded resource tree must not cost unbounded CPU
+                        break
                     ds = res_lang.data.struct
                     rva = ds.OffsetToData
                     rsize = ds.Size
@@ -1137,7 +1147,7 @@ def _parse_pe_with_pefile(path: str, data: bytes) -> dict[str, Any]:
                         foff = pe.get_offset_from_rva(rva)
                     except Exception:
                         foff = 0
-                    rbytes = pe.get_data(rva, min(rsize, 256 * 1024)) if rsize > 0 else b""
+                    rbytes = pe.get_data(rva, min(rsize, 64 * 1024)) if rsize > 0 else b""
                     resources.append(
                         {
                             "type": type_name,
@@ -1215,7 +1225,10 @@ def _parse_pe_with_pefile(path: str, data: bytes) -> dict[str, Any]:
                     }
                 )
 
-    mapped = pe.get_memory_mapped_image()
+    try:
+        mapped = pe.get_memory_mapped_image(max_virtual_address=min(256 * 1024 * 1024, max(entry_rva + 4096, 0x10000)))
+    except TypeError:  # older pefile without the limit argument
+        mapped = pe.get_memory_mapped_image()
     code_slice = mapped[entry_rva : entry_rva + 1024] if entry_rva < len(mapped) else b""
 
     memory_map = _build_memory_map(image_base, getattr(opt, "SizeOfHeaders", 0), sections)
@@ -1437,6 +1450,8 @@ def _parse_elf(data: bytes) -> dict[str, Any]:
             step = 16 if bits == 64 else 8
             fmt = f"{endian}qQ" if bits == 64 else f"{endian}iI"
             for o in range(sh_off, min(len(data), sh_off + sh_sz) - step + 1, step):
+                if len(dynamic) >= 512:
+                    break
                 tag, val = struct.unpack_from(fmt, data, o)
                 if tag == 0:
                     break
@@ -1600,7 +1615,7 @@ def _parse_macho(data: bytes) -> dict[str, Any]:
                 sn_b, sgn_b, s_addr, s_size, s_off = struct.unpack_from(f"{endian}16s16sQQI", data, sec_off)
                 sn = sn_b.split(b"\x00", 1)[0].decode("ascii", errors="replace")
                 sgn = sgn_b.split(b"\x00", 1)[0].decode("ascii", errors="replace")
-                s_bytes = data[base_off + s_off : base_off + s_off + s_size] if (s_off and base_off + s_off < len(data)) else b""
+                s_bytes = data[base_off + s_off : base_off + s_off + min(s_size, 1024 * 1024)] if (s_off and base_off + s_off < len(data)) else b""
                 sections.append(
                     {
                         "name": f"{sgn},{sn}", "virtual_address": f"0x{s_addr:x}", "virtual_size": s_size,
@@ -1737,7 +1752,7 @@ def _parse_apk(path: str, data: bytes) -> dict[str, Any]:
         for zi in infos:
             name = zi.filename
             if name == "AndroidManifest.xml":
-                raw = zf.read(name)
+                raw = _zip_prefix(zf, name, 16 * 1024 * 1024)
                 m_strs = _extract_axml_strings(raw)
                 for s in m_strs:
                     if "permission." in s or s.startswith("android.permission."):
@@ -1745,7 +1760,7 @@ def _parse_apk(path: str, data: bytes) -> dict[str, Any]:
                             permissions.append(s)
                 strings_out.extend(m_strs[:120])
             elif name.endswith(".dex"):
-                raw = zf.read(name)
+                raw = _zip_prefix(zf, name)  # entropy/strings only need the head of the entry
                 ent = calculate_entropy(raw[:256 * 1024])
                 dex_files.append({"name": name, "size": zi.file_size, "entropy": ent})
                 sections.append({
@@ -1765,7 +1780,7 @@ def _parse_apk(path: str, data: bytes) -> dict[str, Any]:
                 parts = name.split("/")
                 abi = parts[1] if len(parts) >= 3 else "unknown"
                 abis.add(abi)
-                raw = zf.read(name)
+                raw = _zip_prefix(zf, name)
                 ent = calculate_entropy(raw[:256 * 1024])
                 native_libs.append({"abi": abi, "name": name, "size": zi.file_size, "entropy": ent})
                 sections.append({
@@ -1780,7 +1795,7 @@ def _parse_apk(path: str, data: bytes) -> dict[str, Any]:
                 })
                 ext_idx += 1
             elif name.startswith("META-INF/") and name.upper().endswith((".RSA", ".DSA", ".EC")):
-                raw = zf.read(name)
+                raw = _zip_prefix(zf, name, 4 * 1024 * 1024)
                 sig_info["signed"] = True
                 sig_info["cert_type"] = f"APK v1 ({os.path.basename(name)})"
                 sig_info["size"] = len(raw)
@@ -1874,7 +1889,7 @@ def extract_artifact(path: str, kind: str, index: int = 0) -> tuple[str, bytes]:
             if index < 0 or index >= len(entries):
                 raise ValueError(f"APK entry index {index} not found")
             zi = entries[index]
-            raw = zf.read(zi.filename)
+            raw = safe_zip_read(zf, zi.filename, max_bytes=64 * 1024 * 1024)
             safe_name = re.sub(r"[^a-zA-Z0-9_.-]+", "_", f"{base}_{os.path.basename(zi.filename)}")
             return safe_name, raw
 
@@ -1894,7 +1909,7 @@ def extract_artifact(path: str, kind: str, index: int = 0) -> tuple[str, bytes]:
         if not hasattr(pe, "DIRECTORY_ENTRY_RESOURCE"):
             raise ValueError("No resources present in PE")
         cur = 0
-        for res_type in pe.DIRECTORY_ENTRY_RESOURCE.entries:
+        for res_type in pe.DIRECTORY_ENTRY_RESOURCE.entries[:64]:
             type_name = str(res_type.name) if res_type.name else pefile.RESOURCE_TYPE.get(res_type.struct.Id, str(res_type.struct.Id))
             if not hasattr(res_type, "directory"):
                 continue
@@ -1943,7 +1958,12 @@ def inspect_binary(path: str) -> dict[str, Any]:
     disk_det_pre = detect_disk_container(path, head=head4k)
 
     # For large RAM/disk images (>32 MB), avoid loading 512 MB+ into memory for entropy/strings
-    if (mem_det_pre["is_memory_image"] or disk_det_pre["is_container"]) and file_size > 32 * 1024 * 1024:
+    structured = (
+        head4k[:2] == b"MZ" or head4k[:4] == b"\x7fELF" or head4k[:4] == b"dex\n" or head4k[:4] == b"PK\x03\x04"
+        or head4k[:4] in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce", b"\xca\xfe\xba\xbe")
+    )
+    big_blob = file_size > 64 * 1024 * 1024 and not structured
+    if (mem_det_pre["is_memory_image"] or disk_det_pre["is_container"] or big_blob) and file_size > 32 * 1024 * 1024:
         with open(path, "rb") as f:
             data = f.read(16 * 1024 * 1024)
         hashes = _compute_hashes_streaming(path)

@@ -11,7 +11,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -68,11 +67,28 @@ func writePCAPPacket(buf *bytes.Buffer, ts time.Time, pkt []byte) {
 // captureViaTcpdump runs system tcpdump (available natively on macOS and most Linux/rooted Android)
 // into a temporary libpcap file with a strict context timeout.
 func captureViaTcpdump(iface string, durationSec, maxPackets int) ([]byte, error) {
-	bin, err := exec.LookPath("tcpdump")
+	// The agent runs as root: resolve tcpdump from fixed system locations first so a writable
+	// PATH entry cannot substitute another program.
+	bin := ""
+	for _, cand := range []string{"/usr/sbin/tcpdump", "/sbin/tcpdump", "/usr/bin/tcpdump", "/system/xbin/tcpdump", "/system/bin/tcpdump"} {
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			bin = cand
+			break
+		}
+	}
+	if bin == "" {
+		var err error
+		if bin, err = exec.LookPath("tcpdump"); err != nil {
+			return nil, err
+		}
+	}
+	// Private temporary file (0600, unpredictable name): the capture may contain sensitive traffic.
+	tf, err := os.CreateTemp("", "sa_cap_*.pcap")
 	if err != nil {
 		return nil, err
 	}
-	tmp := filepath.Join(os.TempDir(), fmt.Sprintf("sa_cap_%d.pcap", time.Now().UnixNano()))
+	tmp := tf.Name()
+	tf.Close()
 	defer os.Remove(tmp)
 
 	args := []string{"-U", "-s", "0", "-w", tmp}

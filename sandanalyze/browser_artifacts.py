@@ -26,6 +26,7 @@ import urllib.parse
 from typing import Any
 
 from sandanalyze.cache import API_ANALYSIS_CACHE
+from sandanalyze.safe_io import open_readonly_sqlite
 
 _SQLITE_MAGIC = b"SQLite format 3\x00"
 _DANGEROUS_DL_EXTS = (
@@ -85,8 +86,7 @@ def _cocoa_ts_iso(sec: Any) -> str:
 
 
 def _open_ro_sqlite(path: str) -> sqlite3.Connection:
-    uri = "file:" + urllib.parse.quote(os.path.abspath(path)) + "?mode=ro&immutable=1"
-    return sqlite3.connect(uri, uri=True, timeout=5.0)
+    return open_readonly_sqlite(path, deadline_s=15.0)
 
 
 def _sqlite_tables(conn: sqlite3.Connection) -> set[str]:

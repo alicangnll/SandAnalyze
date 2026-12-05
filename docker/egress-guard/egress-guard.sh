@@ -53,9 +53,21 @@ install6() {
     ip6tables -w 5 -C OUTPUT -j "$CHAIN" 2>/dev/null || ip6tables -w 5 -I OUTPUT 1 -j "$CHAIN"
 }
 
+disable_ipv6() {
+    # The host's global IPv6 addresses are not in any deny list: with IPv6 switched off on the
+    # container interface there is no route to them at all. Loopback keeps ::1.
+    for ifc in /proc/sys/net/ipv6/conf/eth0/disable_ipv6 /proc/sys/net/ipv6/conf/default/disable_ipv6; do
+        [ -w "$ifc" ] && echo 1 >"$ifc" 2>/dev/null || true
+    done
+}
+
 intact() {
     iptables -w 5 -C OUTPUT -j "$CHAIN" >/dev/null 2>&1 || return 1
-    [ "$(iptables -w 5 -S "$CHAIN" 2>/dev/null | grep -c '^-A ')" -eq "$EXPECTED4" ]
+    [ "$(iptables -w 5 -S "$CHAIN" 2>/dev/null | grep -c '^-A ')" -eq "$EXPECTED4" ] || return 1
+    if ip6tables -w 5 -S OUTPUT >/dev/null 2>&1; then
+        ip6tables -w 5 -C OUTPUT -j "$CHAIN" >/dev/null 2>&1 || return 1
+    fi
+    return 0
 }
 
 install_policy() {
@@ -66,11 +78,13 @@ install_policy() {
 rm -f "$READY"
 log "installing egress policy for this network namespace"
 install_policy
+disable_ipv6
 touch "$READY"
 log "egress policy active: $(echo $DENY4 | wc -w) non-public destination ranges are refused"
 
 while true; do
     sleep 15
+    disable_ipv6
     if ! intact; then
         log "egress policy changed unexpectedly; reinstalling"
         rm -f "$READY"

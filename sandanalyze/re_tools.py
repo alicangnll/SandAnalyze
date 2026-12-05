@@ -27,10 +27,16 @@ class AnnotationsStore:
     def __init__(self, base_dir: str) -> None:
         self.dir = os.path.join(base_dir, "annotations")
         os.makedirs(self.dir, exist_ok=True)
+        # Notes belong to a case workspace: the same file name in two cases never shares them.
+        self.active_case = "default"
 
     def _path(self, filename: str) -> str:
         safe = re.sub(r"[^a-zA-Z0-9_.-]+", "_", os.path.basename(filename))
-        return os.path.join(self.dir, f"{safe}.json")
+        case = str(self.active_case or "default")
+        if case == "default":  # the default workspace keeps the original flat layout
+            return os.path.join(self.dir, f"{safe}.json")
+        case_dir = re.sub(r"[^a-zA-Z0-9_-]+", "_", case).strip("_") or "case"
+        return os.path.join(self.dir, "cases", case_dir, f"{safe}.json")
 
     def get(self, filename: str) -> dict[str, Any]:
         p = self._path(filename)
@@ -73,7 +79,9 @@ class AnnotationsStore:
             cur["bookmarks"] = payload["bookmarks"][:200]
         if "notes" in payload:
             cur["notes"] = str(payload["notes"] or "")
-        with open(self._path(filename), "w", encoding="utf-8") as f:
+        target = self._path(filename)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w", encoding="utf-8") as f:
             json.dump(cur, f, indent=2)
         return cur
 

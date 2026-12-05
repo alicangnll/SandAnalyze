@@ -33,6 +33,11 @@ capture_*.pcap
 *.e01
 *.E01
 .github/
+# Real SAM / SECURITY hives from the collector host hold password hashes and LSA secrets.
+examples/rootfs/*/Windows/registry/SAM
+examples/rootfs/*/Windows/registry/SECURITY
+*.pem
+*.key
 tests/
 tools/
 RELEASE.md

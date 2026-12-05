@@ -1734,6 +1734,10 @@
               </div>
             </div>
             <div class="mono muted" id="ai-provider-status" style="font-size: 11px;"></div>
+            <label class="ai-effects-toggle" title="Off by default: the assistant can only read. Tools that change state need this box or one of the explicit action buttons.">
+              <input type="checkbox" id="ai-allow-effects" />
+              <span data-i18n="ai.allow_effects">Allow effectful tools (sandbox jobs, QDB sessions, remote acquisition, case switch, patching)</span>
+            </label>
           </div>
 
           <div class="ai-tools-drawer hidden" id="ai-tools-panel"></div>
@@ -1741,8 +1745,8 @@
           <div class="ai-quickbar">
             <button class="btn-xs ai-prompt-btn" data-prompt="Inspect the currently selected binary and summarize its format, architecture, imports, and suspicious strings." data-i18n="btn.inspect_bin">Inspect binary</button>
             <button class="btn-xs ai-prompt-btn" data-prompt="Analyze the Control Flow Graph of the selected binary and describe its key functions." data-i18n="btn.analyze_cfg">Analyze CFG</button>
-            <button class="btn-xs ai-prompt-btn" data-prompt="Start a QDB session for the selected binary, inspect registers (r) and disassembly (d), and report what you see." data-i18n="btn.qdb_regs">QDB + Regs</button>
-            <button class="btn-xs ai-prompt-btn" data-prompt="Run the selected binary in the sandbox and summarize its API calls and behavioral report." data-i18n="btn.run_sandbox">Run Sandbox</button>
+            <button class="btn-xs ai-prompt-btn" data-effects="1" class="btn-xs ai-prompt-btn" data-prompt="Start a QDB session for the selected binary, inspect registers (r) and disassembly (d), and report what you see." data-i18n="btn.qdb_regs">QDB + Regs</button>
+            <button class="btn-xs ai-prompt-btn" data-effects="1" class="btn-xs ai-prompt-btn" data-prompt="Run the selected binary in the sandbox and summarize its API calls and behavioral report." data-i18n="btn.run_sandbox">Run Sandbox</button>
           </div>
 
           <div class="ai-messages" id="ai-messages">

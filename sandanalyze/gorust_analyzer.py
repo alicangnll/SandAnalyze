@@ -77,11 +77,15 @@ def _parse_gopclntab(data: bytes, max_funcs: int = 2000) -> dict[str, Any] | Non
     """Locate and parse Go `.gopclntab` structure inside raw PE/ELF/Mach-O bytes."""
     for magic, (ver_hint, endian) in _GO_MAGICS.items():
         pos = 0
+        checked = 0
         while True:
+            if checked >= 64:  # a binary stuffed with fake magic must not cost quadratic time
+                break
             off = data.find(magic, pos)
             if off == -1:
                 break
             pos = off + 4
+            checked += 1
             if off + 64 > len(data):
                 continue
             pad1, pad2, min_lc, ptr_sz = struct.unpack_from("BBBB", data, off + 4)
@@ -89,7 +93,7 @@ def _parse_gopclntab(data: bytes, max_funcs: int = 2000) -> dict[str, Any] | Non
                 continue
 
             uptr = f"{endian}Q" if ptr_sz == 8 else f"{endian}I"
-            tbl = data[off:]
+            tbl = data[off : off + (4 * 1024 * 1024)]
             funcs: list[dict[str, Any]] = []
 
             try:

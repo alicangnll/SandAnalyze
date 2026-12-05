@@ -409,6 +409,11 @@ def peer_pull_stream(url: str, key_hex: str, remote_path: str, dest_dir: str, tl
 
         h_sha = hashlib.sha256()
         total = 0
+        # A remote endpoint never decides how much lands on our disk: the smaller of the requested
+        # cap and the server's evidence upload limit applies to the whole transfer.
+        cap = max(64, int(os.environ.get("SANDANALYZE_MAX_UPLOAD_MB", "4096"))) * 1024 * 1024
+        if max_mb and max_mb > 0:
+            cap = min(cap, max_mb * 1024 * 1024)
 
         def _read_exact(n: int) -> bytes:
             buf = bytearray()
@@ -419,19 +424,29 @@ def peer_pull_stream(url: str, key_hex: str, remote_path: str, dest_dir: str, tl
                 buf.extend(chunk)
             return bytes(buf)
 
-        with open(dest_path, "wb") as out_f:
-            while True:
-                hdr = _read_exact(4)
-                frame_len = struct.unpack(">I", hdr)[0]
-                if frame_len == 0:
-                    break
-                if frame_len > 8 * 1024 * 1024:
-                    raise ValueError("Encrypted frame exceeds maximum allowed size")
-                enc_frame = _read_exact(frame_len)
-                pt = aes256_gcm_decrypt(key, enc_frame)
-                out_f.write(pt)
-                h_sha.update(pt)
-                total += len(pt)
+        try:
+            with open(dest_path, "wb") as out_f:
+                while True:
+                    hdr = _read_exact(4)
+                    frame_len = struct.unpack(">I", hdr)[0]
+                    if frame_len == 0:
+                        break
+                    if frame_len > 8 * 1024 * 1024:
+                        raise ValueError("Encrypted frame exceeds maximum allowed size")
+                    if total + frame_len > cap + 16:
+                        raise ValueError(f"Remote file exceeds the transfer limit of {cap // (1024 * 1024)} MB")
+                    enc_frame = _read_exact(frame_len)
+                    pt = aes256_gcm_decrypt(key, enc_frame)
+                    out_f.write(pt)
+                    h_sha.update(pt)
+                    total += len(pt)
+        except BaseException:
+            # A truncated or oversized transfer is not evidence: never leave a partial file behind.
+            try:
+                os.remove(dest_path)
+            except OSError:
+                pass
+            raise
 
         return {
             "ok": True,
@@ -466,9 +481,12 @@ class PeerRegistry:
             self._peers = {}
 
     def _save(self) -> None:
+        """Persist paired peers; the file holds AES keys and is readable by the service account only."""
         os.makedirs(os.path.dirname(self.store_path), exist_ok=True)
-        with open(self.store_path, "w", encoding="utf-8") as f:
+        fd = os.open(self.store_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(self._peers, f, indent=2)
+        os.chmod(self.store_path, 0o600)
 
     def list_peers(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -511,6 +529,15 @@ class PeerRegistry:
             "added_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
         with self._lock:
+            # Re-pairing the same endpoint refresh it; a different endpoint with the same name gets its own id
+            # instead of silently replacing a trusted peer's URL and key.
+            existing = self._peers.get(pid)
+            if existing and (existing.get("url") != rec["url"] or existing.get("key_hex") != rec["key_hex"]):
+                suffix = 2
+                while f"{pid}-{suffix}" in self._peers:
+                    suffix += 1
+                pid = f"{pid}-{suffix}"
+                rec["id"] = pid
             self._peers[pid] = rec
             self._save()
         return {k: v for k, v in rec.items() if k != "key_hex"}

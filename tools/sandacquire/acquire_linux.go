@@ -132,6 +132,9 @@ func acquireDisk(opts AcquireOptions) (*AcquireManifest, error) {
 			}
 		}
 	}
+	if err := requireDiskSource(src); err != nil {
+		return nil, err
+	}
 	f, err := os.Open(src)
 	if err != nil {
 		return nil, fmt.Errorf("cannot open %s (run as root / su): %w", src, err)
@@ -170,6 +173,10 @@ func acquireMemory(opts AcquireOptions) (*AcquireManifest, error) {
 	}
 	var lastErr error
 	for _, c := range candidates {
+		if err := requireMemorySource(c); err != nil {
+			lastErr = err
+			continue
+		}
 		f, err := os.Open(c)
 		if err == nil {
 			defer f.Close()

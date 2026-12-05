@@ -33,6 +33,12 @@ capture_*.pcap
 .env
 *.log
 
+# Key material, crash dumps and local compose overrides (may hold secrets)
+*.pem
+*.key
+*.dmp
+docker-compose.override.yml
+
 # OS & editor files
 .DS_Store
 Thumbs.db

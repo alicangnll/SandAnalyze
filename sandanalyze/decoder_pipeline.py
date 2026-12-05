@@ -147,7 +147,7 @@ def run_decoder_pipeline(raw_input: bytes, steps: list[dict[str, Any]]) -> dict[
             "magic": _detect_magic_label(cur),
         }
     ]
-    for idx, st in enumerate(steps or [], 1):
+    for idx, st in enumerate((steps or [])[:32], 1):  # bounded chain length
         op = str(st.get("op") or "").strip()
         if not op:
             continue

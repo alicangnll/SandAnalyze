@@ -337,7 +337,8 @@ function escapeHtml(str) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 /* Theme-Matched Multi-Architecture Assembly & Pseudo-C Syntax Highlighters */
@@ -496,9 +497,16 @@ async function submitLogin() {
   }
 }
 
+let sessionSaveSuppressed = false;
+
 async function signOut() {
+  sessionSaveSuppressed = true; // the unload handler must not write the snapshot back
   try {
     await api("/api/auth/logout", { method: "POST" });
+  } catch (_) {}
+  // The session snapshot holds sample names and the AI conversation: do not leave it for the next person.
+  try {
+    localStorage.removeItem(SESSION_KEY);
   } catch (_) {}
   window.location.reload();
 }
@@ -9088,9 +9096,11 @@ function appendAiMessage(role, text, toolCalls = [], thinking = []) {
 
 let aiAbortController = null;
 
-async function sendAiPrompt(promptText) {
+async function sendAiPrompt(promptText, allowEffects = false) {
   const text = promptText.trim();
   if (!text) return;
+  // Only the analyst's own choice (this box, or an explicit action button) lets the model change state.
+  allowEffects = Boolean(allowEffects || $("#ai-allow-effects")?.checked);
   saveAiSettings();
 
   if (aiAbortController) {
@@ -9193,6 +9203,7 @@ async function sendAiPrompt(promptText) {
         selected_binary: state.selectedSample,
         active_qdb_session: state.qdbSessionId,
         messages: state.aiMessages,
+        allow_effects: allowEffects,
       }),
     });
     if (resp.status === 401) showLoginGate();
@@ -9331,7 +9342,7 @@ $("#ai-chat-form").addEventListener("submit", (e) => {
 });
 
 $$(".ai-prompt-btn").forEach((btn) =>
-  btn.addEventListener("click", () => sendAiPrompt(btn.dataset.prompt))
+  btn.addEventListener("click", () => sendAiPrompt(btn.dataset.prompt, btn.dataset.effects === "1"))
 );
 
 /* YARA Rule Manager & Scanner */
@@ -9814,7 +9825,7 @@ function initTabCompletions() {
     const tok = (rawText || "").trim();
     if (!tok) return null;
     const low = tok.toLowerCase();
-    if (DB[low]) {
+    if (Object.hasOwn(DB, low)) {
       return {
         tok,
         cat: DB[low][0],
@@ -10236,7 +10247,7 @@ async function restoreSessionState() {
 
 window.addEventListener("beforeunload", () => {
   saveWindowLayout();
-  saveSessionState();
+  if (!sessionSaveSuppressed) saveSessionState();
 });
 
 (async function init() {

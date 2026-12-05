@@ -1,4 +1,5 @@
 {
+  "ai.allow_effects": "Permitir ferramentas com efeitos (trabalhos de sandbox, sessões QDB, aquisição remota, troca de caso, patches)",
   "login.title": "Entrar",
   "login.hint": "Use as credenciais de administrador geradas na inicialização do servidor (veja: docker compose logs sandanalyze).",
   "login.username": "Usuário",

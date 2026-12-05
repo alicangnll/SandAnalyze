@@ -1,3 +1,15 @@
+# Build stage: only collects wheels. Nothing installed here (compilers included) ships further.
+FROM python:3.12-slim AS wheels
+
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /wheels
+
+COPY requirements.txt .
+RUN pip wheel --no-cache-dir --wheel-dir /wheels -r requirements.txt
+
+# Runtime stage: no compilers, no gdb, no git - a breached process finds only the application.
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -8,21 +20,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     SANDANALYZE_MAX_JOBS=4
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    cmake \
-    file \
-    gdb-multiarch \
-    git \
-    p7zip-full \
     ca-certificates \
     curl \
+    p7zip-full \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -r requirements.txt
+COPY --from=wheels /wheels /wheels
+RUN pip install --no-cache-dir --no-index --find-links /wheels -r requirements.txt && rm -rf /wheels
 
 COPY app.py ./
 COPY sandanalyze/ ./sandanalyze/

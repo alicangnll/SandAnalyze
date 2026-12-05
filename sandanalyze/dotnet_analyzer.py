@@ -382,7 +382,7 @@ def inspect_dotnet(path: str, pe: Any | None = None) -> dict[str, Any] | None:
                     break
 
                 if tid == 0x01:  # TypeRef
-                    for r in range(cnt):
+                    for r in range(min(cnt, 100000)):  # row counts are attacker-controlled
                         ro = tpos + r * rsz
                         nm = _read_cstr(strings_heap, _u(tables_raw, ro + res_scope_sz, str_sz))
                         ns = _read_cstr(strings_heap, _u(tables_raw, ro + res_scope_sz + str_sz, str_sz))
@@ -392,7 +392,7 @@ def inspect_dotnet(path: str, pe: Any | None = None) -> dict[str, Any] | None:
                             if len(type_refs) < 200:
                                 type_refs.append(full)
                 elif tid == 0x02:  # TypeDef
-                    for r in range(cnt):
+                    for r in range(min(cnt, 100000)):  # row counts are attacker-controlled
                         ro = tpos + r * rsz
                         nm = _read_cstr(strings_heap, _u(tables_raw, ro + 4, str_sz))
                         ns = _read_cstr(strings_heap, _u(tables_raw, ro + 4 + str_sz, str_sz))
@@ -402,7 +402,7 @@ def inspect_dotnet(path: str, pe: Any | None = None) -> dict[str, Any] | None:
                             if len(types_list) < 200:
                                 types_list.append({"token": f"0x{(0x02 << 24) | (r + 1):08x}", "name": full})
                 elif tid == 0x06:  # MethodDef
-                    for r in range(cnt):
+                    for r in range(min(cnt, 100000)):  # row counts are attacker-controlled
                         ro = tpos + r * rsz
                         m_rva = struct.unpack_from("<I", tables_raw, ro)[0]
                         nm = _read_cstr(strings_heap, _u(tables_raw, ro + 8, str_sz))
@@ -417,7 +417,7 @@ def inspect_dotnet(path: str, pe: Any | None = None) -> dict[str, Any] | None:
                                 "is_entry": tok == ep_token,
                             })
                 elif tid == 0x0A:  # MemberRef
-                    for r in range(cnt):
+                    for r in range(min(cnt, 100000)):  # row counts are attacker-controlled
                         ro = tpos + r * rsz
                         nm = _read_cstr(strings_heap, _u(tables_raw, ro + mref_par_sz, str_sz))
                         if nm:
@@ -428,7 +428,7 @@ def inspect_dotnet(path: str, pe: Any | None = None) -> dict[str, Any] | None:
                     ro = tpos
                     assembly_name = _read_cstr(strings_heap, _u(tables_raw, ro + 16 + blob_sz, str_sz))
                 elif tid == 0x23:  # AssemblyRef
-                    for r in range(cnt):
+                    for r in range(min(cnt, 100000)):  # row counts are attacker-controlled
                         ro = tpos + r * rsz
                         maj, minv, bld, rev = struct.unpack_from("<HHHH", tables_raw, ro)
                         nm = _read_cstr(strings_heap, _u(tables_raw, ro + 12 + blob_sz, str_sz))

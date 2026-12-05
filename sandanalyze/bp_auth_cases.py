@@ -34,6 +34,7 @@ def create_auth_cases_blueprint(
     update_manager: Any,
     task_queue: Any,
     auth: Any,
+    annotations_store: Any,
 ) -> Blueprint:
     bp = Blueprint("auth_cases", __name__)
 
@@ -55,7 +56,9 @@ def create_auth_cases_blueprint(
             sess = auth.login(username, password, remote_addr=ip)
         except AuthError as exc:
             if exc.status_code == 401:
-                case_manager.log_audit("auth_login_failed", f"User '{username.strip()[:64]}' from {ip or 'unknown'}")
+                # Never echo an unrecognised "username" verbatim: a password typed into the wrong box ends up here.
+                who = username.strip()[:64] if auth.is_known_account(username) else "(unknown user)"
+                case_manager.log_audit("auth_login_failed", f"Sign-in failed for {who} from {ip or 'unknown'}")
             resp = jsonify({"error": exc.message})
             resp.status_code = exc.status_code
             if exc.retry_after:
@@ -141,6 +144,7 @@ def create_auth_cases_blueprint(
         try:
             new_uploads = case_manager.select_case(case_id)
             manager.uploads_dir = new_uploads
+            annotations_store.active_case = case_manager.active_case_id
             return jsonify({"active_case": case_manager.active_case_id, "cases": case_manager.list_cases()})
         except FileNotFoundError as exc:
             return jsonify({"error": str(exc)}), 404
@@ -152,6 +156,7 @@ def create_auth_cases_blueprint(
             if not ok:
                 return jsonify({"error": "Case not found"}), 404
             manager.uploads_dir = case_manager.get_case_uploads_dir()
+            annotations_store.active_case = case_manager.active_case_id
             return jsonify({"active_case": case_manager.active_case_id, "cases": case_manager.list_cases()})
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
@@ -198,6 +203,8 @@ def create_auth_cases_blueprint(
 
                 path = manager.resolve_sample_path(target)
                 keylog = str(payload.get("keylog") or "")
+                if len(keylog) > 8 * 1024 * 1024:
+                    return jsonify({"error": "SSLKEYLOGFILE content exceeds 8 MB"}), 413
                 task = task_queue.submit("pcap", target, lambda: analyze_pcap_file(path, keylog_text=keylog))
             elif kind == "timeline":
                 from sandanalyze.timeline_engine import build_super_timeline

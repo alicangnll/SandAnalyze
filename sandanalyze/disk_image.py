@@ -11,6 +11,7 @@ over forensic and virtual disk container formats with zero external CLI tools:
 
 from __future__ import annotations
 
+import bisect
 import collections
 import io
 import os
@@ -214,7 +215,9 @@ class E01DiskStream(_BaseDiskStream):
         super().__init__(path)
         self._seg_paths = _find_ewf_segments(path)
         self._fhs = [open(p, "rb") for p in self._seg_paths]
-        self._chunks: list[tuple[int, int, int, bool]] = []  # (seg_idx, offset, length, compressed)
+        self._tables: list[tuple[int, int, int, int, int, int]] = []  # (seg_idx, table_base, entries_off, count, sectors_end, table_sec_pos)
+        self._table_starts: list[int] = []  # first global chunk index of each table
+        self._total_chunks = 0
         self._bytes_per_sector = 512
         self._sectors_per_chunk = 64
         self._chunk_size = 32768
@@ -271,25 +274,16 @@ class E01DiskStream(_BaseDiskStream):
                 elif stype == "sectors":
                     last_sectors_end = data_end
                 elif stype == "table" and data_end - data_start >= 24:
+                    # Only the table header is recorded; entries are resolved per chunk on demand,
+                    # so a multi-million-entry table never becomes a list in memory.
                     fh.seek(data_start)
                     thdr = fh.read(24)
                     entry_cnt = struct.unpack_from("<I", thdr, 0)[0]
                     table_base = struct.unpack_from("<Q", thdr, 8)[0]
-                    max_entries = min(entry_cnt, max(0, (data_end - (data_start + 24)) // 4))
-                    raw_entries = fh.read(max_entries * 4)
-                    entries = [struct.unpack_from("<I", raw_entries, i * 4)[0] for i in range(max_entries)]
-                    for i, ent in enumerate(entries):
-                        comp = bool(ent & 0x80000000)
-                        off = table_base + (ent & 0x7FFFFFFF)
-                        if i + 1 < len(entries):
-                            nxt = table_base + (entries[i + 1] & 0x7FFFFFFF)
-                            clen = max(0, nxt - off)
-                        else:
-                            end_ref = last_sectors_end if last_sectors_end > off else pos
-                            clen = max(0, end_ref - off)
-                            if clen == 0 or clen > self._chunk_size + 4096:
-                                clen = min(self._chunk_size + 1024, max(0, fsize - off))
-                        self._chunks.append((seg_idx, off, clen, comp))
+                    entry_cnt = min(entry_cnt, max(0, (data_end - (data_start + 24)) // 4))
+                    self._tables.append((seg_idx, table_base, data_start + 24, entry_cnt, last_sectors_end, pos))
+                    self._table_starts.append(self._total_chunks)
+                    self._total_chunks += entry_cnt
                 elif stype == "hash" and data_end - data_start >= 16:
                     fh.seek(data_start)
                     self._stored_md5 = fh.read(16).hex()
@@ -308,7 +302,9 @@ class E01DiskStream(_BaseDiskStream):
         if self._sector_count > 0:
             self.size = self._sector_count * self._bytes_per_sector
         else:
-            self.size = len(self._chunks) * self._chunk_size
+            self.size = self._total_chunks * self._chunk_size
+        # The chunk cache is budgeted in bytes, not entries (chunks can be as large as 16 MB).
+        self._cache_limit = max(2, min(64, (256 * 1024 * 1024) // max(1, self._chunk_size)))
 
         self.metadata = {
             "container": "e01",
@@ -319,7 +315,7 @@ class E01DiskStream(_BaseDiskStream):
             "bytes_per_sector": self._bytes_per_sector,
             "sectors_per_chunk": self._sectors_per_chunk,
             "chunk_size": self._chunk_size,
-            "chunk_count": len(self._chunks),
+            "chunk_count": self._total_chunks,
             "stored_md5": self._stored_md5,
             "stored_sha1": self._stored_sha1,
             **self._header_meta,
@@ -329,10 +325,9 @@ class E01DiskStream(_BaseDiskStream):
         cached = self._cache_get(idx)
         if cached is not None:
             return cached
-        if idx < 0 or idx >= len(self._chunks):
+        if idx < 0 or idx >= self._total_chunks:
             return b"\x00" * self._chunk_size
-        seg_idx, off, clen, comp = self._chunks[idx]
-        fh = self._fhs[seg_idx]
+        fh, off, clen, comp = self._chunk_location(idx)
         fh.seek(off)
         raw = fh.read(min(clen, self._chunk_size + 65536))
         if comp:
@@ -349,6 +344,26 @@ class E01DiskStream(_BaseDiskStream):
             out = out[: self._chunk_size]
         self._cache_put(idx, out)
         return out
+
+    def _chunk_location(self, idx: int) -> tuple[Any, int, int, bool]:
+        """Resolve chunk `idx` to (file handle, byte offset, stored length, compressed) with two small reads."""
+        t_i = bisect.bisect_right(self._table_starts, idx) - 1
+        seg_idx, table_base, ent_off, cnt, sectors_end, table_sec_pos = self._tables[t_i]
+        i = idx - self._table_starts[t_i]
+        fh = self._fhs[seg_idx]
+        fh.seek(ent_off + i * 4)
+        raw = fh.read(8 if i + 1 < cnt else 4)
+        ent = struct.unpack_from("<I", raw, 0)[0]
+        comp = bool(ent & 0x80000000)
+        off = table_base + (ent & 0x7FFFFFFF)
+        if i + 1 < cnt:
+            clen = max(0, table_base + (struct.unpack_from("<I", raw, 4)[0] & 0x7FFFFFFF) - off)
+        else:
+            end_ref = sectors_end if sectors_end > off else table_sec_pos
+            clen = max(0, end_ref - off)
+            if clen == 0 or clen > self._chunk_size + 4096:
+                clen = min(self._chunk_size + 1024, max(0, os.path.getsize(self._seg_paths[seg_idx]) - off))
+        return fh, off, clen, comp
 
     def _read_at(self, offset: int, length: int) -> bytes:
         out = bytearray()

@@ -158,9 +158,16 @@ class _FailureThrottle:
         with self._lock:
             self._prune(now)
             key_hits = [ts for ts, evt_key in self._events if evt_key == key]
-            if len(self._events) < self._total and len(key_hits) < self._per_key:
+            # A client without failures of its own is never locked out because of what others did;
+            # the ceiling only slows down clients that already failed in this window.
+            if not key_hits:
                 return 0
-            cutoff = key_hits[-self._per_key] if len(key_hits) >= self._per_key else self._events[0][0]
+            if len(key_hits) >= self._per_key:
+                cutoff = key_hits[-self._per_key]
+            elif len(self._events) >= self._total:
+                cutoff = self._events[0][0]
+            else:
+                return 0
             return max(1, int(round(cutoff + self._window - now)) + 1)
 
     def record(self, key: str) -> None:
@@ -168,6 +175,8 @@ class _FailureThrottle:
             now = time.monotonic()
             self._prune(now)
             self._events.append((now, key))
+            while len(self._events) > self._total * 20:  # bound memory under distributed flooding
+                self._events.popleft()
 
     def clear(self, key: str) -> None:
         with self._lock:
@@ -324,6 +333,11 @@ class AuthManager:
         if username in accounts:
             return accounts[username]
         return self._dummy_password, "viewer"
+
+    def is_known_account(self, username: str) -> bool:
+        """True for the bootstrap admin or a configured account (used to keep mistyped passwords out of the audit log)."""
+        record, _role = self._password_record((username or "").strip())
+        return record is not self._dummy_password
 
     def login(self, username: str, password: str, remote_addr: str = "") -> dict[str, Any]:
         username = (username or "").strip()

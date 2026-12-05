@@ -117,7 +117,7 @@ def run_reverseeasy(config: dict[str, Any], patch_qiling_compat: Any, write_repo
     patch_qiling_compat()
 
     rootfs_base = config.get("rootfs_base", "examples/rootfs")
-    timeout = int(config.get("timeout", 0) or 0)
+    timeout = max(1000, min(int(config.get("timeout", 0) or 0) or 300000, 1800000))
     max_api_count = int(config.get("max_api_count", 0) or 0)
     api_hammering = bool(config.get("api_hammering", True))
     anti_analysis_bypass = bool(config.get("anti_analysis_bypass", True))

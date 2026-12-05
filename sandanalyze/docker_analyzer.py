@@ -27,8 +27,64 @@ from sandanalyze.cache import API_ANALYSIS_CACHE
 from sandanalyze.heuristic_engine import shannon_entropy
 
 
+_MAX_SCAN_MEMBERS = 50000
+_MAX_LAYER_BYTES = 512 * 1024 * 1024
+_MAX_LAYER_MEMBERS = 20000
+_SMALL_MEMBER_BYTES = 16 * 1024 * 1024
+
+
 def _open_tar(path: str) -> tarfile.TarFile:
     return tarfile.open(path, mode="r:*")
+
+
+def _scan_members(tf: tarfile.TarFile, wanted: set[str], limit: int = _MAX_SCAN_MEMBERS) -> dict[str, tarfile.TarInfo]:
+    """Forward scan for wanted member names; the full member list is never materialised in memory."""
+    found: dict[str, tarfile.TarInfo] = {}
+    for _ in range(limit):
+        try:
+            m = tf.next()
+        except (tarfile.ReadError, EOFError, OSError):
+            break
+        if m is None:
+            break
+        key = m.name.lstrip("./")
+        if key in wanted and key not in found:
+            found[key] = m
+            if len(found) == len(wanted):
+                break
+    return found
+
+
+def _scan_names(tf: tarfile.TarFile, limit: int) -> list[str]:
+    names: list[str] = []
+    for _ in range(limit):
+        try:
+            m = tf.next()
+        except (tarfile.ReadError, EOFError, OSError):
+            break
+        if m is None:
+            break
+        names.append(m.name.lstrip("./"))
+    return names
+
+
+def _member_bytes(tf: tarfile.TarFile, member: tarfile.TarInfo, max_bytes: int) -> bytes:
+    if member.size > max_bytes:
+        raise ValueError(
+            f"Archive member '{member.name}' is {member.size} bytes; only members up to "
+            f"{max_bytes // (1024 * 1024)} MB are read into memory"
+        )
+    fobj = tf.extractfile(member)
+    return fobj.read(max_bytes + 1) if fobj else b""
+
+
+def _read_member(path: str, name: str, max_bytes: int = _SMALL_MEMBER_BYTES) -> bytes:
+    """Read one member by name with a bounded forward scan (fresh handle, seekable archive)."""
+    with _open_tar(path) as tf:
+        member = _scan_members(tf, {name.lstrip("./")}).get(name.lstrip("./"))
+        if member is None:
+            raise ValueError(f"Member not found in archive: {name}")
+        return _member_bytes(tf, member, max_bytes)
 
 
 def detect_docker_image(path: str, head: bytes | None = None) -> dict[str, Any]:
@@ -52,7 +108,7 @@ def detect_docker_image(path: str, head: bytes | None = None) -> dict[str, Any]:
 
     try:
         with _open_tar(path) as tf:
-            names = [m.name.lstrip("./") for m in tf.getmembers()[:200]]
+            names = _scan_names(tf, 200)  # a 60,000-entry gzip bomb costs 200 header reads, not 60,000 TarInfos
             name_set = set(names)
             if "manifest.json" in name_set and (
                 any(n.endswith("layer.tar") or n.startswith("blobs/sha256/") or n.endswith(".json") for n in names if n != "manifest.json")
@@ -66,15 +122,11 @@ def detect_docker_image(path: str, head: bytes | None = None) -> dict[str, Any]:
 
 
 def _read_tar_member_bytes(tf: tarfile.TarFile, member_name: str) -> bytes:
-    for cand in (member_name, f"./{member_name}", member_name.lstrip("./")):
-        try:
-            m = tf.getmember(cand)
-            fobj = tf.extractfile(m)
-            if fobj:
-                return fobj.read()
-        except KeyError:
-            continue
-    raise ValueError(f"Member not found in archive: {member_name}")
+    """Read one of the members located by the current forward scan; layers are capped at 512 MB."""
+    member = getattr(tf, "_sandanalyze_members", {}).get(member_name.lstrip("./"))
+    if member is None:
+        raise ValueError(f"Member not found in archive: {member_name}")
+    return _member_bytes(tf, member, _MAX_LAYER_BYTES)
 
 
 def _str_entropy(s: str) -> float:
@@ -101,7 +153,7 @@ def _analyze_docker_uncached(path: str) -> dict[str, Any]:
 
     with _open_tar(path) as tf:
         if det["kind"] == "docker_save":
-            manifest_raw = _read_tar_member_bytes(tf, "manifest.json")
+            manifest_raw = _read_member(path, "manifest.json")
             manifest = json.loads(manifest_raw.decode("utf-8", errors="replace"))
             if isinstance(manifest, list) and manifest:
                 entry = manifest[0]
@@ -110,19 +162,19 @@ def _analyze_docker_uncached(path: str) -> dict[str, Any]:
                 layer_paths = entry.get("Layers") or []
                 if cfg_name:
                     try:
-                        config_json = json.loads(_read_tar_member_bytes(tf, cfg_name).decode("utf-8", errors="replace"))
+                        config_json = json.loads(_read_member(path, cfg_name).decode("utf-8", errors="replace"))
                     except Exception:
                         config_json = {}
         elif det["kind"] == "oci":
-            idx = json.loads(_read_tar_member_bytes(tf, "index.json").decode("utf-8", errors="replace"))
+            idx = json.loads(_read_member(path, "index.json").decode("utf-8", errors="replace"))
             descs = idx.get("manifests") or []
             if descs:
                 dig = (descs[0].get("digest") or "").replace("sha256:", "")
                 if dig:
-                    m_obj = json.loads(_read_tar_member_bytes(tf, f"blobs/sha256/{dig}").decode("utf-8", errors="replace"))
+                    m_obj = json.loads(_read_member(path, f"blobs/sha256/{dig}").decode("utf-8", errors="replace"))
                     c_dig = ((m_obj.get("config") or {}).get("digest") or "").replace("sha256:", "")
                     if c_dig:
-                        config_json = json.loads(_read_tar_member_bytes(tf, f"blobs/sha256/{c_dig}").decode("utf-8", errors="replace"))
+                        config_json = json.loads(_read_member(path, f"blobs/sha256/{c_dig}").decode("utf-8", errors="replace"))
                     for lyr in m_obj.get("layers") or []:
                         ld = (lyr.get("digest") or "").replace("sha256:", "")
                         if ld:
@@ -181,6 +233,8 @@ def _analyze_docker_uncached(path: str) -> dict[str, Any]:
 
         # Inspect every layer tar (files, whiteouts/deleted files, SUID/SGID, ELF/PE/Mach-O/scripts)
         layers_info: list[dict[str, Any]] = []
+        # One bounded forward scan locates the layer members; nothing else about the archive is materialised.
+        tf._sandanalyze_members = _scan_members(tf, {lp.lstrip("./") for lp in layer_paths[:32]})  # type: ignore[attr-defined]
         all_files: list[dict[str, Any]] = []
         seen_file_layer: dict[str, dict[str, Any]] = {}  # norm_path -> first/last layer record
         whiteouts: list[dict[str, Any]] = []
@@ -197,7 +251,15 @@ def _analyze_docker_uncached(path: str) -> dict[str, Any]:
             l_exec_cnt = 0
             try:
                 with tarfile.open(fileobj=io.BytesIO(l_bytes), mode="r:*") as ltf:
-                    for m in ltf.getmembers():
+                    while True:
+                        if l_file_cnt >= _MAX_LAYER_MEMBERS:
+                            break
+                        try:
+                            m = ltf.next()
+                        except (tarfile.ReadError, EOFError, OSError):
+                            break
+                        if m is None:
+                            break
                         if m.isdir():
                             continue
                         norm_p = "/" + m.name.lstrip("./")

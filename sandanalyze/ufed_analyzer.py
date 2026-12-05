@@ -22,6 +22,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 from typing import Any
 
+from sandanalyze.safe_io import assert_bounded_zip, open_readonly_sqlite, safe_zip_read
+
 from sandanalyze.cache import API_ANALYSIS_CACHE
 
 UFED_EXTS = {".ufdr", ".ufd", ".ufdx"}
@@ -42,8 +44,9 @@ def detect_ufed_image(path: str, head: bytes | None = None) -> dict[str, Any]:
 
     if head[:4] == b"PK\x03\x04":
         try:
+            assert_bounded_zip(path)
             with zipfile.ZipFile(path, "r") as zf:
-                names = zf.namelist()[:400]
+                names = [zi.filename for zi in zf.infolist()[:400]]
                 low_names = {n.lower() for n in names}
                 has_report_xml = any(n.endswith("report.xml") or n.endswith("extrainfo.xml") for n in low_names)
                 has_ufd = any(n.endswith(".ufd") for n in low_names)
@@ -282,7 +285,7 @@ def _probe_sqlite_bytes(raw: bytes, member_name: str) -> dict[str, Any]:
         with tempfile.NamedTemporaryFile(delete=False, suffix=".sqlite") as tf:
             tf.write(raw)
             tmp_path = tf.name
-        conn = sqlite3.connect(f"file:{tmp_path}?mode=ro", uri=True)
+        conn = open_readonly_sqlite(tmp_path, deadline_s=20.0)
         cur = conn.cursor()
         tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()]
         for tbl in tables[:30]:
@@ -307,17 +310,16 @@ def inspect_ufed_sqlite(path: str, member_path: str, table: str | None = None, l
     """Query tables and rows from a SQLite database inside a UFED ZIP/.ufdr archive."""
     if not os.path.isfile(path):
         raise FileNotFoundError(f"UFED image not found: {path}")
+    assert_bounded_zip(path)
     with zipfile.ZipFile(path, "r") as zf:
-        if member_path not in zf.namelist():
-            raise ValueError(f"SQLite member not found in archive: {member_path}")
-        raw = zf.read(member_path)
+        raw = safe_zip_read(zf, member_path, max_bytes=512 * 1024 * 1024, max_ratio=10000)
 
     tmp_path = ""
     try:
         with tempfile.NamedTemporaryFile(delete=False, suffix=".sqlite") as tf:
             tf.write(raw)
             tmp_path = tf.name
-        conn = sqlite3.connect(f"file:{tmp_path}?mode=ro", uri=True)
+        conn = open_readonly_sqlite(tmp_path, deadline_s=20.0)
         cur = conn.cursor()
         tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()]
         target_tbl = table if (table and table in tables) else (tables[0] if tables else None)
@@ -349,10 +351,9 @@ def extract_ufed_file(path: str, member_path: str) -> tuple[str, bytes]:
     """Extract a single file from a UFED ZIP/.ufdr archive."""
     if not os.path.isfile(path):
         raise FileNotFoundError(f"UFED image not found: {path}")
+    assert_bounded_zip(path)
     with zipfile.ZipFile(path, "r") as zf:
-        if member_path not in zf.namelist():
-            raise ValueError(f"Member not found in UFED archive: {member_path}")
-        data = zf.read(member_path)
+        data = safe_zip_read(zf, member_path, max_bytes=512 * 1024 * 1024, max_ratio=10000)
     safe_name = os.path.basename(member_path) or "ufed_extracted.bin"
     return safe_name, data
 
@@ -395,6 +396,7 @@ def _analyze_ufed_uncached(path: str) -> dict[str, Any]:
         flat = parsed_ufd.get("flat") or parsed_ufd.get("raw") or {}
         device_info.update(flat)
     elif det["kind"] == "zip":
+        assert_bounded_zip(path)
         with zipfile.ZipFile(path, "r") as zf:
             infos = zf.infolist()
             archive_files = [zi.filename for zi in infos if not zi.is_dir()][:600]

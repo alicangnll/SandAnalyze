@@ -895,6 +895,42 @@ MCP_TOOLS: list[dict[str, Any]] = [
 ]
 
 
+def _rpc_error(req_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+
+
+_NESTED_QUANTIFIER_RE = re.compile(r"\((?:\\.|[^()\\])*[+*}?]\)\s*[+*{]")
+_MAX_REGEX_LENGTH = 200
+_MAX_REGEX_STRING_LENGTH = 512
+_REGEX_TIME_BUDGET_S = 3.0
+
+
+def _regex_filter(rx: "re.Pattern[str]", strings: list[str]) -> list[str]:
+    """Apply a client-supplied regex with guards against catastrophic backtracking (ReDoS)."""
+    kept: list[str] = []
+    deadline = time.monotonic() + _REGEX_TIME_BUDGET_S
+    for text in strings:
+        if len(text) > _MAX_REGEX_STRING_LENGTH:
+            continue
+        if rx.search(text):
+            kept.append(text)
+        if time.monotonic() > deadline:
+            raise ValueError("Regex search exceeded its time budget; use a more specific pattern")
+    return kept
+
+
+_HOME_RE = re.compile(r"(?i)(?:/Users/|/home/|/var/folders/|/private/var/folders/|/tmp/)[^\s'\"]*")
+
+
+def _public_error(exc: BaseException, root: str) -> str:
+    """Error text for MCP clients: local absolute paths are trimmed, the cause is kept."""
+    text = f"{type(exc).__name__}: {exc}"
+    for prefix in (root + os.sep, os.path.abspath(root) + os.sep):
+        text = text.replace(prefix, "")
+    text = _HOME_RE.sub("<path>", text)
+    return text[:500]
+
+
 def _parse_int(val: Any, default: int = 0) -> int:
     if val is None or val == "":
         return default
@@ -943,7 +979,7 @@ class SandAnalyzeMCP:
                 "data": result,
             }
         except Exception as exc:
-            err = {"error": f"{type(exc).__name__}: {exc}"}
+            err = {"error": _public_error(exc, self.sandbox.project_root)}
             return {
                 "content": [{"type": "text", "text": json.dumps(err)}],
                 "isError": True,
@@ -1077,8 +1113,15 @@ class SandAnalyzeMCP:
             filtered = [s for s in all_strings if len(s) >= min_len]
             if query:
                 if use_regex:
-                    rx = re.compile(query, re.IGNORECASE)
-                    filtered = [s for s in filtered if rx.search(s)]
+                    if len(query) > _MAX_REGEX_LENGTH:
+                        raise ValueError(f"Regex longer than {_MAX_REGEX_LENGTH} characters")
+                    if _NESTED_QUANTIFIER_RE.search(query):
+                        raise ValueError("Regex with a nested quantifier is not allowed (catastrophic backtracking risk)")
+                    try:
+                        rx = re.compile(query, re.IGNORECASE)
+                    except re.error as exc:
+                        raise ValueError(f"Invalid regex: {exc}") from None
+                    filtered = _regex_filter(rx, filtered)
                 else:
                     q_low = query.lower()
                     filtered = [s for s in filtered if q_low in s.lower()]
@@ -1128,7 +1171,7 @@ class SandAnalyzeMCP:
             }
 
         if name == "disassemble_shellcode":
-            hex_str = str(args.get("hex", "")).replace(" ", "").replace("\\x", "").replace("0x", "").strip()
+            hex_str = str(args.get("hex", ""))[:65536].replace(" ", "").replace("\\x", "").replace("0x", "").strip()
             raw = bytes.fromhex(hex_str)
             arch = str(args.get("arch", "x86_64")).lower()
             endian = str(args.get("endian") or ("big" if arch in ("powerpc", "ppc32", "ppc64", "sparc") else "little"))
@@ -1748,6 +1791,7 @@ class SandAnalyzeMCP:
             if act == "select":
                 new_dir = cm.select_case(str(args.get("name") or "default"))
                 self.sandbox.uploads_dir = new_dir
+                self.annotations.active_case = cm.active_case_id
                 return {"active_case": cm.active_case_id, "uploads_dir": new_dir}
             if act == "audit":
                 return {"audit": cm.get_audit_log(args.get("name"))}
@@ -1816,9 +1860,15 @@ class SandAnalyzeMCP:
         raise ValueError(f"Unknown MCP tool: {name}")
 
     def handle_jsonrpc(self, request_obj: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(request_obj, dict):
+            return _rpc_error(None, -32600, "Invalid Request: expected a JSON-RPC object")
         req_id = request_obj.get("id")
         method = request_obj.get("method", "")
-        params = request_obj.get("params") or {}
+        params = request_obj.get("params")
+        if params is None:
+            params = {}
+        if not isinstance(params, dict):
+            return _rpc_error(req_id, -32602, "params must be an object")
 
         if method == "initialize":
             return {
@@ -1839,7 +1889,11 @@ class SandAnalyzeMCP:
 
         if method == "tools/call":
             tool_name = params.get("name", "")
-            tool_args = params.get("arguments") or {}
+            tool_args = params.get("arguments")
+            if tool_args is None:
+                tool_args = {}
+            if not isinstance(tool_name, str) or not isinstance(tool_args, dict):
+                return _rpc_error(req_id, -32602, "tools/call needs a string name and an object of arguments")
             res = self.call_tool(tool_name, tool_args)
             return {
                 "jsonrpc": "2.0",

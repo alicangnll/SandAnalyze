@@ -358,10 +358,10 @@
                       const rssKb = Number(p.rss_kb) || 0;
                       const pct = rssKb > 0 ? Math.max(4, Math.round((rssKb / maxRss) * 100)) : 0;
                       return `
-                        <tr class="kbn-row sev-info ra-proc-row" data-pid="${p.pid}" data-name="${_esc(p.name)}" style="cursor:pointer;" title="Click to select pid:${p.pid}">
+                        <tr class="kbn-row sev-info ra-proc-row" data-pid="${_esc(p.pid)}" data-name="${_esc(p.name)}" style="cursor:pointer;" title="Click to select pid:${_esc(p.pid)}">
                           <td style="padding:8px 10px;">
-                            <div><span class="kbn-src-badge">${p.pid}</span></div>
-                            <div class="mono muted" style="font-size:10px;margin-top:3px;">PPID ${p.ppid ?? "—"}</div>
+                            <div><span class="kbn-src-badge">${_esc(p.pid)}</span></div>
+                            <div class="mono muted" style="font-size:10px;margin-top:3px;">PPID ${_esc(p.ppid ?? "—")}</div>
                           </td>
                           <td style="padding:8px 10px;">
                             <div class="mono" style="font-weight:700;font-size:12px;color:var(--text);">${_esc(p.name)}</div>
@@ -406,7 +406,7 @@
                   <div class="rh-meta-cell"><span class="rh-meta-k">Processes</span><span class="rh-meta-v">${rawList.length}</span></div>
                   <div class="rh-meta-cell"><span class="rh-meta-k">Total RSS</span><span class="rh-meta-v">${_fmtB(totalRss * 1024)}</span></div>
                   <div class="rh-meta-cell"><span class="rh-meta-k">Users</span><span class="rh-meta-v">${uniqUsers || "—"}</span></div>
-                  <div class="rh-meta-cell"><span class="rh-meta-k">Top Memory</span><span class="rh-meta-v">${topProc ? `${_esc(topProc.name)} (${topProc.pid})` : "—"}</span></div>`;
+                  <div class="rh-meta-cell"><span class="rh-meta-k">Top Memory</span><span class="rh-meta-v">${topProc ? `${_esc(topProc.name)} (${_esc(topProc.pid)})` : "—"}</span></div>`;
               }
               renderProcTable();
               pModal.querySelector("#ra-proc-filter")?.focus();

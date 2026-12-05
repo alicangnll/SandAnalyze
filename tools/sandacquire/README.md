@@ -19,9 +19,16 @@ Launching the binary with **no arguments** or `-gui` opens the embedded matte-da
 ./dist/sandacquire-darwin-arm64 -gui
 # Headless / Android (open from host via adb forward tcp:8765 tcp:8765):
 ./dist/sandacquire-android-arm64 -gui -no-browser -listen 127.0.0.1:8765
+```
+The UI listens on loopback only and prints a per-run address ending in `#token=...` in the terminal. Open exactly that address (or paste the token when the page asks for it): every API call must carry it, so a web page or another local user cannot trigger an acquisition, pairing or shutdown.
+
+Enrollment needs an `https://` server URL (for example through the Cloudflare Tunnel). A server certificate signed by a trusted CA is verified normally; a self-signed one is pinned on first use and its SHA-256 is printed — confirm it out-of-band.
+```bash
 # Check GitHub updates from CLI:
 ./dist/sandacquire-darwin-arm64 -check-update
 ```
+
+Disk and memory acquisition accept **device sources only** (block devices, `\\.\PhysicalDrive*`, volumes): the agent runs with elevated rights and refuses regular files.
 
 ### Windows (Run as Administrator)
 ```powershell

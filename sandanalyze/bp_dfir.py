@@ -53,8 +53,33 @@ def _decode_text_payload(raw: bytes) -> str:
     return sample.decode("utf-8", errors="replace")
 
 
+def _safe_download_name(raw: str, fallback: str = "file.bin") -> str:
+    """File name safe for disk and for a Content-Disposition header; the input comes from evidence."""
+    base = os.path.basename(str(raw or "").replace("\\", "/"))
+    name = secure_filename(base)
+    if not name:
+        ext = re.sub(r"[^a-z0-9]", "", os.path.splitext(base)[1].lower())[:8]
+        name = f"extracted.{ext or 'bin'}"
+    return name[:120]
+
+
 def create_dfir_blueprint(base_dir: str, manager: Any, annotations_store: Any) -> Blueprint:
     bp = Blueprint("dfir", __name__)
+
+    def _store_extracted(raw_name: str, raw: bytes) -> tuple[str, str]:
+        """Write an extracted artifact into the active workspace under a safe name that never replaces evidence."""
+        safe = _safe_download_name(raw_name, "extracted.bin")
+        os.makedirs(manager.uploads_dir, exist_ok=True)
+        dst = os.path.join(manager.uploads_dir, safe)
+        stem, ext = os.path.splitext(safe)
+        suffix = 1
+        while os.path.lexists(dst):
+            safe = f"{stem}_{suffix}{ext}"
+            dst = os.path.join(manager.uploads_dir, safe)
+            suffix += 1
+        with open(dst, "wb") as f:
+            f.write(raw)
+        return safe, dst
 
     # -----------------------------------------------------------------------
     # RAM Forensics 3.0
@@ -157,10 +182,7 @@ def create_dfir_blueprint(base_dir: str, manager: Any, annotations_store: Any) -
             base_raw = payload.get("base_va")
             base_va = int(str(base_raw), 0) if base_raw not in (None, "") else None
             out_name, raw, meta = dump_process_pe(path, offset=offset, name=name, base_va=base_va)
-            safe = os.path.basename(out_name)
-            dst = os.path.join(manager.uploads_dir, safe)
-            with open(dst, "wb") as f:
-                f.write(raw)
+            safe, _dst = _store_extracted(out_name, raw)
             return jsonify({"ok": True, "filename": safe, "meta": meta, "message": f"Reconstructed {safe} ({len(raw)} bytes, {meta['pages_mapped']}/{meta['pages_total']} pages)"})
         except FileNotFoundError:
             return jsonify({"error": "Sample not found"}), 404
@@ -238,7 +260,7 @@ def create_dfir_blueprint(base_dir: str, manager: Any, annotations_store: Any) -
                 return jsonify({"error": f"File '{base}' path was referenced in RAM metadata, but its binary/text pages are not resident in this memory dump."}), 404
 
             if request.args.get("download") == "1":
-                return Response(raw, mimetype="application/octet-stream", headers={"Content-Disposition": f'attachment; filename="{base}"'})
+                return send_file(io.BytesIO(raw), as_attachment=True, download_name=_safe_download_name(base, "artifact.bin"), mimetype="application/octet-stream")
 
             is_txt = _is_text_payload(base, raw)
             text_out = ""
@@ -304,9 +326,9 @@ def create_dfir_blueprint(base_dir: str, manager: Any, annotations_store: Any) -
             if not file_id:
                 return jsonify({"error": "Missing file_id"}), 400
             out_name, raw = extract_disk_file(path, partition_offset=part_off, file_id=file_id)
-            safe = os.path.basename(out_name) or "file.bin"
+            safe = _safe_download_name(out_name, "file.bin")
             if request.args.get("download") == "1":
-                return Response(raw, mimetype="application/octet-stream", headers={"Content-Disposition": f'attachment; filename="{safe}"'})
+                return send_file(io.BytesIO(raw), as_attachment=True, download_name=safe, mimetype="application/octet-stream")
             is_txt = _is_text_payload(safe, raw)
             return jsonify({
                 "ok": True,
@@ -335,10 +357,7 @@ def create_dfir_blueprint(base_dir: str, manager: Any, annotations_store: Any) -
             if not file_id:
                 return jsonify({"error": "Missing file_id"}), 400
             out_name, raw = extract_disk_file(path, partition_offset=part_off, file_id=file_id)
-            safe = os.path.basename(out_name)
-            dst = os.path.join(manager.uploads_dir, safe)
-            with open(dst, "wb") as f:
-                f.write(raw)
+            safe, _dst = _store_extracted(out_name, raw)
             return jsonify({"ok": True, "filename": safe, "size": len(raw), "message": f"Extracted {safe} ({len(raw)} bytes)"})
         except FileNotFoundError:
             return jsonify({"error": "Sample not found"}), 404
@@ -375,10 +394,7 @@ def create_dfir_blueprint(base_dir: str, manager: Any, annotations_store: Any) -
             if sz <= 0:
                 return jsonify({"error": "Invalid size"}), 400
             out_name, raw = extract_carved_file(path, offset=off, size=sz, suggested_name=sname)
-            safe = os.path.basename(out_name)
-            dst = os.path.join(manager.uploads_dir, safe)
-            with open(dst, "wb") as f:
-                f.write(raw)
+            safe, _dst = _store_extracted(out_name, raw)
             return jsonify({"ok": True, "filename": safe, "size": len(raw), "message": f"Carved {safe} ({len(raw)} bytes)"})
         except FileNotFoundError:
             return jsonify({"error": "Sample not found"}), 404
@@ -399,7 +415,7 @@ def create_dfir_blueprint(base_dir: str, manager: Any, annotations_store: Any) -
             if sz <= 0:
                 return jsonify({"error": "Invalid size"}), 400
             out_name, raw = extract_carved_file(path, offset=off, size=sz, suggested_name=sname)
-            return send_file(io.BytesIO(raw), as_attachment=True, download_name=os.path.basename(out_name), mimetype="application/octet-stream")
+            return send_file(io.BytesIO(raw), as_attachment=True, download_name=_safe_download_name(out_name, "carved.bin"), mimetype="application/octet-stream")
         except FileNotFoundError:
             return jsonify({"error": "Sample not found"}), 404
         except ValueError as exc:
@@ -478,6 +494,8 @@ def create_dfir_blueprint(base_dir: str, manager: Any, annotations_store: Any) -
             keylog = str(payload.get("keylog") or "")
             if not keylog.strip():
                 return jsonify({"error": "SSLKEYLOGFILE content ('keylog') is required"}), 400
+            if len(keylog) > 8 * 1024 * 1024:
+                return jsonify({"error": "SSLKEYLOGFILE content exceeds 8 MB"}), 413
             return jsonify(analyze_pcap_file(path, keylog_text=keylog))
         except FileNotFoundError:
             return jsonify({"error": "Sample not found"}), 404
@@ -508,10 +526,7 @@ def create_dfir_blueprint(base_dir: str, manager: Any, annotations_store: Any) -
             payload = request.get_json(silent=True) or {}
             idx = int(payload.get("index") or 0)
             out_name, raw = extract_pcap_object(path, index=idx)
-            safe = os.path.basename(out_name)
-            dst = os.path.join(manager.uploads_dir, safe)
-            with open(dst, "wb") as f:
-                f.write(raw)
+            safe, _dst = _store_extracted(out_name, raw)
             return jsonify({"ok": True, "filename": safe, "size": len(raw), "message": f"Extracted {safe} ({len(raw)} bytes)"})
         except FileNotFoundError:
             return jsonify({"error": "Sample not found"}), 404
@@ -546,10 +561,7 @@ def create_dfir_blueprint(base_dir: str, manager: Any, annotations_store: Any) -
             payload = request.get_json(silent=True) or {}
             idx = int(payload.get("index") or 0)
             out_name, raw = extract_document_artifact(path, index=idx)
-            safe = os.path.basename(out_name)
-            dst = os.path.join(manager.uploads_dir, safe)
-            with open(dst, "wb") as f:
-                f.write(raw)
+            safe, _dst = _store_extracted(out_name, raw)
             return jsonify({"ok": True, "filename": safe, "size": len(raw), "message": f"Extracted {safe} ({len(raw)} bytes)"})
         except FileNotFoundError:
             return jsonify({"error": "Sample not found"}), 404
@@ -579,10 +591,7 @@ def create_dfir_blueprint(base_dir: str, manager: Any, annotations_store: Any) -
             payload = request.get_json(silent=True) or {}
             idx = int(payload.get("index") or 0)
             out_name, raw = extract_firmware_section(path, index=idx)
-            safe = os.path.basename(out_name)
-            dst = os.path.join(manager.uploads_dir, safe)
-            with open(dst, "wb") as f:
-                f.write(raw)
+            safe, _dst = _store_extracted(out_name, raw)
             return jsonify({"ok": True, "filename": safe, "size": len(raw), "message": f"Extracted {safe} ({len(raw)} bytes)"})
         except FileNotFoundError:
             return jsonify({"error": "Sample not found"}), 404
@@ -615,10 +624,7 @@ def create_dfir_blueprint(base_dir: str, manager: Any, annotations_store: Any) -
             if not layer_path or not member:
                 return jsonify({"error": "Missing layer_path or member"}), 400
             out_name, raw = extract_docker_file(path, layer_path, member)
-            safe = os.path.basename(out_name)
-            dst = os.path.join(manager.uploads_dir, safe)
-            with open(dst, "wb") as f:
-                f.write(raw)
+            safe, _dst = _store_extracted(out_name, raw)
             return jsonify({"ok": True, "filename": safe, "size": len(raw), "message": f"Extracted {safe} ({len(raw)} bytes)"})
         except FileNotFoundError:
             return jsonify({"error": "Sample not found"}), 404
@@ -669,10 +675,7 @@ def create_dfir_blueprint(base_dir: str, manager: Any, annotations_store: Any) -
             if not member:
                 return jsonify({"error": "Missing member path"}), 400
             out_name, raw = extract_ufed_file(path, member)
-            safe = os.path.basename(out_name)
-            dst = os.path.join(manager.uploads_dir, safe)
-            with open(dst, "wb") as f:
-                f.write(raw)
+            safe, _dst = _store_extracted(out_name, raw)
             return jsonify({"ok": True, "filename": safe, "size": len(raw), "message": f"Extracted {safe} ({len(raw)} bytes)"})
         except FileNotFoundError:
             return jsonify({"error": "Sample not found"}), 404

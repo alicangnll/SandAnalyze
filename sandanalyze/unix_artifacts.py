@@ -20,6 +20,8 @@ import sqlite3
 import struct
 from typing import Any
 
+from sandanalyze.safe_io import open_readonly_sqlite
+
 
 _UTMP_TYPES = {
     0: "EMPTY",
@@ -68,7 +70,7 @@ def detect_unix_artifact(path: str, head: bytes | None = None) -> str | None:
         return "macos_codesign"
     if head.startswith(b"SQLite format 3\x00"):
         try:
-            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            con = open_readonly_sqlite(path, immutable=False)
             tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             con.close()
             if "access" in tables or "LSQuarantineEvent" in tables:
@@ -296,7 +298,7 @@ def _parse_macos_codesign(path: str) -> dict[str, Any]:
 # macOS SQLite Forensic DBs (TCC.db / QuarantineEventsV2)
 # ---------------------------------------------------------------------------
 def _parse_macos_sqlite(path: str) -> dict[str, Any]:
-    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    con = open_readonly_sqlite(path, immutable=False)
     tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
     entries: list[dict[str, Any]] = []
     anomalies: list[dict[str, str]] = []

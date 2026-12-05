@@ -139,6 +139,9 @@ func acquireDisk(opts AcquireOptions) (*AcquireManifest, error) {
 	if src == "" || src == "auto" {
 		src = `\\.\PhysicalDrive0`
 	}
+	if err := requireDiskSource(src); err != nil {
+		return nil, err
+	}
 	h, err := openRawHandle(src)
 	if err != nil {
 		return nil, fmt.Errorf("cannot open %s (run as Administrator): %w", src, err)
@@ -168,6 +171,9 @@ func acquireMemory(opts AcquireOptions) (*AcquireManifest, error) {
 		candidates = []string{`\\.\pmem`, `\\.\WinPmem`}
 	}
 	for _, c := range candidates {
+		if err := requireMemorySource(c); err != nil {
+			continue
+		}
 		h, err := openRawHandle(c)
 		if err == nil {
 			f := os.NewFile(uintptr(h), c)

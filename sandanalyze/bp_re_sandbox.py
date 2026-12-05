@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -36,6 +37,7 @@ def create_re_sandbox_blueprint(
     qdb_manager: Any,
     annotations_store: Any,
     mcp_server: Any,
+    case_manager: Any,
 ) -> Blueprint:
     bp = Blueprint("re_sandbox", __name__)
 
@@ -58,6 +60,11 @@ def create_re_sandbox_blueprint(
             return jsonify({"error": "Invalid filename"}), 400
         dst = os.path.join(manager.uploads_dir, filename)
         f.save(dst)
+        digest = hashlib.sha256()
+        with open(dst, "rb") as hf:
+            for block in iter(lambda: hf.read(1024 * 1024), b""):
+                digest.update(block)
+        case_manager.log_audit("sample_upload", f"file={filename} bytes={os.path.getsize(dst)} sha256={digest.hexdigest()}")
         return jsonify({"message": "Uploaded successfully", "filename": filename}), 201
 
     @bp.route("/api/samples/<path:filename>", methods=["DELETE"])
@@ -65,6 +72,7 @@ def create_re_sandbox_blueprint(
         try:
             path = manager.resolve_sample_path(filename)
             os.remove(path)
+            case_manager.log_audit("sample_delete", f"file={os.path.basename(path)}")
             return jsonify({"message": f"Deleted {os.path.basename(path)}"})
         except FileNotFoundError:
             return jsonify({"error": "Sample not found"}), 404
@@ -224,7 +232,9 @@ def create_re_sandbox_blueprint(
         try:
             path = manager.resolve_sample_path(filename)
             payload = request.get_json(silent=True) or {}
-            return jsonify(patch_binary(path, payload.get("patches") or [], manager.uploads_dir, out_filename=payload.get("output_name"))), 201
+            result = patch_binary(path, payload.get("patches") or [], manager.uploads_dir, out_filename=payload.get("output_name"))
+            case_manager.log_audit("binary_patch", f"source={os.path.basename(path)} patches={len(payload.get('patches') or [])} output={result.get('filename', '')}")
+            return jsonify(result), 201
         except FileNotFoundError:
             return jsonify({"error": "Sample not found"}), 404
         except ValueError as exc:
@@ -323,7 +333,9 @@ def create_re_sandbox_blueprint(
         if not payload.get("mode"):
             return jsonify({"error": "Missing 'mode'"}), 400
         try:
-            return jsonify(manager.start_job(payload).to_dict()), 201
+            job = manager.start_job(payload)
+            case_manager.log_audit("sandbox_job_start", f"job={job.id} mode={job.mode} target={job.target}")
+            return jsonify(job.to_dict()), 201
         except (FileNotFoundError, ValueError) as exc:
             return jsonify({"error": str(exc)}), 400
         except Exception as exc:
@@ -341,6 +353,7 @@ def create_re_sandbox_blueprint(
         job = manager.stop_job(job_id)
         if not job:
             return jsonify({"error": "Job not found"}), 404
+        case_manager.log_audit("sandbox_job_stop", f"job={job.id}")
         return jsonify(job.to_dict(include_logs=True))
 
     @bp.route("/api/jobs/<job_id>/report", methods=["GET"])
@@ -368,7 +381,9 @@ def create_re_sandbox_blueprint(
     def api_qdb_start_session():
         payload = request.get_json(silent=True) or {}
         try:
-            return jsonify(qdb_manager.start_session(payload).to_meta()), 201
+            sess = qdb_manager.start_session(payload, uploads_dir=manager.uploads_dir)
+            case_manager.log_audit("qdb_session_start", f"session={sess.id} target={sess.target} mode={sess.mode}")
+            return jsonify(sess.to_meta()), 201
         except (FileNotFoundError, ValueError) as exc:
             return jsonify({"error": str(exc)}), 400
         except Exception as exc:
@@ -405,6 +420,7 @@ def create_re_sandbox_blueprint(
         meta = qdb_manager.stop_session(session_id)
         if meta is None:
             return jsonify({"error": "Active QDB session not found"}), 404
+        case_manager.log_audit("qdb_session_stop", f"session={session_id}")
         return jsonify(meta)
 
     @bp.route("/api/qdb/sessions/<session_id>", methods=["DELETE"])

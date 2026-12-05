@@ -41,6 +41,52 @@ def _is_yara_file(name: str) -> bool:
     return name.lower().endswith(YARA_EXTS) and not os.path.basename(name).startswith(".")
 
 
+_MAX_EXTRACTED_BYTES = 512 * 1024 * 1024  # total uncompressed output of one imported archive
+_MAX_ARCHIVE_MEMBERS = 20000
+_MAX_ARCHIVE_DOWNLOAD = 150 * 1024 * 1024
+
+
+def _is_within(base: str, target: str) -> bool:
+    """True only when `target` is inside `base` (separator-aware, symlink-resolved)."""
+    base_real = os.path.realpath(base)
+    try:
+        return os.path.commonpath([base_real, os.path.realpath(target)]) == base_real
+    except ValueError:
+        return False
+
+
+class _ExtractionBudget:
+    """Caps the uncompressed output of an archive while it is being extracted."""
+
+    def __init__(self) -> None:
+        self.bytes_left = _MAX_EXTRACTED_BYTES
+        self.members_left = _MAX_ARCHIVE_MEMBERS
+
+    def member(self) -> None:
+        self.members_left -= 1
+        if self.members_left < 0:
+            raise ValueError(f"Archive has more than {_MAX_ARCHIVE_MEMBERS} members")
+
+    def copy(self, src_f: Any, dst_f: Any) -> None:
+        while True:
+            chunk = src_f.read(1024 * 1024)
+            if not chunk:
+                return
+            self.bytes_left -= len(chunk)
+            if self.bytes_left < 0:
+                raise ValueError(f"Archive expands beyond {_MAX_EXTRACTED_BYTES // (1024 * 1024)} MB")
+            dst_f.write(chunk)
+
+
+def _sanitize_name(name: str) -> str:
+    clean = re.sub(r"[^a-zA-Z0-9._-]+", "_", name).strip("._")
+    return clean or f"rules_{int(time.time())}"
+
+
+def _is_yara_file(name: str) -> bool:
+    return name.lower().endswith(YARA_EXTS) and not os.path.basename(name).startswith(".")
+
+
 def _collect_yara_files(src_dir: str, dst_dir: str) -> int:
     """Copy only .yar/.yara files from extracted temp dir into dst_dir safely."""
     os.makedirs(dst_dir, exist_ok=True)
@@ -55,7 +101,7 @@ def _collect_yara_files(src_dir: str, dst_dir: str) -> int:
             parts = [p for p in rel.replace("\\", "/").split("/") if p and p not in (".", "..")]
             safe_rel = os.path.join(*parts) if parts else fname
             dst = os.path.abspath(os.path.join(dst_dir, safe_rel))
-            if not dst.startswith(os.path.abspath(dst_dir)):
+            if not _is_within(dst_dir, dst):
                 continue
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copy2(src, dst)
@@ -63,68 +109,97 @@ def _collect_yara_files(src_dir: str, dst_dir: str) -> int:
     return count
 
 
+def _run_extractor_capped(cmd: list[str], tmp_dir: str) -> bool:
+    """Run an external extractor and kill it if it writes past the extraction budget."""
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    deadline = time.monotonic() + 120
+    while proc.poll() is None:
+        if time.monotonic() > deadline:
+            proc.kill()
+            raise RuntimeError("Archive extraction timed out")
+        total = 0
+        members = 0
+        for root, _dirs, files in os.walk(tmp_dir):
+            for fname in files:
+                members += 1
+                try:
+                    total += os.lstat(os.path.join(root, fname)).st_size
+                except OSError:
+                    pass
+        if total > _MAX_EXTRACTED_BYTES or members > _MAX_ARCHIVE_MEMBERS:
+            proc.kill()
+            proc.wait(timeout=10)
+            raise ValueError(f"Archive expands beyond the extraction limit ({_MAX_EXTRACTED_BYTES // (1024 * 1024)} MB)")
+        time.sleep(0.5)
+    return proc.returncode == 0
+
+
 def _extract_archive_to_temp(archive_path: str, filename: str, tmp_dir: str) -> None:
     low = filename.lower()
+    budget = _ExtractionBudget()
 
     if low.endswith(".zip"):
         with zipfile.ZipFile(archive_path, "r") as zf:
-            for member in zf.infolist():
+            members = zf.infolist()
+            if len(members) > _MAX_ARCHIVE_MEMBERS:
+                raise ValueError(f"Archive has more than {_MAX_ARCHIVE_MEMBERS} members")
+            for member in members:
                 if member.is_dir():
                     continue
+                budget.member()
                 target = os.path.abspath(os.path.join(tmp_dir, member.filename))
-                if not target.startswith(os.path.abspath(tmp_dir)):
+                if not _is_within(tmp_dir, target):
                     continue
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 with zf.open(member) as src_f, open(target, "wb") as dst_f:
-                    shutil.copyfileobj(src_f, dst_f)
+                    budget.copy(src_f, dst_f)
         return
 
     if low.endswith((".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.bz", ".tar.xz", ".tar")):
         with tarfile.open(archive_path, "r:*") as tf:
-            for member in tf.getmembers():
+            while True:
+                try:
+                    member = tf.next()
+                except (tarfile.ReadError, EOFError, OSError):
+                    break
+                if member is None:
+                    break
+                budget.member()
                 if not member.isfile():
                     continue
                 target = os.path.abspath(os.path.join(tmp_dir, member.name))
-                if not target.startswith(os.path.abspath(tmp_dir)):
+                if not _is_within(tmp_dir, target):
                     continue
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 extracted = tf.extractfile(member)
                 if extracted is not None:
                     with extracted, open(target, "wb") as dst_f:
-                        shutil.copyfileobj(extracted, dst_f)
+                        budget.copy(extracted, dst_f)
         return
 
     if low.endswith(".7z"):
-        try:
-            import py7zr  # type: ignore
-
-            with py7zr.SevenZipFile(archive_path, mode="r") as z:
-                z.extractall(path=tmp_dir)
-            return
-        except ImportError:
-            pass
-
         for cmd in (
-            ["7z", "x", "-y", f"-o{tmp_dir}", archive_path],
-            ["7zz", "x", "-y", f"-o{tmp_dir}", archive_path],
+            ["7z", "x", "-y", f"-o{tmp_dir}", "--", archive_path],
+            ["7zz", "x", "-y", f"-o{tmp_dir}", "--", archive_path],
             ["tar", "-xf", archive_path, "-C", tmp_dir],
         ):
             if shutil.which(cmd[0]):
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-                if res.returncode == 0:
+                if _run_extractor_capped(cmd, tmp_dir):
                     return
-        raise RuntimeError("Cannot extract .7z archive: install 7z (p7zip) or py7zr.")
+        raise RuntimeError("Cannot extract .7z archive: install 7z (p7zip).")
 
     if low.endswith(".rar"):
         for cmd in (
             ["unrar", "x", "-o+", archive_path, tmp_dir + os.sep],
             ["unar", "-f", "-o", tmp_dir, archive_path],
-            ["7z", "x", "-y", f"-o{tmp_dir}", archive_path],
+            ["7z", "x", "-y", f"-o{tmp_dir}", "--", archive_path],
             ["tar", "-xf", archive_path, "-C", tmp_dir],
         ):
             if shutil.which(cmd[0]):
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-                if res.returncode == 0:
+                if _run_extractor_capped(cmd, tmp_dir):
                     return
         raise RuntimeError("Cannot extract .rar archive: install unrar, unar, or 7z.")
 
@@ -298,13 +373,40 @@ class YaraManager:
         raise ValueError("Unsupported file type. Supported: .yar, .yara, .zip, .tar.gz, .tar.bz2, .7z, .rar")
 
     def fetch_from_url(self, url: str) -> dict[str, Any]:
-        parsed = urllib.parse.urlparse(url.strip())
-        if parsed.scheme not in ("http", "https"):
-            raise ValueError("URL must start with http:// or https://")
+        """Download a rule archive from a public HTTPS host only (no private/loopback targets, no blind redirects)."""
+        import ipaddress
+        import socket
 
-        fname = os.path.basename(parsed.path) or "yara_rules.zip"
-        resp = requests.get(url.strip(), timeout=45, stream=True)
+        current = url.strip()
+        resp = None
+        for _hop in range(4):
+            parsed = urllib.parse.urlparse(current)
+            host = parsed.hostname or ""
+            if parsed.scheme != "https" or not host or parsed.username or parsed.password:
+                raise ValueError("URL must be a public https:// address without embedded credentials")
+            try:
+                infos = socket.getaddrinfo(host, parsed.port or 443, proto=socket.IPPROTO_TCP)
+            except OSError as exc:
+                raise ValueError(f"Cannot resolve {host}: {exc.__class__.__name__}") from None
+            for info in infos:
+                ip = ipaddress.ip_address(info[4][0])
+                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+                    raise ValueError("Refusing to fetch from a private, loopback or link-local address")
+            if resp is not None:
+                resp.close()
+            resp = requests.get(current, timeout=45, stream=True, allow_redirects=False)
+            if resp.is_redirect or resp.is_permanent_redirect:
+                nxt = resp.headers.get("Location", "")
+                resp.close()
+                resp = None
+                current = urllib.parse.urljoin(current, nxt)
+                continue
+            break
+        if resp is None:
+            raise ValueError("Too many redirects")
+
         resp.raise_for_status()
+        fname = os.path.basename(urllib.parse.urlparse(current).path) or "yara_rules.zip"
 
         # Infer filename from Content-Disposition if needed
         cd = resp.headers.get("Content-Disposition", "")
@@ -318,15 +420,18 @@ class YaraManager:
             with open(dl_path, "wb") as f:
                 for chunk in resp.iter_content(chunk_size=65536):
                     total += len(chunk)
-                    if total > 150 * 1024 * 1024:
-                        raise ValueError("Remote archive exceeds 150 MB limit.")
+                    if total > _MAX_ARCHIVE_DOWNLOAD:
+                        raise ValueError(f"Remote archive exceeds {_MAX_ARCHIVE_DOWNLOAD // (1024 * 1024)} MB limit.")
                     f.write(chunk)
             return self.import_file(dl_path, fname)
 
     def delete_rule(self, rel_path: str) -> bool:
         full = os.path.abspath(os.path.join(self.yara_dir, rel_path))
-        if not full.startswith(os.path.abspath(self.yara_dir)) or full == os.path.abspath(self.yara_dir):
+        if full == os.path.abspath(self.yara_dir) or not _is_within(self.yara_dir, full):
             raise ValueError("Invalid rule path")
+        if os.path.islink(full):
+            os.remove(full)
+            return True
         if os.path.isfile(full):
             os.remove(full)
             return True

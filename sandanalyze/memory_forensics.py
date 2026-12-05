@@ -64,6 +64,7 @@ _PERSIST_RE = re.compile(
     r"[^\x00\r\n]{0,40}(?:CurrentVersion\\Run(?:Once)?|CurrentControlSet\\Services\\[A-Za-z0-9_\-.]{2,40}|Winlogon\\(?:Shell|Userinit))[^\x00\r\n]{0,60}",
     re.I,
 )
+_MAX_INDICATORS = 5000  # per indicator type: a string-dense dump must not grow sets without bound
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]{2,40}@[A-Za-z0-9][A-Za-z0-9.-]{1,38}\.[A-Za-z]{2,10}\b")
 _HTTP_REQ_RE = re.compile(
     rb"(GET|POST|HEAD|PUT|DELETE|CONNECT|OPTIONS) ([^\r\n\x00 ]{1,180}) HTTP/1\.[01]\r\n((?:[\x20-\x7e\t]{2,200}\r\n){1,12})"
@@ -1098,14 +1099,18 @@ def _scan_process_malfind(
             f.seek(pml4_base)
             pml4 = struct.unpack("<256Q", f.read(2048))  # Lower half = user space
             pages_checked = 0
+            table_reads = 0  # page-table reads have their own budget: cycling entries must not loop
+            seen_tables: set[int] = set()
             for i4, e4 in enumerate(pml4):
                 if len(hits) >= max_hits or pages_checked > 40000:
                     break
                 if not (e4 & 1) or not (e4 & 4):
                     continue
                 pdpt_base = e4 & 0xFFFFFFFFF000
-                if pdpt_base + 0x1000 > file_size:
+                if pdpt_base + 0x1000 > file_size or table_reads >= 20000 or pdpt_base in seen_tables:
                     continue
+                seen_tables.add(pdpt_base)
+                table_reads += 1
                 f.seek(pdpt_base)
                 pdpt = struct.unpack("<512Q", f.read(4096))
                 for i3, e3 in enumerate(pdpt):
@@ -1114,8 +1119,10 @@ def _scan_process_malfind(
                     if not (e3 & 1) or not (e3 & 4) or (e3 & 0x80):
                         continue
                     pd_base = e3 & 0xFFFFFFFFF000
-                    if pd_base + 0x1000 > file_size:
+                    if pd_base + 0x1000 > file_size or table_reads >= 20000 or pd_base in seen_tables:
                         continue
+                    seen_tables.add(pd_base)
+                    table_reads += 1
                     f.seek(pd_base)
                     pd = struct.unpack("<512Q", f.read(4096))
                     for i2, e2 in enumerate(pd):
@@ -1124,8 +1131,10 @@ def _scan_process_malfind(
                         if not (e2 & 1) or not (e2 & 4) or (e2 & 0x80):
                             continue
                         pt_base = e2 & 0xFFFFFFFFF000
-                        if pt_base + 0x1000 > file_size:
+                        if pt_base + 0x1000 > file_size or table_reads >= 20000 or pt_base in seen_tables:
                             continue
+                        seen_tables.add(pt_base)
+                        table_reads += 1
                         f.seek(pt_base)
                         pt = struct.unpack("<512Q", f.read(4096))
                         for i1, e1 in enumerate(pt):
@@ -1345,25 +1354,29 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
         for u in _URL_RE.findall(txt):
             clean = u.rstrip(".,;:)]}'\"\\")
             if len(clean) >= 8:
-                urls.add(clean)
+                if len(urls) < _MAX_INDICATORS:
+                    urls.add(clean)
                 _add_endpoint(clean, "URL", off, txt)
                 try:
                     h = (urlparse(clean).hostname or "").strip().lower()
                     if h and "." in h and not _IP_PORT_RE.fullmatch(h):
-                        domains.add(h)
+                        if len(domains) < _MAX_INDICATORS:
+                            domains.add(h)
                         _add_endpoint(h, "DOMAIN", off, txt)
                 except Exception:
                     pass
         for on in _ONION_RE.findall(txt):
             on_l = on.lower()
-            onions.add(on_l)
+            if len(onions) < _MAX_INDICATORS:
+                onions.add(on_l)
             _add_endpoint(on_l, "TOR_ONION", off, txt)
         for m_ip in _IP_PORT_RE.finditer(txt):
             ip, port = m_ip.group(1), m_ip.group(2)
             parts = ip.split(".")
             if parts[0] in ("0", "255") or ip.startswith(("127.", "2.5.", "1.2.", "1.3.", "2.16.")) or (parts[1] == "0" and parts[2] == "0" and parts[3] == "0"):
                 continue
-            ips.add(ip)
+            if len(ips) < _MAX_INDICATORS:
+                ips.add(ip)
             ip_scope, _ = _classify_ip_scope(ip)
             _add_endpoint(ip, "PRIVATE_IP" if ip_scope == "Private LAN" else "PUBLIC_IP", off + m_ip.start(), txt)
             if port and int(port) <= 65535 and len(sockets) < 60:
@@ -1438,24 +1451,27 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
                             "kind": dkind,
                         }
                     )
+        # The key regex is expensive: only strings mentioning one of its literal anchors can match.
         if len(persistence) < 40:
-            for m_p in _PERSIST_RE.finditer(txt):
-                pk = m_p.group(0).strip()[:140]
-                persistence.add(pk)
-                if pk.lower() not in seen_pers:
-                    seen_pers.add(pk.lower())
-                    p_cat, p_mitre, p_purp, p_risk = _classify_persistence_key(pk)
-                    persistence_entries.append(
-                        {
-                            "key": pk,
-                            "category": p_cat,
-                            "mitre": p_mitre,
-                            "purpose": p_purp,
-                            "risk": p_risk,
-                            "offset": f"0x{off + m_p.start():x}",
-                            "offset_int": off + m_p.start(),
-                        }
-                    )
+            low_txt = txt.lower()
+            if "currentversion\\run" in low_txt or "currentcontrolset\\services\\" in low_txt or "winlogon\\" in low_txt:
+                for m_p in _PERSIST_RE.finditer(txt):
+                    pk = m_p.group(0).strip()[:140]
+                    persistence.add(pk)
+                    if pk.lower() not in seen_pers:
+                        seen_pers.add(pk.lower())
+                        p_cat, p_mitre, p_purp, p_risk = _classify_persistence_key(pk)
+                        persistence_entries.append(
+                            {
+                                "key": pk,
+                                "category": p_cat,
+                                "mitre": p_mitre,
+                                "purpose": p_purp,
+                                "risk": p_risk,
+                                "offset": f"0x{off + m_p.start():x}",
+                                "offset_int": off + m_p.start(),
+                            }
+                        )
         if "@" in txt and len(emails) < 40:
             for m_em in _EMAIL_RE.finditer(txt):
                 me = m_em.group(0)
@@ -1863,7 +1879,8 @@ def _analyze_memory_image_uncached(path: str, max_scan_mb: int = 64) -> dict[str
                 dec_chunk = chunk.decode("latin-1", errors="ignore")
                 for m_on in _ONION_RE.finditer(dec_chunk):
                     on_l = m_on.group(0).lower()
-                    onions.add(on_l)
+                    if len(onions) < _MAX_INDICATORS:
+                        onions.add(on_l)
                     s0 = max(0, m_on.start() - 32)
                     s1 = min(len(dec_chunk), m_on.end() + 48)
                     ctx_s = "".join(ch if 32 <= ord(ch) < 127 else " " for ch in dec_chunk[s0:s1]).strip()

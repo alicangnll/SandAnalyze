@@ -23,6 +23,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -146,6 +147,9 @@ func (p *peerServer) recordAuthFailure(remoteAddr string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.authFails == nil {
+		p.authFails = map[string]*authFailState{}
+	}
+	if len(p.authFails) > 10000 { // bounded memory under distributed guessing
 		p.authFails = map[string]*authFailState{}
 	}
 	st := p.authFails[ip]
@@ -412,7 +416,7 @@ func (p *peerServer) Start(listenAddr, keyHex, allowedSpec string, idleTTLMin in
 
 	p.registerRoutes(mux)
 
-	srv := &http.Server{Handler: mux}
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	p.mu.Lock()
 	p.srv = srv
 	p.mu.Unlock()
@@ -894,7 +898,33 @@ func saveEnrolledCreds(c EnrolledCreds) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(credsFileName, b, 0o600)
+	// Write through a fresh 0600 temp file and rename it over the target: an attacker-placed
+	// symlink at the destination is replaced, never followed, and a crash leaves no partial file.
+	dir := filepath.Dir(credsFileName)
+	tmp, err := os.CreateTemp(dir, ".sandacquire_keys-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	if err := os.Chmod(tmpName, 0o600); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, credsFileName); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	_ = os.Chmod(credsFileName, 0o600)
+	return nil
 }
 
 // enrollWithServer performs automatic agent enrollment: sends short token,
@@ -904,22 +934,21 @@ func enrollWithServer(serverURL, enrollToken string) (EnrolledCreds, error) {
 	if base == "" {
 		return EnrolledCreds{}, fmt.Errorf("server URL is required for enrollment")
 	}
+	base, err := requireSecureServerURL(base)
+	if err != nil {
+		return EnrolledCreds{}, err
+	}
+	// Re-enrolling against the same host keeps the pin that was confirmed before, so a certificate
+	// swap cannot redirect an already-paired agent to another server.
+	var mu sync.Mutex
+	pinned := ""
+	if prev, perr := loadEnrolledCreds(); perr == nil && sameHost(prev.ServerURL, base) {
+		pinned = strings.ToLower(strings.TrimSpace(prev.ServerTLSFP))
+	}
 	var capturedFP string
 	client := &http.Client{
-		Timeout: 15 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{
-				MinVersion:         tls.VersionTLS12,
-				InsecureSkipVerify: true,
-				VerifyConnection: func(cs tls.ConnectionState) error {
-					if len(cs.PeerCertificates) > 0 {
-						sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
-						capturedFP = hex.EncodeToString(sum[:])
-					}
-					return nil
-				},
-			},
-		},
+		Timeout:   15 * time.Second,
+		Transport: serverTransport(func() string { return pinned }, func(fp string) { mu.Lock(); capturedFP = fp; mu.Unlock() }),
 	}
 
 	host, _ := os.Hostname()
@@ -956,16 +985,30 @@ func enrollWithServer(serverURL, enrollToken string) (EnrolledCreds, error) {
 	if res.PollInterval < 1 {
 		res.PollInterval = 3
 	}
+	mu.Lock()
+	pin := capturedFP
+	mu.Unlock()
+	if pin != "" {
+		fmt.Fprintf(os.Stderr, "[!] Server certificate is not signed by a trusted CA; pinning SHA-256=%s (first use). Verify it out-of-band.\n", pin)
+	}
 	creds := EnrolledCreds{
 		AgentID:      res.AgentID,
 		ServerURL:    base,
 		KeyHex:       res.KeyHex,
-		ServerTLSFP:  capturedFP,
+		ServerTLSFP:  pin,
 		PollInterval: res.PollInterval,
 		EnrolledUTC:  time.Now().UTC().Format(time.RFC3339),
 	}
-	_ = saveEnrolledCreds(creds)
+	if err := saveEnrolledCreds(creds); err != nil {
+		fmt.Fprintf(os.Stderr, "[!] Could not persist enrollment credentials: %v\n", err)
+	}
 	return creds, nil
+}
+
+func sameHost(a, b string) bool {
+	ua, ea := url.Parse(strings.TrimRight(a, "/"))
+	ub, eb := url.Parse(strings.TrimRight(b, "/"))
+	return ea == nil && eb == nil && strings.EqualFold(ua.Host, ub.Host)
 }
 
 func runReverseConnect(serverURL, keyHex, enrollToken string, intervalSec int) error {
@@ -1015,25 +1058,22 @@ func runReverseLoop(creds EnrolledCreds, stopCh chan struct{}) error {
 	if err != nil || len(key) != 32 {
 		return fmt.Errorf("invalid AES-256-GCM key length")
 	}
+	// Every connection is checked: CA-valid chain, or the pinned leaf, or (manual -connect-key
+	// mode without a stored pin) the first leaf seen, which is then pinned for the whole session.
+	var pinMu sync.Mutex
 	pinnedFP := strings.ToLower(strings.TrimSpace(creds.ServerTLSFP))
 	client := &http.Client{
 		Timeout: 120 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{
-				MinVersion:         tls.VersionTLS12,
-				InsecureSkipVerify: true,
-				VerifyConnection: func(cs tls.ConnectionState) error {
-					if pinnedFP != "" && len(cs.PeerCertificates) > 0 {
-						sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
-						got := hex.EncodeToString(sum[:])
-						if got != pinnedFP {
-							return fmt.Errorf("server TLS fingerprint mismatch: expected %s got %s", pinnedFP[:16], got[:16])
-						}
-					}
-					return nil
-				},
-			},
-		},
+		Transport: serverTransport(func() string {
+			pinMu.Lock()
+			defer pinMu.Unlock()
+			return pinnedFP
+		}, func(fp string) {
+			pinMu.Lock()
+			pinnedFP = fp
+			pinMu.Unlock()
+			fmt.Fprintf(os.Stderr, "[!] Server certificate is not signed by a trusted CA; pinning SHA-256=%s for this session (first use). Verify it out-of-band.\n", fp)
+		}),
 	}
 
 	postEncrypted := func(path string, obj any) ([]byte, error) {

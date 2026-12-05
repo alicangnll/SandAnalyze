@@ -174,6 +174,41 @@ ANALYSIS_PROFILES = [
 ]
 
 
+# Client-supplied job settings; anything else in the request body is dropped before it reaches the worker.
+_CLIENT_JOB_KEYS = frozenset({
+    "mode", "arch", "debugger", "verbose", "timeout", "argv", "shellcode_hex", "target_os",
+    "patch_target", "patch_hex", "patch_addr", "mem_snapshot", "max_api_count", "hook_getprocaddress",
+    "drive_id", "capture_telemetry", "api_hammering", "anti_analysis_bypass",
+})
+_MIN_JOB_TIMEOUT_MS = 1000
+_MAX_JOB_TIMEOUT_MS = 30 * 60 * 1000
+
+
+def _clamp_job_timeout(value: Any) -> int:
+    """A request may lengthen or shorten the emulation timeout within sane bounds, never disable it."""
+    try:
+        timeout_ms = int(value or 0)
+    except (TypeError, ValueError):
+        timeout_ms = 0
+    if timeout_ms <= 0:  # unset, zero or negative: the default applies
+        timeout_ms = 5 * 60 * 1000
+    return max(_MIN_JOB_TIMEOUT_MS, min(timeout_ms, _MAX_JOB_TIMEOUT_MS))
+
+
+def _job_wall_limit(timeout_ms: int) -> float:
+    max_wall = max(60, int(os.environ.get("SANDANALYZE_JOB_MAX_SECONDS", str(_MAX_JOB_TIMEOUT_MS // 1000))))
+    return float(max(60, min(timeout_ms // 1000, max_wall)))
+
+
+def worker_environment() -> dict[str, str]:
+    """Minimal environment for emulation workers: no provider keys, tokens or other server secrets."""
+    keep = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TERM", "SYSTEMROOT", "WINDIR")
+    env = {key: value for key, value in os.environ.items() if key.upper() in keep}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONUNBUFFERED"] = "1"
+    return env
+
+
 @dataclass
 class SandboxJob:
     id: str
@@ -265,7 +300,7 @@ class SandboxManager:
     def resolve_sample_path(self, filename: str) -> str:
         safe_name = os.path.basename(filename)
         full = os.path.abspath(os.path.join(self.uploads_dir, safe_name))
-        if not full.startswith(os.path.abspath(self.uploads_dir)):
+        if os.path.dirname(full) != os.path.abspath(self.uploads_dir):
             raise ValueError("Invalid filename")
         if not os.path.isfile(full):
             raise FileNotFoundError(f"Sample not found: {safe_name}")
@@ -286,10 +321,15 @@ class SandboxManager:
         debugger = "none" if engine == "reverseeasy" else config.get("debugger", "nodebug")
         report_path = os.path.join(self.reports_dir, f"{job_id}.json")
 
-        worker_cfg = dict(config)
+        # Only these keys may come from the client. Paths (sample, rootfs, report) are always
+        # decided by the server, so a request can never point the emulated sample at another
+        # directory.
+        worker_cfg = {key: config[key] for key in _CLIENT_JOB_KEYS if key in config}
         worker_cfg["engine"] = engine
         worker_cfg["rootfs_base"] = self.rootfs_dir
         worker_cfg["report_path"] = report_path
+        timeout_ms = _clamp_job_timeout(worker_cfg.get("timeout"))
+        worker_cfg["timeout"] = timeout_ms
 
         if mode not in ("shellcode", "reverseeasy_shellcode"):
             sample_name = config.get("filename", "")
@@ -316,15 +356,38 @@ class SandboxManager:
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
+            env=worker_environment(),
         )
         job._process = proc
 
         with self._lock:
+            self._prune_jobs()
             self._jobs[job_id] = job
 
         reader = threading.Thread(target=self._stream_output, args=(job, proc), daemon=True)
         reader.start()
+        # Emulation must never hang a job slot: a wall-clock limit applies even when the client
+        # asked for no emulation timeout.
+        deadline = _job_wall_limit(timeout_ms)
+        threading.Thread(target=self._watchdog, args=(job, proc, deadline), daemon=True).start()
         return job
+
+    def _watchdog(self, job: SandboxJob, proc: subprocess.Popen[str], deadline_s: float) -> None:
+        start = time.monotonic()
+        while proc.poll() is None:
+            if time.monotonic() - start > deadline_s:
+                with self._lock:
+                    job.status = "stopped"
+                    job.logs.append(f"[!] Job exceeded the {int(deadline_s)} s wall-clock limit and was terminated.")
+                self.stop_job(job.id)
+                return
+            time.sleep(1)
+
+    def _prune_jobs(self, keep: int = 200) -> None:
+        """Bound memory: only the most recent finished jobs (and their logs) are remembered."""
+        finished = sorted((j for j in self._jobs.values() if j.status in ("completed", "failed", "stopped")), key=lambda j: j.created_at)
+        for job in finished[: max(0, len(finished) - keep)]:
+            self._jobs.pop(job.id, None)
 
     def _stream_output(self, job: SandboxJob, proc: subprocess.Popen[str]) -> None:
         try:

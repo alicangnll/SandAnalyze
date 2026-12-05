@@ -38,10 +38,11 @@ MKDIR "%QL_WINDIR64%\Temp"
 
 :: Generate emulated Windows registry (requires Administrator privileges)
 REG SAVE HKLM\SYSTEM %QL_REGDIR64%\SYSTEM /Y
-REG SAVE HKLM\SECURITY %QL_REGDIR64%\SECURITY /Y
+:: HKLM\SECURITY and HKLM\SAM are deliberately NOT exported: they hold password hashes and LSA
+:: secrets of the collection host and would end up inside the emulation rootfs / Docker image.
+:: Emulation does not need them; use examples\scripts\generate_windows_registry.py for synthetic hives.
 REG SAVE HKLM\SOFTWARE %QL_REGDIR64%\SOFTWARE /Y
 REG SAVE HKLM\HARDWARE %QL_REGDIR64%\HARDWARE /Y
-REG SAVE HKLM\SAM %QL_REGDIR64%\SAM /Y
 COPY /B /Y C:\Users\Default\NTUSER.DAT "%QL_REGDIR64%\NTUSER.DAT"
 
 :: Duplicate generated registry

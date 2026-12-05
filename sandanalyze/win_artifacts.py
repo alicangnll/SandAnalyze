@@ -290,7 +290,13 @@ def _parse_regf_hive(path: str, max_keys: int = 400) -> dict[str, Any]:
             raw_val,
         )
 
+    list_visited: set[int] = set()
+
     def _iter_subkeys(list_off: int) -> list[int]:
+        # Index records can point at each other: visit each list cell once and bound the total work.
+        if list_off in list_visited or len(list_visited) > 4096:
+            return []
+        list_visited.add(list_off)
         cell = _read_cell(list_off)
         if not cell or len(cell) < 4:
             return []
@@ -829,6 +835,9 @@ def _parse_usn_journal(path: str, max_records: int = 500) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # 7. Windows JumpLists (.automaticDestinations-ms OLE2 & .customDestinations-ms)
 # ---------------------------------------------------------------------------
+_MAX_OLE2_STREAM_BYTES = 32 * 1024 * 1024  # combined size of the streams recovered from one compound file
+
+
 def _read_ole2_streams(data: bytes) -> dict[str, bytes]:
     """Minimal pure-Python OLE2 Compound File Binary Format stream extractor."""
     streams: dict[str, bytes] = {}
@@ -884,9 +893,14 @@ def _read_ole2_streams(data: bytes) -> dict[str, bytes]:
         elif etype == 2:
             entries.append((name, s_sid, s_sz, etype))
 
-    for name, s_sid, s_sz, _et in entries:
-        if s_sz == 0 or s_sz > 4 * 1024 * 1024:
+    # Directory entries can all point at the same sectors: cap the combined output and read each chain once.
+    budget = _MAX_OLE2_STREAM_BYTES
+    seen_chains: set[tuple[int, int]] = set()
+    for name, s_sid, s_sz, _et in entries[:4096]:
+        if s_sz == 0 or s_sz > 4 * 1024 * 1024 or (s_sid, s_sz) in seen_chains or s_sz > budget:
             continue
+        budget -= s_sz
+        seen_chains.add((s_sid, s_sz))
         if s_sz < mini_cutoff and mini_stream:
             out = bytearray()
             cur = s_sid

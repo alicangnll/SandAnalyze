@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from typing import Any
 
 import requests
@@ -245,7 +246,7 @@ def list_provider_models(provider_id: str) -> dict[str, Any]:
                 if isinstance(item, dict) and item.get("id"):
                     models.append(str(item["id"]))
         elif proto == "gemini":
-            resp = requests.get(f"{base_url}/models", params={"key": api_key}, timeout=6)
+            resp = requests.get(f"{base_url}/models", headers={"x-goog-api-key": api_key}, timeout=6)
             resp.raise_for_status()
             for item in resp.json().get("models", []):
                 if not isinstance(item, dict):
@@ -284,7 +285,7 @@ def list_provider_models(provider_id: str) -> dict[str, Any]:
             "provider": pid,
             "models": [default_model] if default_model else [],
             "default_model": default_model,
-            "error": str(exc),
+            "error": _redact(exc),
         }
 
     unique_models = sorted(dict.fromkeys(models))
@@ -333,7 +334,71 @@ def _mcp_tools_to_gemini(mcp_tools: list[dict[str, Any]]) -> list[dict[str, Any]
     return [{"functionDeclarations": decls}]
 
 
-def _exec_mcp_tool(mcp: SandAnalyzeMCP, name: str, args: dict[str, Any]) -> tuple[str, bool]:
+_MAX_TOOL_STEPS = 12  # model <-> tool round trips per chat turn
+_MAX_TOOL_CALLS_PER_STEP = 8
+_MAX_CHAT_SECONDS = 300
+_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,120}$")
+_STEP_LIMIT_NOTE = (
+    "\n\n*[Stopped at the tool-call limit (12 steps / 5 min) to bound cost. "
+    "Reply 'continue' / 'devam' to carry on.]*"
+)
+
+# Tools that change state beyond the chat itself: remote endpoints, jobs, debugger sessions, the
+# active case, annotations and evidence files. The model may only call them when the analyst
+# allowed effectful tools for that request, so an instruction hidden inside a sample (prompt
+# injection) cannot trigger them on its own.
+EFFECTFUL_TOOLS = frozenset({
+    "manage_cases", "patch_binary", "peer_acquire", "run_sandbox",
+    "qdb_start_session", "qdb_send_command", "qdb_stop_session", "set_annotations",
+    "generate_structural_yara", "unpack_or_carve", "extract_artifact", "extract_carved_file",
+    "extract_disk_file", "extract_docker_file", "extract_firmware_section", "extract_memory_module",
+    "dump_memory_process_pe",
+})
+
+
+class _ChatBudget:
+    """Bounds one chat turn: number of model/tool round trips and total wall-clock time."""
+
+    def __init__(self) -> None:
+        self.steps = 0
+        self.deadline = time.monotonic() + _MAX_CHAT_SECONDS
+
+    def exhausted(self) -> bool:
+        self.steps += 1
+        return self.steps > _MAX_TOOL_STEPS or time.monotonic() > self.deadline
+
+
+def _check_model(model: str) -> str:
+    if not _MODEL_ID_RE.fullmatch(model):
+        raise ValueError("Invalid model id (letters, digits, '.', '_', ':', '-' only)")
+    return model
+
+
+def _redact(text: Any) -> str:
+    """Strip provider API keys from text before it reaches the client."""
+    out = str(text)
+    secrets: set[str] = set()
+    for meta in _all_providers().values():
+        for env_name in (meta.get("key_env"), meta.get("alt_key_env")):
+            value = (os.environ.get(env_name or "") or "").strip()
+            if len(value) >= 8:
+                secrets.add(value)
+    for value in sorted(secrets, key=len, reverse=True):
+        out = out.replace(value, "***redacted***")
+    out = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{8,}", r"\1***redacted***", out)
+    out = re.sub(r"(?i)([?&](?:key|api_key|access_token)=)[^&\s\"']+", r"\1***redacted***", out)
+    return out
+
+
+def _exec_mcp_tool(mcp: SandAnalyzeMCP, name: str, args: dict[str, Any], allow_effects: bool = False) -> tuple[str, bool]:
+    if name in EFFECTFUL_TOOLS and not allow_effects:
+        return (
+            f"Tool '{name}' was blocked: it changes state outside this chat. The analyst must enable "
+            "effectful tools (AI settings) or ask for the action explicitly.",
+            True,
+        )
+    if not isinstance(args, dict):
+        args = {}
     rpc_resp = mcp.handle_jsonrpc(
         {
             "jsonrpc": "2.0",
@@ -354,6 +419,7 @@ def _chat_openai_compatible(
     base_url: str,
     model: str,
     api_key: str,
+    allow_effects: bool = False,
 ) -> dict[str, Any]:
     tools_rpc = mcp.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     openai_tools = _mcp_tools_to_openai(tools_rpc["result"]["tools"])
@@ -366,8 +432,11 @@ def _chat_openai_compatible(
     convo = [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
     tool_trace: list[dict[str, Any]] = []
     thinking_steps: list[str] = []
+    budget = _ChatBudget()
 
     while True:
+        if budget.exhausted():
+            return {"reply": _STEP_LIMIT_NOTE, "thinking": thinking_steps, "tool_calls": tool_trace}
         payload: dict[str, Any] = {
             "model": model,
             "messages": convo,
@@ -390,7 +459,7 @@ def _chat_openai_compatible(
         cleaned_content, tag_thoughts = _extract_think_tags(raw_content)
         thinking_steps.extend(tag_thoughts)
 
-        tool_calls = msg.get("tool_calls") or []
+        tool_calls = (msg.get("tool_calls") or [])[:_MAX_TOOL_CALLS_PER_STEP]
         if not tool_calls:
             return {"reply": cleaned_content, "thinking": thinking_steps, "tool_calls": tool_trace}
 
@@ -403,7 +472,7 @@ def _chat_openai_compatible(
             except json.JSONDecodeError:
                 parsed_args = {}
 
-            result_text, is_err = _exec_mcp_tool(mcp, name, parsed_args)
+            result_text, is_err = _exec_mcp_tool(mcp, name, parsed_args, allow_effects)
             tool_trace.append(
                 {
                     "tool": name,
@@ -429,6 +498,7 @@ def _chat_anthropic(
     base_url: str,
     model: str,
     api_key: str,
+    allow_effects: bool = False,
 ) -> dict[str, Any]:
     tools_rpc = mcp.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     claude_tools = _mcp_tools_to_anthropic(tools_rpc["result"]["tools"])
@@ -446,8 +516,11 @@ def _chat_anthropic(
     ]
     tool_trace: list[dict[str, Any]] = []
     thinking_steps: list[str] = []
+    budget = _ChatBudget()
 
     while True:
+        if budget.exhausted():
+            return {"reply": _STEP_LIMIT_NOTE, "thinking": thinking_steps, "tool_calls": tool_trace}
         payload = {
             "model": model,
             "max_tokens": 2048,
@@ -466,7 +539,7 @@ def _chat_anthropic(
             if b.get("type") == "thinking" and b.get("thinking"):
                 thinking_steps.append(str(b["thinking"]).strip())
 
-        tool_uses = [b for b in blocks if b.get("type") == "tool_use"]
+        tool_uses = [b for b in blocks if b.get("type") == "tool_use"][:_MAX_TOOL_CALLS_PER_STEP]
         if not tool_uses:
             raw_text = "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text")
             cleaned, tag_thoughts = _extract_think_tags(raw_text)
@@ -477,7 +550,7 @@ def _chat_anthropic(
         for tu in tool_uses:
             name = tu.get("name", "")
             args = tu.get("input") or {}
-            result_text, is_err = _exec_mcp_tool(mcp, name, args)
+            result_text, is_err = _exec_mcp_tool(mcp, name, args, allow_effects)
             tool_trace.append(
                 {
                     "tool": name,
@@ -505,25 +578,29 @@ def _chat_gemini(
     base_url: str,
     model: str,
     api_key: str,
+    allow_effects: bool = False,
 ) -> dict[str, Any]:
     tools_rpc = mcp.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     gemini_tools = _mcp_tools_to_gemini(tools_rpc["result"]["tools"])
 
-    url = f"{base_url.rstrip('/')}/models/{model}:generateContent?key={api_key}"
+    url = f"{base_url.rstrip('/')}/models/{model}:generateContent"
     contents: list[dict[str, Any]] = [
         {"role": "model" if m.get("role") == "assistant" else "user", "parts": [{"text": str(m.get("content", ""))}]}
         for m in messages
     ]
     tool_trace: list[dict[str, Any]] = []
     thinking_steps: list[str] = []
+    budget = _ChatBudget()
 
     while True:
+        if budget.exhausted():
+            return {"reply": _STEP_LIMIT_NOTE, "thinking": thinking_steps, "tool_calls": tool_trace}
         payload = {
             "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
             "contents": contents,
             "tools": gemini_tools,
         }
-        resp = requests.post(url, json=payload, timeout=90)
+        resp = requests.post(url, json=payload, headers={"x-goog-api-key": api_key}, timeout=90)
         if resp.status_code >= 400:
             raise RuntimeError(f"Gemini HTTP {resp.status_code}: {resp.text[:400]}")
         data = resp.json()
@@ -536,7 +613,7 @@ def _chat_gemini(
             if p.get("thought") and p.get("text"):
                 thinking_steps.append(str(p["text"]).strip())
 
-        fn_calls = [p["functionCall"] for p in parts if "functionCall" in p]
+        fn_calls = [p["functionCall"] for p in parts if "functionCall" in p][:_MAX_TOOL_CALLS_PER_STEP]
         if not fn_calls:
             raw_text = "\n".join(p.get("text", "") for p in parts if "text" in p and not p.get("thought"))
             cleaned, tag_thoughts = _extract_think_tags(raw_text)
@@ -547,7 +624,7 @@ def _chat_gemini(
         for fc in fn_calls:
             name = fc.get("name", "")
             args = fc.get("args") or {}
-            result_text, is_err = _exec_mcp_tool(mcp, name, args)
+            result_text, is_err = _exec_mcp_tool(mcp, name, args, allow_effects)
             tool_trace.append(
                 {
                     "tool": name,
@@ -584,10 +661,12 @@ def run_ai_chat(mcp: SandAnalyzeMCP, payload: dict[str, Any]) -> dict[str, Any]:
     base_url = _get_env_val(meta, "base_url_env", "alt_base_url_env") or meta["default_base_url"]
     if not base_url:
         raise ValueError(f"{meta['label']} has no Base URL configured in .env.")
+    _check_model(model)
 
     messages = payload.get("messages") or []
     selected_binary = payload.get("selected_binary")
     active_qdb_session = payload.get("active_qdb_session")
+    allow_effects = payload.get("allow_effects") is True
 
     enriched_messages = list(messages)
     ctx_bits = []
@@ -603,11 +682,14 @@ def run_ai_chat(mcp: SandAnalyzeMCP, payload: dict[str, Any]) -> dict[str, Any]:
 
     proto_env = meta.get("protocol_env", "")
     proto = (os.environ.get(proto_env, "").strip().lower() if proto_env else "") or meta["protocol"]
-    if proto == "anthropic":
-        return _chat_anthropic(mcp, enriched_messages, base_url=base_url, model=model, api_key=api_key)
-    if proto == "gemini":
-        return _chat_gemini(mcp, enriched_messages, base_url=base_url, model=model, api_key=api_key)
-    return _chat_openai_compatible(mcp, enriched_messages, base_url=base_url, model=model, api_key=api_key)
+    try:
+        if proto == "anthropic":
+            return _chat_anthropic(mcp, enriched_messages, base_url=base_url, model=model, api_key=api_key, allow_effects=allow_effects)
+        if proto == "gemini":
+            return _chat_gemini(mcp, enriched_messages, base_url=base_url, model=model, api_key=api_key, allow_effects=allow_effects)
+        return _chat_openai_compatible(mcp, enriched_messages, base_url=base_url, model=model, api_key=api_key, allow_effects=allow_effects)
+    except Exception as exc:
+        raise RuntimeError(_redact(exc)) from None
 
 
 def _stream_openai_compatible(
@@ -616,6 +698,7 @@ def _stream_openai_compatible(
     base_url: str,
     model: str,
     api_key: str,
+    allow_effects: bool = False,
 ):
     """Stream thinking (`reasoning_content`/`reasoning`/`<think>`), MCP tool calls, and reply tokens live."""
     tools_rpc = mcp.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
@@ -628,10 +711,11 @@ def _stream_openai_compatible(
 
     convo = [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
 
-    step = 0
+    budget = _ChatBudget()
     while True:
-        yield {"type": "status", "text": f"Thinking (step {step + 1})..." if step > 0 else "Thinking..."}
-        step += 1
+        if budget.exhausted():
+            break
+        yield {"type": "status", "text": f"Thinking (step {budget.steps + 1})..." if budget.steps > 0 else "Thinking..."}
         payload: dict[str, Any] = {
             "model": model,
             "messages": convo,
@@ -714,7 +798,7 @@ def _stream_openai_compatible(
                     if fn_d.get("arguments"):
                         cur["function"]["arguments"] += fn_d["arguments"]
 
-        tool_calls = [tc_acc[k] for k in sorted(tc_acc)]
+        tool_calls = [tc_acc[k] for k in sorted(tc_acc)][:_MAX_TOOL_CALLS_PER_STEP]
         cleaned_content, _ = _extract_think_tags(content_buf)
         assistant_msg: dict[str, Any] = {"role": "assistant", "content": cleaned_content or None}
         if tool_calls:
@@ -735,7 +819,7 @@ def _stream_openai_compatible(
                 parsed_args = {}
 
             yield {"type": "tool_start", "tool": name, "arguments": parsed_args}
-            result_text, is_err = _exec_mcp_tool(mcp, name, parsed_args)
+            result_text, is_err = _exec_mcp_tool(mcp, name, parsed_args, allow_effects)
             yield {
                 "type": "tool_result",
                 "tool": name,
@@ -751,9 +835,8 @@ def _stream_openai_compatible(
                 }
             )
 
-    note = f"\n\n*[Reached maximum {max_steps} MCP tool steps — type 'continue' / 'devam' to keep going.]*"
-    yield {"type": "content", "delta": note}
-    yield {"type": "done", "reply": note}
+    yield {"type": "content", "delta": _STEP_LIMIT_NOTE}
+    yield {"type": "done", "reply": _STEP_LIMIT_NOTE}
 
 
 def stream_ai_chat(mcp: SandAnalyzeMCP, payload: dict[str, Any]):
@@ -776,10 +859,16 @@ def stream_ai_chat(mcp: SandAnalyzeMCP, payload: dict[str, Any]):
     if not base_url:
         yield {"type": "error", "error": f"{meta['label']} has no Base URL configured in .env."}
         return
+    try:
+        _check_model(model)
+    except ValueError as exc:
+        yield {"type": "error", "error": str(exc)}
+        return
 
     messages = payload.get("messages") or []
     selected_binary = payload.get("selected_binary")
     active_qdb_session = payload.get("active_qdb_session")
+    allow_effects = payload.get("allow_effects") is True
 
     enriched_messages = list(messages)
     ctx_bits = []
@@ -800,9 +889,9 @@ def stream_ai_chat(mcp: SandAnalyzeMCP, payload: dict[str, Any]):
         if proto in ("anthropic", "gemini"):
             yield {"type": "status", "text": f"Thinking ({meta['label']})..."}
             res = (
-                _chat_anthropic(mcp, enriched_messages, base_url=base_url, model=model, api_key=api_key)
+                _chat_anthropic(mcp, enriched_messages, base_url=base_url, model=model, api_key=api_key, allow_effects=allow_effects)
                 if proto == "anthropic"
-                else _chat_gemini(mcp, enriched_messages, base_url=base_url, model=model, api_key=api_key)
+                else _chat_gemini(mcp, enriched_messages, base_url=base_url, model=model, api_key=api_key, allow_effects=allow_effects)
             )
             for th in res.get("thinking") or []:
                 yield {"type": "thinking", "delta": th + "\n"}
@@ -812,6 +901,8 @@ def stream_ai_chat(mcp: SandAnalyzeMCP, payload: dict[str, Any]):
                 yield {"type": "content", "delta": res["reply"]}
             yield {"type": "done", "reply": res.get("reply", "")}
         else:
-            yield from _stream_openai_compatible(mcp, enriched_messages, base_url=base_url, model=model, api_key=api_key)
+            yield from _stream_openai_compatible(
+                mcp, enriched_messages, base_url=base_url, model=model, api_key=api_key, allow_effects=allow_effects
+            )
     except Exception as exc:
-        yield {"type": "error", "error": str(exc)}
+        yield {"type": "error", "error": _redact(exc)}

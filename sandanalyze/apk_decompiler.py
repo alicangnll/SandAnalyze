@@ -18,6 +18,16 @@ import zipfile
 from typing import Any
 
 from sandanalyze.dex_analyzer import DexFile, _pretty_type, _read_uleb128, load_all_dex_bytes
+from sandanalyze.safe_io import safe_zip_read
+
+
+def _zip_has(zf: zipfile.ZipFile, name: str) -> bool:
+    """Membership test that does not materialize the whole central directory."""
+    try:
+        zf.getinfo(name)
+        return True
+    except KeyError:
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -131,12 +141,12 @@ def decode_axml(data: bytes) -> str:
                 aval = aval.replace('"', "&quot;")
                 attrs.append(f'{aname}="{aval}"')
 
-            pad = "  " * indent
+            pad = "  " * min(indent, 64)  # nesting depth is display-only: never quadratic output
             if attrs:
                 lines.append(f"{pad}<{tag} {' '.join(attrs)}>")
             else:
                 lines.append(f"{pad}<{tag}>")
-            indent += 1
+            indent = min(indent + 1, 64)
 
         elif ctype == 0x0103 and pos + 24 <= len(data):  # RES_XML_END_ELEMENT_TYPE
             indent = max(0, indent - 1)
@@ -925,8 +935,8 @@ def decompile_apk_project(path: str, selected_file: str | None = None) -> dict[s
 
     if magic == b"PK\x03\x04":
         with zipfile.ZipFile(path, "r") as zf:
-            if "AndroidManifest.xml" in zf.namelist():
-                manifest_xml = decode_axml(zf.read("AndroidManifest.xml"))
+            if _zip_has(zf, "AndroidManifest.xml"):
+                manifest_xml = decode_axml(safe_zip_read(zf, "AndroidManifest.xml", max_bytes=16 * 1024 * 1024))
                 files_index.append({"path": "AndroidManifest.xml", "kind": "xml", "methods": 0})
 
     all_dex = load_all_dex_bytes(path)
@@ -989,8 +999,8 @@ def export_apk_java_zip(path: str) -> tuple[str, bytes]:
             magic = f.read(4)
         if magic == b"PK\x03\x04":
             with zipfile.ZipFile(path, "r") as in_zf:
-                if "AndroidManifest.xml" in in_zf.namelist():
-                    out_zf.writestr("AndroidManifest.xml", decode_axml(in_zf.read("AndroidManifest.xml")))
+                if _zip_has(in_zf, "AndroidManifest.xml"):
+                    out_zf.writestr("AndroidManifest.xml", decode_axml(safe_zip_read(in_zf, "AndroidManifest.xml", max_bytes=16 * 1024 * 1024)))
         for _dname, dex_bytes in load_all_dex_bytes(path):
             try:
                 dex = DexFile(dex_bytes)

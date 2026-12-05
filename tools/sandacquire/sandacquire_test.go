@@ -42,23 +42,35 @@ func TestStreamAcquireAndProgressCallback(t *testing.T) {
 	wantSum := sha256.Sum256(payload)
 	wantHex := hex.EncodeToString(wantSum[:])
 
+	// Disk acquisition is restricted to device nodes; the streaming/verification path is
+	// exercised directly with the file's reader.
+	if _, err := acquireDisk(AcquireOptions{Mode: "disk", Source: srcPath, OutPath: filepath.Join(dir, "refused.raw")}); err == nil {
+		t.Fatal("expected disk acquisition of a regular file to be refused")
+	}
 	var lastWritten int64
-	m, err := acquireDisk(AcquireOptions{
-		Mode:        "disk",
-		Source:      srcPath,
-		OutPath:     outPath,
-		BlockSize:   32 * 1024,
-		SkipErrors:  true,
-		Verify:      true,
-		CaseID:      "CASE-2026-001",
-		EvidenceID:  "EV-01",
-		Examiner:    "Analyst",
-		OnProgress: func(written, expected int64, mbps float64) {
-			lastWritten = written
-		},
-	})
+	m, err := func() (*AcquireManifest, error) {
+		f, err := os.Open(srcPath)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return streamCopyWithHashes(f, srcPath, AcquireOptions{
+			Mode:       "disk",
+			Source:     srcPath,
+			OutPath:    outPath,
+			BlockSize:  32 * 1024,
+			SkipErrors: true,
+			Verify:     true,
+			CaseID:     "CASE-2026-001",
+			EvidenceID: "EV-01",
+			Examiner:   "Analyst",
+			OnProgress: func(written, expected int64, mbps float64) {
+				lastWritten = written
+			},
+		}, 0, "unit test stream")
+	}()
 	if err != nil {
-		t.Fatalf("acquireDisk failed: %v", err)
+		t.Fatalf("streamCopyWithHashes failed: %v", err)
 	}
 	if m.RawSHA256 != wantHex || !m.Verified || m.VerifiedSHA256 != wantHex || !m.ReadOnlyLocked {
 		t.Fatalf("ISO/IEC 27037 verification mismatch: verified=%v locked=%v got=%s want=%s", m.Verified, m.ReadOnlyLocked, m.VerifiedSHA256, wantHex)

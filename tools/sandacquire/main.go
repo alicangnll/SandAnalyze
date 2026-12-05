@@ -308,6 +308,9 @@ func runAcquire(opts AcquireOptions) error {
 
 // streamCopyWithHashes streams from r to outPath while computing MD5, SHA-1, and SHA-256 on the raw bytes.
 func streamCopyWithHashes(r io.Reader, sourceDesc string, opts AcquireOptions, expectedSize int64, notes string) (*AcquireManifest, error) {
+	if strings.ContainsAny(opts.OutPath, "\x00\r\n") {
+		return nil, fmt.Errorf("invalid output path (control characters are not allowed)")
+	}
 	if err := os.MkdirAll(filepath.Dir(opts.OutPath), 0o755); err != nil && filepath.Dir(opts.OutPath) != "." {
 		return nil, err
 	}

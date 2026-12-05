@@ -16,6 +16,7 @@ import time
 from typing import Any
 
 from flask import Blueprint, jsonify, request
+from werkzeug.exceptions import HTTPException
 
 from sandanalyze.auth_rbac import client_ip, public_endpoint
 from sandanalyze.pcap_analyzer import analyze_pcap_file
@@ -51,12 +52,25 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any, 
             pass
 
     def _save_rev_store() -> None:
+        """Persist agent keys readable by the service account only (0600)."""
         try:
             os.makedirs(os.path.dirname(rev_store_path), exist_ok=True)
-            with open(rev_store_path, "w", encoding="utf-8") as f:
+            fd = os.open(rev_store_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump({"keys": rev_keys, "agents": rev_agents}, f, indent=2)
+            os.chmod(rev_store_path, 0o600)
         except Exception:
             pass
+
+    def _prune_stale_uploads(max_idle_sec: int = 3600) -> None:
+        """Drop uploads that stopped mid-transfer; their partial files are not evidence."""
+        now = time.time()
+        for uid in [u for u, s in rev_uploads.items() if now - s.get("last", now) > max_idle_sec]:
+            st = rev_uploads.pop(uid)
+            try:
+                os.remove(st["path"])
+            except OSError:
+                pass
 
     def _key_for_agent(aid: str) -> bytes:
         kh = rev_keys.get(aid)
@@ -70,6 +84,18 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any, 
         k = _key_for_agent(aid_hint) if aid_hint else rev_key
         raw = base64.b64decode(body.get("enc", ""))
         return json.loads(aes256_gcm_decrypt(k, raw).decode("utf-8")), k
+
+    def _agent_for_key(k: bytes) -> str:
+        """The agent authenticated by key `k`. The AES-256-GCM key is the credential: ids in
+        request bodies only select which key is tried and are never trusted as identity."""
+        with rev_lock:
+            for aid, kh in rev_keys.items():
+                try:
+                    if kh and bytes.fromhex(kh) == k:
+                        return aid
+                except ValueError:
+                    continue
+        return "master-key"
 
     def _rev_encode(obj: dict[str, Any], key_bytes: bytes | None = None):
         k = key_bytes or rev_key
@@ -181,6 +207,8 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any, 
     def api_rev_poll():
         try:
             data, k = _rev_decode()
+        except HTTPException:
+            raise
         except Exception:
             return jsonify({"error": "AES-256-GCM auth failed"}), 401
         aid = str(data.get("agent_id") or "").strip()
@@ -207,6 +235,8 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any, 
     def api_rev_result():
         try:
             data, k = _rev_decode()
+        except HTTPException:
+            raise
         except Exception:
             return jsonify({"error": "AES-256-GCM auth failed"}), 401
         tid = str(data.get("task_id") or "")
@@ -229,16 +259,24 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any, 
 
         try:
             data, k = _rev_decode()
+        except HTTPException:
+            raise
         except Exception:
             return jsonify({"error": "AES-256-GCM auth failed"}), 401
-        uid = str(data.get("upload_id") or "").strip()
+        uid = str(data.get("upload_id") or "").strip()[:128]
         if not uid:
             return jsonify({"error": "upload_id required"}), 400
         chunk = base64.b64decode(data.get("data_b64") or "")
         eof = bool(data.get("eof"))
+        owner = _agent_for_key(k)
+        declared_total = int(data.get("total_size") or 0)
+        max_total = max(64, int(os.environ.get("SANDANALYZE_MAX_UPLOAD_MB", "4096"))) * 1024 * 1024
 
         with rev_lock:
+            _prune_stale_uploads()
             st = rev_uploads.get(uid)
+            if st is not None and st["agent_id"] != owner:
+                return jsonify({"error": "upload_id belongs to another agent"}), 403
             if st is None:
                 raw_name = str(data.get("filename") or f"pulled_{int(time.time())}.raw")
                 safe_name = _re.sub(r"[^a-zA-Z0-9._-]+", "_", os.path.basename(raw_name)).strip("._") or "pulled.raw"
@@ -249,28 +287,45 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any, 
                     safe_name = f"{stem}_{int(time.time())}{ext}"
                     dst = os.path.join(manager.uploads_dir, safe_name)
                 st = {
-                    "agent_id": str(data.get("agent_id") or ""),
+                    "agent_id": owner,
                     "filename": safe_name,
                     "path": dst,
                     "size": 0,
-                    "total_size": int(data.get("total_size") or 0),
+                    "total_size": declared_total,
                     "sha": _hl.sha256(),
+                    "last": time.time(),
                 }
                 rev_uploads[uid] = st
 
-        if chunk:
-            with open(st["path"], "ab") as f:
-                f.write(chunk)
-            st["size"] += len(chunk)
-            st["sha"].update(chunk)
-
-        if eof:
-            with rev_lock:
+            # A pushed image can never grow past the evidence upload limit (or its own declared size).
+            limit = min(max_total, declared_total) if declared_total > 0 else max_total
+            if st["size"] + len(chunk) > limit:
                 rev_uploads.pop(uid, None)
-            sha_hex = st["sha"].hexdigest()
-            case_manager.log_audit("peer_pulled_evidence", f"agent={data.get('agent_id', '')} file={st['filename']} bytes={st['size']} sha256={sha_hex}")
-            return _rev_encode({"ok": True, "filename": st["filename"], "size": st["size"], "sha256": sha_hex}, k)
-        return _rev_encode({"ok": True, "received": st["size"]}, k)
+                try:
+                    os.remove(st["path"])
+                except OSError:
+                    pass
+                return jsonify({"error": "Upload exceeds its declared or configured size limit"}), 413
+
+            # Appends happen under the lock: concurrent chunks of one upload must not interleave.
+            if chunk:
+                with open(st["path"], "ab") as f:
+                    f.write(chunk)
+                st["size"] += len(chunk)
+                st["sha"].update(chunk)
+            st["last"] = time.time()
+
+            if eof:
+                rev_uploads.pop(uid, None)
+                sha_hex = st["sha"].hexdigest()
+                done = {"filename": st["filename"], "size": st["size"], "sha256": sha_hex}
+            else:
+                done = None
+
+        if done is None:
+            return _rev_encode({"ok": True, "received": st["size"]}, k)
+        case_manager.log_audit("peer_pulled_evidence", f"agent={owner} file={done['filename']} bytes={done['size']} sha256={done['sha256']}")
+        return _rev_encode({"ok": True, **done}, k)
 
     @bp.route("/api/peers/reverse/<agent_id>/upload_progress", methods=["GET"])
     def api_rev_upload_progress(agent_id: str):
@@ -298,6 +353,7 @@ def create_peers_pcap_blueprint(base_dir: str, manager: Any, case_manager: Any, 
         with rev_lock:
             if agent_id not in rev_agents:
                 return jsonify({"error": "Reverse agent not connected"}), 404
+            case_manager.log_audit("peer_remote_command", f"agent={agent_id} cmd={cmd[:40]}")
             rev_waiters[tid] = (ev, box)
             rev_queues.setdefault(agent_id, []).append({"id": tid, "cmd": cmd, "payload": cmd_payload})
         wait_sec = float(payload.get("timeout") or 20)

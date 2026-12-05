@@ -28,6 +28,9 @@ def _slugify(name: str) -> str:
     return s[:48] or "case"
 
 
+_MAX_CASE_EXPORT_BYTES = 2 * 1024 * 1024 * 1024
+
+
 class CaseManager:
     def __init__(self, project_root: str, default_uploads_dir: str) -> None:
         self.project_root = os.path.abspath(project_root)
@@ -160,20 +163,34 @@ class CaseManager:
         return True
 
     def export_case_zip(self, case_id: str | None = None) -> tuple[str, bytes]:
+        """Build the case archive in memory; the total input is capped so a request cannot exhaust RAM."""
         cid = case_id or self.active_case_id
-        buf = io.BytesIO()
         udir = self.get_case_uploads_dir(cid)
+        members: list[tuple[str, str]] = []
+        total = 0
+        if cid != "default":
+            mp = os.path.join(self.cases_root, _slugify(cid), "case.json")
+            if os.path.isfile(mp):
+                members.append((mp, "case.json"))
+                total += os.path.getsize(mp)
+        ap = self._audit_path(cid)
+        if os.path.isfile(ap):
+            members.append((ap, "audit.jsonl"))
+            total += os.path.getsize(ap)
+        if os.path.isdir(udir):
+            for fn in sorted(os.listdir(udir)):
+                fp = os.path.join(udir, fn)
+                if os.path.isfile(fp):
+                    size = os.path.getsize(fp)
+                    if size > 32 * 1024 * 1024:
+                        continue
+                    total += size
+                    if total > _MAX_CASE_EXPORT_BYTES:
+                        raise ValueError(f"Case archive would exceed {_MAX_CASE_EXPORT_BYTES // (1024 * 1024)} MB; export large cases file by file.")
+                    members.append((fp, f"samples/{fn}"))
+        buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            if cid != "default":
-                mp = os.path.join(self.cases_root, _slugify(cid), "case.json")
-                if os.path.isfile(mp):
-                    zf.write(mp, "case.json")
-            ap = self._audit_path(cid)
-            if os.path.isfile(ap):
-                zf.write(ap, "audit.jsonl")
-            if os.path.isdir(udir):
-                for fn in sorted(os.listdir(udir)):
-                    fp = os.path.join(udir, fn)
-                    if os.path.isfile(fp) and os.path.getsize(fp) <= 32 * 1024 * 1024:
-                        zf.write(fp, f"samples/{fn}")
+            for fp, arcname in members:
+                zf.write(fp, arcname)
+        self.log_audit("case_export", f"files={len(members)} bytes={total} archive={buf.tell()}", case_id=cid)
         return f"sandanalyze_case_{cid}.zip", buf.getvalue()

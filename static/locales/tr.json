@@ -1,4 +1,5 @@
 {
+  "ai.allow_effects": "Etkili araçlara izin ver (sandbox işleri, QDB oturumları, uzaktan imaj alma, vaka değiştirme, yama)",
   "login.title": "Giriş yap",
   "login.hint": "Sunucu başlatıldığında üretilen admin bilgilerini kullanın (bkz. docker compose logs sandanalyze).",
   "login.username": "Kullanıcı adı",

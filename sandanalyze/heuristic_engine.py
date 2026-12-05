@@ -331,10 +331,10 @@ def analyze_binary_heuristics(path: str, inspection: dict[str, Any] | None = Non
     for idx_s, sec in enumerate(sections):
         sname = sec.get("name", "")
         perms = str(sec.get("permissions") or sec.get("flags") or "").upper()
-        vsize = int(sec.get("virtual_size") or 0)
-        rsize = int(sec.get("raw_size") or 0)
-        roff = int(sec.get("raw_offset") or 0)
-        vaddr = int(sec.get("virtual_address") or 0)
+        vsize = int(str(sec.get("virtual_size") or 0), 0)
+        rsize = int(str(sec.get("raw_size") or 0), 0)
+        roff = int(str(sec.get("raw_offset") or 0), 0)
+        vaddr = int(str(sec.get("virtual_address") or 0), 0)
         sent = float(sec.get("entropy") or 0.0)
         if roff + rsize > max_raw_end:
             max_raw_end = roff + rsize

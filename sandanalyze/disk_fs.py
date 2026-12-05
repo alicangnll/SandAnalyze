@@ -49,6 +49,15 @@ def _unix_iso(ts: int) -> str:
         return ""
 
 
+def _ext_block_size(sb: bytes) -> int | None:
+    """ext log block size; a value above 64 KiB comes from a corrupt or hostile superblock."""
+    try:
+        log2 = struct.unpack_from("<I", sb, 24)[0]
+    except struct.error:
+        return None
+    return (1024 << log2) if log2 <= 6 else None
+
+
 def _decode_ntfs_runs(buf: bytes) -> list[tuple[int, int]]:
     """Decode NTFS non-resident data runs -> list of (lcn, cluster_count)."""
     runs: list[tuple[int, int]] = []
@@ -423,7 +432,9 @@ def _parse_ext(f, part_off: int, file_size: int, max_entries: int) -> dict[str, 
     sb = f.read(1024)
     inodes_count = struct.unpack_from("<I", sb, 0)[0]
     blocks_count = struct.unpack_from("<I", sb, 4)[0]
-    block_size = 1024 << struct.unpack_from("<I", sb, 24)[0]
+    block_size = _ext_block_size(sb)
+    if not block_size:
+        raise ValueError("Corrupt or hostile ext superblock (block size out of range)")
     inodes_per_group = struct.unpack_from("<I", sb, 40)[0] or 1
     rev_level = struct.unpack_from("<I", sb, 76)[0]
     inode_size = struct.unpack_from("<H", sb, 88)[0] if rev_level >= 1 else 128
@@ -499,7 +510,9 @@ def _extract_ext(f, part_off: int, file_size: int, file_id: str) -> tuple[str, b
     ino_num = int(ino_s)
     f.seek(part_off + 1024)
     sb = f.read(1024)
-    block_size = 1024 << struct.unpack_from("<I", sb, 24)[0]
+    block_size = _ext_block_size(sb)
+    if not block_size:
+        raise ValueError("Corrupt or hostile ext superblock (block size out of range)")
     rev_level = struct.unpack_from("<I", sb, 76)[0]
     inode_size = struct.unpack_from("<H", sb, 88)[0] if rev_level >= 1 else 128
     bgdt_off = part_off + (2048 if block_size == 1024 else block_size)

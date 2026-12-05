@@ -13,21 +13,26 @@ import zipfile
 from collections import defaultdict, deque
 from typing import Any
 
+from sandanalyze.safe_io import safe_zip_read
+
 
 # ---------------------------------------------------------------------------
 # ULEB128 / SLEB128 helpers
 # ---------------------------------------------------------------------------
 def _read_uleb128(data: bytes, off: int) -> tuple[int, int]:
+    """Decode a ULEB128 value; a 32-bit value needs at most 5 bytes, so anything longer is corrupt input."""
     result = 0
     shift = 0
-    while off < len(data):
+    for _ in range(5):
+        if off >= len(data):
+            raise ValueError("Truncated ULEB128 value")
         b = data[off]
         off += 1
         result |= (b & 0x7F) << shift
         if (b & 0x80) == 0:
-            break
+            return result, off
         shift += 7
-    return result, off
+    raise ValueError("ULEB128 value is longer than 5 bytes")
 
 
 def _s8(v: int) -> int:
@@ -321,7 +326,7 @@ def load_all_dex_bytes(path: str) -> list[tuple[str, bytes]]:
                     return (int(digits) if digits else 999, base)
 
                 dex_names.sort(key=_dex_key)
-                return [(n, zf.read(n)) for n in dex_names[:16]]
+                return [(n, safe_zip_read(zf, n, max_bytes=64 * 1024 * 1024)) for n in dex_names[:16]]
         except Exception:
             return []
     return []
@@ -331,6 +336,9 @@ def load_dex_bytes(path: str) -> bytes | None:
     """Return primary DEX bytes from a .dex file or classes.dex inside an .apk."""
     all_dex = load_all_dex_bytes(path)
     return all_dex[0][1] if all_dex else None
+
+
+_MAX_STRING_BYTES = 8 * 1024 * 1024  # total decoded string data of one DEX
 
 
 class DexFile:
@@ -360,6 +368,7 @@ class DexFile:
     def _parse_strings(self) -> list[str]:
         out: list[str] = []
         d = self.data
+        budget = 0
         for i in range(min(self.string_ids_size, 50000)):
             off = self.string_ids_off + i * 4
             if off + 4 > len(d):
@@ -369,9 +378,14 @@ class DexFile:
                 out.append("")
                 continue
             _, p = _read_uleb128(d, str_off)
-            end = d.find(b"\x00", p)
+            # A single DEX string never approaches 4 KiB; without the window thousands of ids can
+            # point at the same distant NUL and inflate a tiny file into gigabytes.
+            end = d.find(b"\x00", p, min(len(d), p + 4096))
             if end == -1:
-                end = min(len(d), p + 256)
+                end = min(len(d), p + 4096)
+            if end - p > _MAX_STRING_BYTES - budget:
+                raise ValueError("DEX string table exceeds the size budget")
+            budget += end - p
             out.append(d[p:end].decode("utf-8", errors="replace"))
         return out
 
@@ -457,6 +471,9 @@ class DexFile:
             ifields, p = _read_uleb128(self.data, p)
             dmethods, p = _read_uleb128(self.data, p)
             vmethods, p = _read_uleb128(self.data, p)
+            # Every entry consumes at least one byte, so the counts can never exceed the remaining input.
+            if sfields + ifields + dmethods + vmethods > len(self.data) - p:
+                raise ValueError("DEX class data counts exceed the file size")
             # Skip encoded_field arrays
             for _ in range(sfields + ifields):
                 _, p = _read_uleb128(self.data, p)

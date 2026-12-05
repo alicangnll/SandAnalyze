@@ -31,12 +31,40 @@ import zlib
 from typing import Any
 
 from sandanalyze.cache import API_ANALYSIS_CACHE
+from sandanalyze.safe_io import assert_bounded_zip, safe_zip_read, safe_zlib_decompress
 from sandanalyze.heuristic_engine import shannon_entropy
 
 _PDF_ACTION_TAGS = (
     b"/JavaScript", b"/JS", b"/OpenAction", b"/AA", b"/Launch",
     b"/EmbeddedFile", b"/URI", b"/SubmitForm", b"/GoToR", b"/RichMedia", b"/XFA", b"/ObjStm",
 )
+
+
+_MAX_PDF_STREAM_BYTES = 64 * 1024 * 1024
+_PDF_OBJ_HEAD_RE = re.compile(rb"(\d+)\s+(\d+)\s+obj\b")
+
+
+def _iter_pdf_objects(data: bytes, max_objects: int):
+    """Yield (obj_id, body) for `N M obj ... endobj` using index searches.
+
+    An object without `endobj` ends at the next object header, so a file full of unterminated
+    objects costs linear rather than quadratic time (the previous lazy regex scanned to EOF per match).
+    """
+    pos = 0
+    yielded = 0
+    while yielded < max_objects:
+        m = _PDF_OBJ_HEAD_RE.search(data, pos)
+        if not m:
+            return
+        start = m.end()
+        end = data.find(b"endobj", start)
+        nxt = _PDF_OBJ_HEAD_RE.search(data, start)
+        limit = nxt.start() if nxt else len(data)
+        if end == -1 or end > limit:
+            end = limit
+        pos = max(end + 6, start)
+        yielded += 1
+        yield int(m.group(1)), data[start:end]
 
 
 def detect_document_file(path: str, head: bytes | None = None) -> dict[str, Any]:
@@ -55,8 +83,9 @@ def detect_document_file(path: str, head: bytes | None = None) -> dict[str, Any]
         return {"is_doc": True, "kind": "ole2", "format": "Microsoft OLE2 Compound Document"}
     if head[:4] == b"PK\x03\x04":
         try:
+            assert_bounded_zip(path)
             with zipfile.ZipFile(path, "r") as zf:
-                names = set(zf.namelist()[:200])
+                names = {zi.filename for zi in zf.infolist()[:200]}
             if "[Content_Types].xml" in names and any(n.startswith(("word/", "xl/", "ppt/")) for n in names):
                 kind_lbl = "DOCX" if any(n.startswith("word/") for n in names) else ("XLSX" if any(n.startswith("xl/") for n in names) else "PPTX")
                 return {"is_doc": True, "kind": "ooxml", "format": f"Microsoft Office OOXML ({kind_lbl})"}
@@ -87,11 +116,7 @@ def _parse_pdf(path: str) -> dict[str, Any]:
     extractables: list[dict[str, Any]] = []
     stream_idx = 0
 
-    for m_obj in re.finditer(rb"(\d+)\s+(\d+)\s+obj\b(.*?)endobj", data, re.S):
-        if len(objects) >= 200:
-            break
-        obj_id = int(m_obj.group(1))
-        body = m_obj.group(3)
+    for obj_id, body in _iter_pdf_objects(data, max_objects=200):
         has_stream = b"stream" in body and b"endstream" in body
         decompressed_preview = ""
         raw_stream = b""
@@ -101,8 +126,7 @@ def _parse_pdf(path: str) -> dict[str, Any]:
                 raw_stream = ms.group(1)
                 if b"/FlateDecode" in body[:512]:
                     try:
-                        dec = zlib.decompress(raw_stream)
-                        raw_stream = dec
+                        raw_stream = safe_zlib_decompress(raw_stream, max_bytes=_MAX_PDF_STREAM_BYTES)
                     except Exception:
                         pass
                 if raw_stream:
@@ -162,13 +186,14 @@ def _parse_ooxml(path: str) -> dict[str, Any]:
     core_meta: dict[str, str] = {}
     anomalies: list[dict[str, str]] = []
 
+    assert_bounded_zip(path)
     with zipfile.ZipFile(path, "r") as zf:
         infos = zf.infolist()
         for zi in infos:
             low = zi.filename.lower()
             if low.endswith(".rels") and zi.file_size <= 512 * 1024:
                 try:
-                    root = ET.fromstring(zf.read(zi.filename))
+                    root = ET.fromstring(safe_zip_read(zf, zi.filename, max_bytes=1024 * 1024))
                     for rel in root:
                         if (rel.attrib.get("TargetMode") or "").lower() == "external":
                             external_rels.append({
@@ -179,14 +204,14 @@ def _parse_ooxml(path: str) -> dict[str, Any]:
                 except Exception:
                     pass
             elif low.endswith("vbaproject.bin") or low.endswith(".bin") and "vba" in low:
-                raw = zf.read(zi.filename)
+                raw = safe_zip_read(zf, zi.filename, max_bytes=32 * 1024 * 1024)
                 macros.append({"path": zi.filename, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()})
             elif "embeddings/" in low or "activex/" in low:
-                raw = zf.read(zi.filename)
+                raw = safe_zip_read(zf, zi.filename, max_bytes=32 * 1024 * 1024)
                 embedded_objs.append({"path": zi.filename, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()})
             elif low == "docprops/core.xml" and zi.file_size <= 65536:
                 try:
-                    root = ET.fromstring(zf.read(zi.filename))
+                    root = ET.fromstring(safe_zip_read(zf, zi.filename, max_bytes=1024 * 1024))
                     for el in root:
                         tag = el.tag.rsplit("}", 1)[-1]
                         if (el.text or "").strip():
@@ -336,26 +361,25 @@ def extract_document_artifact(path: str, index: int = 0) -> tuple[str, bytes]:
         if index < 0 or index >= len(exts):
             raise ValueError("OOXML extractable index out of range")
         with zipfile.ZipFile(path, "r") as zf:
-            raw = zf.read(exts[index]["member"])
+            raw = safe_zip_read(zf, exts[index]["member"], max_bytes=64 * 1024 * 1024)
         return os.path.basename(exts[index]["name"]), raw
     if kind == "pdf":
         with open(path, "rb") as f:
             data = f.read(min(os.path.getsize(path), 32 * 1024 * 1024))
         cur = 0
-        for m_obj in re.finditer(rb"(\d+)\s+(\d+)\s+obj\b(.*?)endobj", data, re.S):
-            body = m_obj.group(3)
+        for obj_id, body in _iter_pdf_objects(data, max_objects=100000):
             ms = re.search(rb"stream\r?\n(.*?)\r?\n?endstream", body, re.S)
             if not ms:
                 continue
             raw_s = ms.group(1)
             if b"/FlateDecode" in body[:512]:
                 try:
-                    raw_s = zlib.decompress(raw_s)
+                    raw_s = safe_zlib_decompress(raw_s, max_bytes=_MAX_PDF_STREAM_BYTES)
                 except Exception:
                     pass
             if raw_s[:2] == b"MZ" or raw_s[:4] in (b"\x7fELF", b"PK\x03\x04") or b"/EmbeddedFile" in body[:512]:
                 if cur == index:
-                    return f"pdf_obj{m_obj.group(1).decode()}_stream.bin", raw_s
+                    return f"pdf_obj{obj_id}_stream.bin", raw_s
                 cur += 1
         raise ValueError("PDF stream index out of range")
     raise ValueError("Extraction not supported for this document kind")

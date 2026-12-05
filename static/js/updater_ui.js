@@ -151,7 +151,7 @@ function openUpdateModal(initialState) {
 
     foot.innerHTML = `
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        ${cur.release_url ? `<a class="btn btn-sm" href="${escapeHtml(cur.release_url)}" target="_blank" rel="noopener noreferrer">GitHub Release &nearr;</a>` : ""}
+        ${/^https:\/\//i.test(cur.release_url || "") ? `<a class="btn btn-sm" href="${escapeHtml(cur.release_url)}" target="_blank" rel="noopener noreferrer">GitHub Release &nearr;</a>` : ""}
         <span class="muted" style="font-size:11px;">${isTr ? "uploads/, cases/ ve .env korunur." : "uploads/, cases/ & .env are preserved."}</span>
       </div>
       <div style="display:flex;align-items:center;gap:8px;">

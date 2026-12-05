@@ -1,4 +1,5 @@
 {
+  "ai.allow_effects": "Allow effectful tools (sandbox jobs, QDB sessions, remote acquisition, case switch, patching)",
   "login.title": "Sign in",
   "login.hint": "Use the admin credentials generated when the server started (see: docker compose logs sandanalyze).",
   "login.username": "Username",

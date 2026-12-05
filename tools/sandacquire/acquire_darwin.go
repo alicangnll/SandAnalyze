@@ -84,6 +84,9 @@ func acquireDisk(opts AcquireOptions) (*AcquireManifest, error) {
 	if src == "" || src == "auto" {
 		src = "/dev/rdisk0"
 	}
+	if err := requireDiskSource(src); err != nil {
+		return nil, err
+	}
 	f, err := os.Open(src)
 	if err != nil {
 		return nil, fmt.Errorf("cannot open %s (run with sudo / grant Full Disk Access): %w", src, err)
@@ -106,6 +109,9 @@ func acquireMemory(opts AcquireOptions) (*AcquireManifest, error) {
 	if src == "" || src == "auto" {
 		src = "/dev/pmem"
 	}
+	if err := requireMemorySource(src); err != nil {
+		return nil, err
+	}
 	f, err := os.Open(src)
 	if err != nil {
 		return nil, fmt.Errorf("cannot open physical RAM device %s (macOS SIP restricts physical RAM without OSXPMem; use -source pid:<PID> for live process memory): %w", src, err)
@@ -115,8 +121,15 @@ func acquireMemory(opts AcquireOptions) (*AcquireManifest, error) {
 }
 
 func acquireDarwinProcessMemory(pid int, opts AcquireOptions) (*AcquireManifest, error) {
-	tmpCore := opts.OutPath + ".machcore.tmp"
-	defer os.Remove(tmpCore)
+	// The core is written to a private directory whose name contains only safe characters: the
+	// caller-supplied output path never reaches the LLDB command line (a newline in it would start
+	// a new debugger command running as root).
+	coreDir, err := os.MkdirTemp("", "sandacquire-core-")
+	if err != nil {
+		return nil, fmt.Errorf("cannot create a private directory for the core dump: %w", err)
+	}
+	defer os.RemoveAll(coreDir)
+	tmpCore := filepath.Join(coreDir, "core")
 
 	// Try lldb process save-core (ships with macOS Command Line Tools), fallback to gcore
 	var cmd *exec.Cmd

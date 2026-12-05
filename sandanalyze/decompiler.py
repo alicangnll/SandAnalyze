@@ -238,7 +238,10 @@ def _load_pe_context(path: str) -> tuple[bool, dict[int, str], bytes, int]:
                         if imp.address:
                             name = imp.name.decode("ascii", errors="replace") if imp.name else f"ord_{imp.ordinal}"
                             iat[imp.address] = name
-            mapped = pe.get_memory_mapped_image()
+            # Map only the span the sections really occupy (declared image sizes are attacker-controlled
+            # and the result is cached).
+            span = max((s.VirtualAddress + max(s.SizeOfRawData, s.Misc_VirtualSize)) for s in pe.sections) if pe.sections else 0x10000
+            mapped = pe.get_memory_mapped_image(max_virtual_address=min(0x10000000, span + 0x1000))
             return True, iat, mapped, image_base
         except Exception:
             return False, iat, b"", 0

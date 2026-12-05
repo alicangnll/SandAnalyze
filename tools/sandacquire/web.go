@@ -2,7 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	_ "embed"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -61,6 +65,33 @@ type acquireReq struct {
 	Compress   bool   `json:"compress"`
 }
 
+// uiToken authorises the embedded desktop UI for this process run. The UI drives acquisition
+// as root/SU, so every /api call must present it in a header (never a cookie or query string):
+// a cross-site page cannot add custom headers without a CORS preflight, which is never answered.
+var uiToken string
+
+func newUIToken() string {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		panic("sandacquire: no secure random source: " + err.Error())
+	}
+	return hex.EncodeToString(raw)
+}
+
+func cspNonce() string {
+	raw := make([]byte, 16)
+	_, _ = rand.Read(raw)
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -70,11 +101,21 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func startDesktopUI(listenAddr string, openBrowser bool) error {
+	// Loopback only: the token alone must never travel over a network interface.
+	if host, _, err := net.SplitHostPort(listenAddr); err != nil || !isLoopbackHost(host) {
+		return fmt.Errorf("refusing to serve the UI on %q: use a loopback address such as 127.0.0.1:8765 (forward the port with adb or SSH for remote access)", listenAddr)
+	}
 	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		return fmt.Errorf("cannot bind %s: %w", listenAddr, err)
 	}
-	url := fmt.Sprintf("http://%s/", ln.Addr().String())
+	uiToken = newUIToken()
+	// The token travels in the URL fragment, which browsers never send to the server.
+	url := fmt.Sprintf("http://%s/#token=%s", ln.Addr().String(), uiToken)
+	allowedHosts := map[string]bool{ln.Addr().String(): true}
+	if _, port, err := net.SplitHostPort(ln.Addr().String()); err == nil {
+		allowedHosts["localhost:"+port] = true
+	}
 
 	// Background GitHub update check so UI opens instantaneously
 	go globalUpdater.Check(true)
@@ -90,7 +131,11 @@ func startDesktopUI(listenAddr string, openBrowser bool) error {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
-		_, _ = w.Write([]byte(embeddedUIHTML))
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'none'; script-src 'nonce-"+cspNonce()+"'; style-src 'unsafe-inline'; connect-src 'self'; "+
+				"img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		_, _ = w.Write([]byte(strings.ReplaceAll(embeddedUIHTML, "__CSP_NONCE__", cspNonce())))
 	})
 
 	mux.HandleFunc("/api/info", func(w http.ResponseWriter, r *http.Request) {
@@ -210,7 +255,34 @@ func startDesktopUI(listenAddr string, openBrowser bool) error {
 		}()
 	})
 
-	srv = &http.Server{Handler: mux}
+	srv = &http.Server{
+		ReadHeaderTimeout: 5 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				// Exact Host match defeats DNS rebinding; the token defeats cross-site requests.
+				if !allowedHosts[r.Host] {
+					http.Error(w, "forbidden host", http.StatusForbidden)
+					return
+				}
+				if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-SandAcquire-Token")), []byte(uiToken)) != 1 {
+					writeJSON(w, http.StatusForbidden, map[string]string{
+						"error": "missing or invalid UI token: open the UI with the address printed in the terminal",
+					})
+					return
+				}
+				if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
+					http.Error(w, "cross-origin request refused", http.StatusForbidden)
+					return
+				}
+				if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+					http.Error(w, "cross-site request refused", http.StatusForbidden)
+					return
+				}
+				r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			}
+			mux.ServeHTTP(w, r)
+		}),
+	}
 	fmt.Fprintf(os.Stderr, "[+] SandAcquire v%s Desktop UI listening on %s\n", appVersion, url)
 	if openBrowser {
 		go openDesktopWindow(url)

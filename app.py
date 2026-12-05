@@ -40,7 +40,24 @@ app = Flask(
     static_folder=os.path.join(BASE_DIR, "static"),
 )
 _MAX_UPLOAD_MB = max(64, int(os.environ.get("SANDANALYZE_MAX_UPLOAD_MB", "4096")))
-app.config["MAX_CONTENT_LENGTH"] = _MAX_UPLOAD_MB * 1024 * 1024  # Default 4 GB (for RAM/disk images)
+_MAX_UPLOAD_BYTES = _MAX_UPLOAD_MB * 1024 * 1024  # Default 4 GB (for RAM/disk images)
+app.config["MAX_CONTENT_LENGTH"] = _MAX_UPLOAD_BYTES
+_MiB = 1024 * 1024
+
+# Request bodies are read into memory before anything else happens, so every surface that is
+# reachable without a session gets a small per-endpoint cap; authenticated JSON APIs are capped
+# well below the evidence-upload limit. Only the two multipart upload routes and the agent
+# command route (file push to an endpoint) may use the full limit.
+_AGENT_BODY_LIMIT = max(8, int(os.environ.get("SANDANALYZE_AGENT_MAX_BODY_MB", "128"))) * _MiB
+_PUBLIC_BODY_LIMITS = {
+    "auth_cases.api_auth_login": 8 * 1024,
+    "peers_pcap.api_peer_enroll": 8 * 1024,
+    "peers_pcap.api_rev_poll": 256 * 1024,
+    "peers_pcap.api_rev_result": _AGENT_BODY_LIMIT,
+    "peers_pcap.api_rev_upload": _AGENT_BODY_LIMIT,
+}
+_LARGE_BODY_ENDPOINTS = frozenset({"re_sandbox.api_upload_sample", "auth_cases.api_yara_upload", "peers_pcap.api_rev_exec"})
+_JSON_BODY_LIMIT = 256 * _MiB
 
 # Routes reachable without a JWT: the sign-in shell with its static assets, plus views
 # flagged with @public_endpoint (finalized after the blueprints are registered below).
@@ -82,6 +99,11 @@ def _auth_guard():
     endpoint = request.endpoint
     view = app.view_functions.get(endpoint) if endpoint else None
     if endpoint in _PUBLIC_ENDPOINTS or getattr(view, "_sa_public", False):
+        limit = _PUBLIC_BODY_LIMITS.get(endpoint)
+        if limit is not None:
+            request.max_content_length = limit
+            if not _within_body_limit():
+                return _payload_too_large()
         return None
     identity = auth.authenticate(_bearer_token(request), request.cookies.get(SESSION_COOKIE))
     if not identity:
@@ -89,6 +111,9 @@ def _auth_guard():
         if endpoint is None and not _is_api_path(request.path):
             return None
         return _unauthorized()
+    request.max_content_length = _MAX_UPLOAD_BYTES if endpoint in _LARGE_BODY_ENDPOINTS else _JSON_BODY_LIMIT
+    if not _within_body_limit():
+        return _payload_too_large()
     g.auth = identity
     # Cookie-authenticated state changes must originate from this origin (CSRF defense in depth).
     if (
@@ -183,6 +208,18 @@ def _print_bootstrap_credentials(password: str) -> None:
 _print_bootstrap_credentials(auth.rotate_secrets())
 
 
+def _within_body_limit() -> bool:
+    """Declared bodies over the limit are refused before a handler reads anything."""
+    limit = request.max_content_length
+    return limit is None or request.content_length is None or request.content_length <= limit
+
+
+def _payload_too_large() -> Any:
+    resp = jsonify({"error": f"Request body exceeds the limit allowed for this endpoint ({request.max_content_length} bytes)."})
+    resp.status_code = 413
+    return resp
+
+
 @app.route("/")
 def index():
     g.csp_nonce = secrets.token_urlsafe(18)
@@ -195,9 +232,9 @@ def api_status():
 
 
 # Register Modular Blueprints
-app.register_blueprint(create_auth_cases_blueprint(BASE_DIR, manager, case_manager, yara_manager, update_manager, task_queue, auth))
+app.register_blueprint(create_auth_cases_blueprint(BASE_DIR, manager, case_manager, yara_manager, update_manager, task_queue, auth, annotations_store))
 app.register_blueprint(create_dfir_blueprint(BASE_DIR, manager, annotations_store))
-app.register_blueprint(create_re_sandbox_blueprint(manager, qdb_manager, annotations_store, mcp_server))
+app.register_blueprint(create_re_sandbox_blueprint(manager, qdb_manager, annotations_store, mcp_server, case_manager))
 app.register_blueprint(create_peers_pcap_blueprint(BASE_DIR, manager, case_manager, auth))
 
 _PUBLIC_ENDPOINTS = frozenset(

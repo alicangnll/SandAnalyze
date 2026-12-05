@@ -356,9 +356,52 @@ pre.notes {
 
   <div class="toast hidden" id="toast"></div>
 
-<script>
+<script nonce="__CSP_NONCE__">
 const $ = (s) => document.querySelector(s);
 let currentMode = "disk";
+
+// Session token: handed over in the URL fragment (never sent to the server), kept for this tab only.
+const TOKEN_KEY = "sandacquire_ui_token";
+function uiToken() {
+  try { return sessionStorage.getItem(TOKEN_KEY) || ""; } catch (_) { return ""; }
+}
+(function initToken() {
+  const m = /[#&]token=([a-f0-9]{16,})/.exec(location.href);
+  if (m) {
+    try { sessionStorage.setItem(TOKEN_KEY, m[1]); } catch (_) {}
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+})();
+function showTokenGate() {
+  if ($("#token-gate")) return;
+  const el = document.createElement("div");
+  el.id = "token-gate";
+  el.style.cssText = "position:fixed;inset:0;z-index:9999;background:#0c0c0e;color:#e4e4e7;display:flex;align-items:center;justify-content:center;font-family:var(--mono);padding:24px;";
+  el.innerHTML = `<div style="max-width:520px;line-height:1.6;">
+    <div style="font-size:16px;font-weight:700;margin-bottom:8px;">Session token required</div>
+    <div style="color:#8b8b96;font-size:12.5px;">Open this UI with the full address printed in the terminal (it ends with <code>#token=...</code>), or paste the token here:</div>
+    <div style="display:flex;gap:8px;margin-top:14px;">
+      <input id="token-input" type="text" placeholder="paste token" style="flex:1;background:#121215;color:#e4e4e7;border:1px solid #34343d;border-radius:4px;padding:8px 10px;font-family:var(--mono);" />
+      <button id="token-save" style="background:#e4e4e7;color:#0c0c0e;border:0;border-radius:4px;padding:8px 14px;cursor:pointer;font-weight:600;">Unlock</button>
+    </div></div>`;
+  document.body.appendChild(el);
+  const save = () => {
+    const v = ($("#token-input").value || "").trim();
+    if (!/^[a-f0-9]{16,}$/.test(v)) { toast("That is not a valid token"); return; }
+    try { sessionStorage.setItem(TOKEN_KEY, v); } catch (_) {}
+    location.reload();
+  };
+  $("#token-save").addEventListener("click", save);
+  $("#token-input").addEventListener("keydown", (e) => { if (e.key === "Enter") save(); });
+}
+async function apiFetch(path, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {}, { "X-SandAcquire-Token": uiToken() });
+  if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+  const r = await fetch(path, Object.assign({}, opts, { headers }));
+  if (r.status === 403) showTokenGate();
+  return r;
+}
+if (!uiToken()) showTokenGate();
 let pollTimer = null;
 let lastUpdate = null;
 
@@ -385,6 +428,11 @@ function copyText(label, val) {
   toast(`Copied ${label}: ${val.slice(0, 28)}...`);
 }
 
+document.addEventListener("click", (e) => {
+  const el = e.target.closest ? e.target.closest("[data-copy]") : null;
+  if (el) copyText(el.dataset.copyLabel || "Value", el.dataset.copy || "");
+});
+
 function setMode(m) {
   currentMode = m;
   document.querySelectorAll("#mode-seg .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === m));
@@ -394,7 +442,7 @@ function setMode(m) {
 }
 
 async function loadInfo() {
-  const r = await fetch("/api/info");
+  const r = await apiFetch("/api/info");
   const d = await r.json();
   $("#sys-ver").textContent = `v${d.version}`;
   $("#sys-os").textContent = `${d.os}/${d.arch}`;
@@ -418,9 +466,9 @@ function renderPeer(p) {
     const bundle = JSON.stringify({ name: p.hostname, url: p.url, key_hex: p.key_hex, tls_fingerprint: p.tls_fingerprint });
     body.innerHTML = `
       <div class="kv-grid">
-        <div class="kv-cell copyable" onclick="copyText('Peer URL', '${esc(p.url)}')" title="Click to copy"><span class="kv-k">Peer HTTPS URL</span><span class="kv-v">${esc(p.url)}</span></div>
-        <div class="kv-cell copyable" onclick="copyText('AES-256 Key', '${esc(p.key_hex)}')" title="Click to copy"><span class="kv-k">AES-256-GCM Key</span><span class="kv-v">${esc(p.key_hex)}</span></div>
-        <div class="kv-cell copyable" onclick="copyText('TLS Fingerprint', '${esc(p.tls_fingerprint)}')" title="Click to copy"><span class="kv-k">TLS Cert SHA-256</span><span class="kv-v">${esc(p.tls_fingerprint)}</span></div>
+        <div class="kv-cell copyable" data-copy-label="Peer URL" data-copy="${esc(p.url)}" title="Click to copy"><span class="kv-k">Peer HTTPS URL</span><span class="kv-v">${esc(p.url)}</span></div>
+        <div class="kv-cell copyable" data-copy-label="AES-256 Key" data-copy="${esc(p.key_hex)}" title="Click to copy"><span class="kv-k">AES-256-GCM Key</span><span class="kv-v">${esc(p.key_hex)}</span></div>
+        <div class="kv-cell copyable" data-copy-label="TLS Fingerprint" data-copy="${esc(p.tls_fingerprint)}" title="Click to copy"><span class="kv-k">TLS Cert SHA-256</span><span class="kv-v">${esc(p.tls_fingerprint)}</span></div>
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
         <span class="muted" style="font-size:11px;">Open SandAnalyze &rarr; Agents to manage connected endpoints.</span>
@@ -444,7 +492,7 @@ $("#enroll-go-btn")?.addEventListener("click", async () => {
   if (!srv || !tok) { toast("Enter SandAnalyze Server URL and Enroll Token."); return; }
   b.disabled = true; b.textContent = "Enrolling...";
   try {
-    const r = await fetch("/api/peer/enroll", {
+    const r = await apiFetch("/api/peer/enroll", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ server_url: srv, token: tok }),
@@ -467,11 +515,11 @@ $("#peer-toggle-btn").addEventListener("click", async () => {
   btn.disabled = true;
   try {
     if (lastPeerInfo && lastPeerInfo.running) {
-      const r = await fetch("/api/peer/stop", { method: "POST" });
+      const r = await apiFetch("/api/peer/stop", { method: "POST" });
       renderPeer(await r.json());
       toast("Encrypted peer server stopped.");
     } else {
-      const r = await fetch("/api/peer/start", {
+      const r = await apiFetch("/api/peer/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ listen_addr: "0.0.0.0:8766" }),
@@ -490,7 +538,7 @@ async function loadDevices() {
   const tbody = $("#dev-tbody");
   tbody.innerHTML = `<tr><td colspan="4" class="muted mono" style="padding:12px;">Scanning host devices...</td></tr>`;
   try {
-    const r = await fetch("/api/devices");
+    const r = await apiFetch("/api/devices");
     const d = await r.json();
     const all = [...(d.disks || []), ...(d.memory || [])];
     $("#dev-count").textContent = `${all.length} sources`;
@@ -575,12 +623,12 @@ function renderJob(j) {
         <div class="prog-track"><div class="prog-fill done" style="width:100%;"></div></div>
       </div>
       <div class="kv-grid">
-        <div class="kv-cell copyable" onclick="copyText('Output File', '${esc(m.output_file)}')" title="Click to copy"><span class="kv-k">Output File</span><span class="kv-v">${esc(m.output_file)}</span></div>
-        <div class="kv-cell copyable" onclick="copyText('SHA-256', '${esc(m.raw_sha256)}')" title="Click to copy"><span class="kv-k">Raw SHA-256</span><span class="kv-v">${esc(m.raw_sha256)}</span></div>
-        <div class="kv-cell copyable" onclick="copyText('MD5', '${esc(m.raw_md5)}')" title="Click to copy"><span class="kv-k">Raw MD5</span><span class="kv-v">${esc(m.raw_md5)}</span></div>
-        <div class="kv-cell copyable" onclick="copyText('SHA-1', '${esc(m.raw_sha1)}')" title="Click to copy"><span class="kv-k">Raw SHA-1</span><span class="kv-v">${esc(m.raw_sha1)}</span></div>
+        <div class="kv-cell copyable" data-copy-label="Output File" data-copy="${esc(m.output_file)}" title="Click to copy"><span class="kv-k">Output File</span><span class="kv-v">${esc(m.output_file)}</span></div>
+        <div class="kv-cell copyable" data-copy-label="SHA-256" data-copy="${esc(m.raw_sha256)}" title="Click to copy"><span class="kv-k">Raw SHA-256</span><span class="kv-v">${esc(m.raw_sha256)}</span></div>
+        <div class="kv-cell copyable" data-copy-label="MD5" data-copy="${esc(m.raw_md5)}" title="Click to copy"><span class="kv-k">Raw MD5</span><span class="kv-v">${esc(m.raw_md5)}</span></div>
+        <div class="kv-cell copyable" data-copy-label="SHA-1" data-copy="${esc(m.raw_sha1)}" title="Click to copy"><span class="kv-k">Raw SHA-1</span><span class="kv-v">${esc(m.raw_sha1)}</span></div>
         <div class="kv-cell"><span class="kv-k">Bad Sectors (0x00)</span><span class="kv-v">${m.bad_blocks_zero_filled || 0}</span></div>
-        <div class="kv-cell copyable" onclick="copyText('Manifest', '${esc(j.manifest_path || "")}')" title="Click to copy"><span class="kv-k">Manifest JSON</span><span class="kv-v">${esc(j.manifest_path || "—")}</span></div>
+        <div class="kv-cell copyable" data-copy-label="Manifest" data-copy="${esc(j.manifest_path || "")}" title="Click to copy"><span class="kv-k">Manifest JSON</span><span class="kv-v">${esc(j.manifest_path || "—")}</span></div>
       </div>`;
   } else if (j.status === "error") {
     pill.className = "pill err";
@@ -596,7 +644,7 @@ function renderJob(j) {
 
 async function pollJob() {
   try {
-    const r = await fetch("/api/job");
+    const r = await apiFetch("/api/job");
     const j = await r.json();
     renderJob(j);
     if (j.status !== "running" && pollTimer) {
@@ -663,7 +711,7 @@ function renderUpdateModal(u) {
 document.querySelectorAll("#mode-seg .seg-btn").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
 $("#refresh-btn").addEventListener("click", loadDevices);
 $("#quit-btn").addEventListener("click", async () => {
-  try { await fetch("/api/quit", { method: "POST" }); } catch (_) {}
+  try { await apiFetch("/api/quit", { method: "POST" }); } catch (_) {}
   window.close();
   document.body.innerHTML = `<div style="padding:32px;font-family:var(--mono);color:var(--muted);">SandAcquire desktop server stopped. You may close this window.</div>`;
 });
@@ -680,7 +728,7 @@ $("#start-btn").addEventListener("click", async () => {
     compress: $("#compress-chk").checked,
   };
   try {
-    const r = await fetch("/api/acquire", {
+    const r = await apiFetch("/api/acquire", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -710,7 +758,7 @@ $("#upd-recheck-btn").addEventListener("click", async () => {
   const b = $("#upd-recheck-btn");
   b.disabled = true; b.textContent = "Checking...";
   try {
-    const r = await fetch("/api/update/check", { method: "POST" });
+    const r = await apiFetch("/api/update/check", { method: "POST" });
     const u = await r.json();
     renderUpdatePill(u);
     renderUpdateModal(u);
@@ -723,7 +771,7 @@ loadInfo();
 loadDevices();
 setTimeout(async () => {
   try {
-    const r = await fetch("/api/update");
+    const r = await apiFetch("/api/update");
     renderUpdatePill(await r.json());
   } catch (_) {}
 }, 2200);

@@ -17,11 +17,26 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+from sandanalyze.engine import worker_environment
+
 ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 
 
 def strip_ansi(text: str) -> str:
     return ANSI_ESCAPE_RE.sub("", text)
+
+
+_LOG_TAIL_BYTES = 512 * 1024
+
+
+def _read_log_tail(path: str) -> str:
+    """Return at most the last 512 KiB of a session log (a long debug session must not be slurped whole)."""
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        if size > _LOG_TAIL_BYTES:
+            f.seek(size - _LOG_TAIL_BYTES)
+        data = f.read(_LOG_TAIL_BYTES)
+    return data.decode("utf-8", errors="replace")
 
 
 @dataclass
@@ -81,18 +96,20 @@ class QdbManager:
         self._active: dict[str, QdbSession] = {}
         self._lock = threading.Lock()
 
-    def _resolve_sample(self, filename: str) -> str:
+    def _resolve_sample(self, filename: str, uploads_dir: str | None = None) -> str:
         safe = os.path.basename(filename)
-        full = os.path.abspath(os.path.join(self.uploads_dir, safe))
-        if not full.startswith(self.uploads_dir) or not os.path.isfile(full):
+        base = os.path.abspath(uploads_dir) if uploads_dir else self.uploads_dir
+        full = os.path.abspath(os.path.join(base, safe))
+        if os.path.dirname(full) != base or not os.path.isfile(full):
             raise FileNotFoundError(f"Sample not found: {safe}")
         return full
 
-    def start_session(self, config: dict[str, Any]) -> QdbSession:
+    def start_session(self, config: dict[str, Any], uploads_dir: str | None = None) -> QdbSession:
+        """Start an interactive debugger; `uploads_dir` is the active case workspace, not the default one."""
         sample_name = config.get("filename", "")
         if not sample_name:
             raise ValueError("Target binary is required")
-        sample_path = self._resolve_sample(sample_name)
+        sample_path = self._resolve_sample(sample_name, uploads_dir)
 
         mode = config.get("mode", "windows_sandbox")
         if mode.startswith("reverseeasy_"):
@@ -148,9 +165,9 @@ class QdbManager:
         }
 
         master_fd, slave_fd = pty.openpty()
-        env = os.environ.copy()
+        # Emulation subprocesses never inherit provider keys or tokens from the server environment.
+        env = worker_environment()
         env["TERM"] = "xterm-256color"
-        env["PYTHONUNBUFFERED"] = "1"
 
         proc = subprocess.Popen(
             [sys.executable, "-u", "-m", "sandanalyze.worker", json.dumps(worker_cfg)],
@@ -344,7 +361,7 @@ class QdbManager:
         if meta.get("status") == "running":
             meta["status"] = "exited"
         log_path = os.path.join(sdir, "session.log")
-        meta["output"] = open(log_path, "r", encoding="utf-8", errors="replace").read() if os.path.isfile(log_path) else ""
+        meta["output"] = _read_log_tail(log_path) if os.path.isfile(log_path) else ""
         return meta
 
     def get_cast_path(self, session_id: str) -> str | None:

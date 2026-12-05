@@ -493,7 +493,7 @@ def _run_qiling(config: dict[str, Any]) -> int:
 
     debugger = config.get("debugger", "nodebug")
     verbose = _parse_verbosity(config.get("verbose", "debug"), QL_VERBOSE)
-    timeout = int(config.get("timeout", 0) or 0)
+    timeout = max(1000, min(int(config.get("timeout", 0) or 0) or 300000, 1800000))
     rootfs_base = config.get("rootfs_base", "examples/rootfs")
     extra_args = shlex.split(config.get("argv") or "")
     capture_telemetry = bool(config.get("capture_telemetry", True))

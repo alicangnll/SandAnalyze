@@ -122,7 +122,7 @@ def _extract_code_image(path: str) -> tuple[bytes, int, int, str]:
 
         # Pure-Python PE fallback
         e_lfanew = struct.unpack_from("<I", data, 0x3C)[0]
-        if e_lfanew + 24 <= len(data) and data[e_lfanew : e_lfanew + 4] == b"PE\x00\x00":
+        if e_lfanew + 64 <= len(data) and data[e_lfanew : e_lfanew + 4] == b"PE\x00\x00":
             machine, num_sec, _, _, _, opt_size, _ = struct.unpack_from("<HHIIIHH", data, e_lfanew + 4)
             arch_name, _ = PE_MACHINES.get(machine, ("x86_64", 64))
             opt_off = e_lfanew + 24

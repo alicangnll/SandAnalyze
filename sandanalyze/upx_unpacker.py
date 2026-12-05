@@ -82,6 +82,9 @@ class _BitReader:
         return bit
 
 
+_MAX_EMULATED_IMAGE = 256 * 1024 * 1024  # upper bound for a header-declared image size
+
+
 def decompress_nrv2b(src: bytes, word_bits: int = 32, max_out: int = 64 * 1024 * 1024) -> bytes:
     """Pure-Python UCL/UPX NRV2B decompressor."""
     br = _BitReader(src, word_bits)
@@ -125,9 +128,9 @@ def decompress_nrv2b(src: bytes, word_bits: int = 32, max_out: int = 64 * 1024 *
             raise ValueError(f"NRV2B invalid match offset {m_off} at out={len(out)}")
 
         m_pos = len(out) - m_off
-        out.append(out[m_pos])
-        m_pos += 1
-        for _ in range(m_len):
+        for _ in range(m_len + 1):  # first byte plus the match; the bound applies to every copied byte
+            if len(out) > max_out:
+                raise ValueError("UPX stream exceeds the output limit")
             out.append(out[m_pos])
             m_pos += 1
 
@@ -180,9 +183,9 @@ def decompress_nrv2d(src: bytes, word_bits: int = 32, max_out: int = 64 * 1024 *
             raise ValueError(f"NRV2D invalid match offset {m_off} at out={len(out)}")
 
         m_pos = len(out) - m_off
-        out.append(out[m_pos])
-        m_pos += 1
-        for _ in range(m_len):
+        for _ in range(m_len + 1):  # first byte plus the match; the bound applies to every copied byte
+            if len(out) > max_out:
+                raise ValueError("UPX stream exceeds the output limit")
             out.append(out[m_pos])
             m_pos += 1
 
@@ -239,9 +242,9 @@ def decompress_nrv2e(src: bytes, word_bits: int = 32, max_out: int = 64 * 1024 *
             raise ValueError(f"NRV2E invalid match offset {m_off} at out={len(out)}")
 
         m_pos = len(out) - m_off
-        out.append(out[m_pos])
-        m_pos += 1
-        for _ in range(m_len):
+        for _ in range(m_len + 1):  # first byte plus the match; the bound applies to every copied byte
+            if len(out) > max_out:
+                raise ValueError("UPX stream exceeds the output limit")
             out.append(out[m_pos])
             m_pos += 1
 
@@ -411,7 +414,9 @@ def _try_unpack_pe_unicorn(data: bytes) -> tuple[bytes, dict[str, Any]] | None:
 
     is_64 = pe.FILE_HEADER.Machine == 0x8664
     image_base = pe.OPTIONAL_HEADER.ImageBase
-    size_of_image = max(pe.OPTIONAL_HEADER.SizeOfImage, 0x20000)
+    # SizeOfImage is attacker-controlled: clamp it to what the sections actually need and to 256 MB.
+    needed = max((s.VirtualAddress + max(s.Misc_VirtualSize, s.SizeOfRawData)) for s in secs) if secs else 0
+    size_of_image = min(max(pe.OPTIONAL_HEADER.SizeOfImage, needed, 0x20000), _MAX_EMULATED_IMAGE)
     aligned_img = (size_of_image + 0xFFF) & ~0xFFF
     oep_low = image_base + upx0.VirtualAddress
     oep_high = oep_low + max(upx0.Misc_VirtualSize, 0x1000)

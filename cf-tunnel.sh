@@ -8,7 +8,7 @@
 #
 # The token is typed by hand and handed to the cloudflared container for this launch only: it is
 # never written to .env, to disk or to the shell history. In Cloudflare Zero Trust the tunnel's
-# public hostname must point to the service http://localhost:5050.
+# public hostname must point to http://localhost:5050 (or http://sandanalyze:5050).
 set -eu
 
 cd "$(dirname "$0")"
@@ -97,13 +97,16 @@ start_named() {
     fi
     if ! wait_registered tunnel; then
         log "Cloudflare did not accept the connector. Recent cloudflared output:"
-        current_log tunnel | grep -v '^$' | grep -v -F -- "$SANDANALYZE_TUNNEL_TOKEN" | tail -n 8 | sed 's/^/  /' || true
+        # The token reaches awk through its environment, never through a command line visible in `ps`.
+        current_log tunnel | SA_TUNNEL_TOKEN="$SANDANALYZE_TUNNEL_TOKEN" awk '!index($0, ENVIRON["SA_TUNNEL_TOKEN"])' | grep -v '^$' | tail -n 8 | sed 's/^/  /' || true
         unset SANDANALYZE_TUNNEL_TOKEN
+        # Do not leave a sidecar crash-looping on an invalid token.
+        docker compose --profile tunnel rm -sf tunnel >/dev/null 2>&1 || true
         exit 1
     fi
     unset SANDANALYZE_TUNNEL_TOKEN
     log "Tunnel is registered with Cloudflare."
-    log "Public hostname: in Cloudflare Zero Trust route it to the service http://localhost:5050."
+    log "Public hostname: in Cloudflare Zero Trust route it to http://localhost:5050 (http://sandanalyze:5050 also works)."
     log "The admin password is in: docker compose logs sandanalyze | grep \"password :\" | tail -n 1"
     log "Close public access with: ./cf-tunnel.sh stop"
 }

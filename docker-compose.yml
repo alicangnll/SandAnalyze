@@ -43,6 +43,12 @@ services:
     security_opt:
       - no-new-privileges:true
     pids_limit: 16
+    networks:
+      default:
+        aliases:
+          # Lets a Cloudflare public hostname use http://sandanalyze:5050 as well as
+          # http://localhost:5050; inside this namespace both names reach the app.
+          - sandanalyze
 
   sandanalyze:
     platform: linux/amd64

@@ -1,6 +1,11 @@
-flask
-gunicorn
-requests
-qiling
-capstone
-pefile
+# Direct dependencies, bounded to the lines verified in the shipped image, plus the transitive
+# packages that carry TLS/request parsing (lower bounds = versions with known fixes applied).
+flask>=3.1.3,<4
+werkzeug>=3.1.9,<4
+gunicorn>=27.0.1,<29
+requests>=2.34.2,<3
+urllib3>=2.8.0,<3
+certifi>=2026.11.20
+qiling>=1.4.6,<2
+capstone>=5.0.9,<6
+pefile>=2024.8.26

@@ -197,6 +197,18 @@ def _validate_jpeg(f, off: int, file_size: int) -> tuple[int, str] | None:
     return eoi + 2, "JPEG Image"
 
 
+# Cheap in-memory rejection: when the whole span that a validator would inspect lies inside the
+# current chunk and the structure's footer is absent, the validator (which re-reads megabytes from
+# disk) is skipped. This keeps files full of false magic bytes linear instead of quadratic.
+_PRECHECK = {
+    b"%PDF-": (b"%%EOF", 4 * 1024 * 1024),
+    b"PK\x03\x04": (b"PK\x05\x06", 4 * 1024 * 1024),
+    b"\xff\xd8\xff": (b"\xff\xd9", 2 * 1024 * 1024),
+    b"\x89PNG\r\n\x1a\n": (b"IEND\xaeB`\x82", 8 * 1024 * 1024),
+    b"MZ": (b"PE\x00\x00", 0x400),
+}
+_MAX_CANDIDATES_PER_CHUNK = 2000
+
 _CARVE_SIGNATURES = [
     (b"MZ", "PE Executable", "exe", _validate_pe),
     (b"\x7fELF", "ELF Binary", "elf", _validate_elf),
@@ -236,12 +248,17 @@ def carve_raw_files(path: str, max_scan_mb: int = 128, max_hits: int = 120) -> d
                     break
                 pos = 0
                 per_chunk_kind = 0
-                while len(hits) < max_hits and per_chunk_kind < 25:
+                attempts = 0
+                precheck = _PRECHECK.get(magic)
+                while len(hits) < max_hits and per_chunk_kind < 25 and attempts < _MAX_CANDIDATES_PER_CHUNK:
                     idx = chunk.find(magic, pos)
                     if idx < 0:
                         break
                     pos = idx + len(magic)
+                    attempts += 1
                     abs_off = base_off + idx
+                    if precheck and idx + precheck[1] <= len(chunk) and chunk.find(precheck[0], idx, idx + precheck[1]) < 0:
+                        continue  # no footer anywhere in the span: cannot be a complete object
                     # Skip offset 0 if it's just the outer file itself
                     if abs_off == 0 and file_size <= _MAX_CARVE_BYTES:
                         continue

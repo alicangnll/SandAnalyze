@@ -877,6 +877,7 @@ def _analyze_pcap_uncached(path: str, keylog_text: str = "") -> dict[str, Any]:
     smb_pending_create: dict[str, str] = {}
     smb_file_names: dict[str, str] = {}
     smb_file_chunks: dict[str, dict[int, bytes]] = {}
+    smb_bytes_held = 0  # total SMB payload held in memory across all files
     smb_file_meta: dict[str, dict[str, Any]] = {}
     auth_events: list[dict[str, Any]] = []
     packets_preview: list[dict[str, Any]] = []
@@ -1022,10 +1023,10 @@ def _analyze_pcap_uncached(path: str, keylog_text: str = "") -> dict[str, Any]:
                         rlen = struct.unpack_from("!H", pl, rpos + 3)[0]
                         if rpos + 5 + rlen > len(pl):
                             break
-                        if rtype == 0x17:
+                        if rtype == 0x17 and rlen <= 16384:  # only short records are needed for the plaintext preview
                             dir_key = "client" if (sip, sp) == tls_by_flow[fid].get("client_ep") else "server"
                             bucket = tls_app_records.setdefault(fid, {"client": [], "server": []})[dir_key]
-                            if len(bucket) < 32:
+                            if len(bucket) < 16:
                                 bucket.append((pl[rpos : rpos + 5], pl[rpos + 5 : rpos + 5 + rlen]))
                         rpos += 5 + rlen
                 elif pl.startswith((b"GET ", b"POST ", b"HEAD ", b"PUT ", b"DELETE ", b"OPTIONS ", b"CONNECT ", b"HTTP/1.")):
@@ -1073,8 +1074,10 @@ def _analyze_pcap_uncached(path: str, keylog_text: str = "") -> dict[str, Any]:
                         f_id = smb["file_id"]
                         f_off = int(smb.get("file_offset") or 0)
                         chunks = smb_file_chunks.setdefault(f_id, {})
-                        if sum(len(v) for v in chunks.values()) < 4 * 1024 * 1024:
+                        if (sum(len(v) for v in chunks.values()) < 4 * 1024 * 1024 and smb_bytes_held < 32 * 1024 * 1024
+                                and len(smb_file_meta) < 64):
                             chunks[f_off] = smb["write_data"]
+                            smb_bytes_held += len(smb["write_data"])
                             smb_file_meta.setdefault(f_id, {
                                 "file_id": f_id,
                                 "filename": smb_file_names.get(f_id, f"smb_{f_id[:8]}.bin"),

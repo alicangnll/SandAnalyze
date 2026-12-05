@@ -190,7 +190,7 @@
       const inner = lookupBase(low.slice(0, -1));
       if (inner) return { tok, cat: `${inner.cat} (CR0)`, desc: `${inner.desc} Trailing '.' updates Condition Register CR0 based on result.`, ex: inner.ex };
     }
-    if (MULTI_EXTRA[low]) {
+    if (Object.hasOwn(MULTI_EXTRA, low)) {
       const [cat, desc, ex] = MULTI_EXTRA[low];
       return { tok, cat, desc, ex };
     }

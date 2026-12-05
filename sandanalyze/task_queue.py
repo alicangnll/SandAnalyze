@@ -17,6 +17,7 @@ class BackgroundTaskQueue:
         self._lock = threading.Lock()
         self._tasks: dict[str, dict[str, Any]] = {}
         self._max_history = max_history
+        self._max_pending = 16
 
     def submit(self, kind: str, target: str, fn: Callable[[], Any]) -> dict[str, Any]:
         tid = f"task_{secrets.token_hex(6)}"
@@ -33,6 +34,9 @@ class BackgroundTaskQueue:
             "result": None,
         }
         with self._lock:
+            pending = sum(1 for t in self._tasks.values() if t["status"] in ("queued", "running"))
+            if pending >= self._max_pending:
+                raise RuntimeError(f"Background task queue is full ({pending} pending)")
             self._tasks[tid] = rec
             if len(self._tasks) > self._max_history:
                 oldest = sorted(self._tasks.values(), key=lambda t: t["created_at"])
