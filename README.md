@@ -184,7 +184,27 @@ docker logs sandanalyze 2>&1 | grep -A3 "bootstrap admin"
 - **Immutable Container / Değişmez Konteyner**: The root filesystem is read-only (`read_only: true`), Linux capabilities are dropped, privilege escalation is blocked, and core dumps are disabled. The in-app **Upgrade** action is therefore disabled in Docker (HTTP `409`); update by rebuilding the image (`docker compose up --build -d`). The **Restart** action still works and prints a fresh admin password.
 - **Apple Silicon (M1/M2/M3/M4)**: `docker-compose.yml` pins `platform: linux/amd64` for full Unicorn / Qiling emulation stability.
 - **Local Ollama / Host AI**: To reach an Ollama or LM Studio instance running on the host from inside Docker, set `OLLAMA_BASE_URL=http://host.docker.internal:11434/v1` in `.env`.
-- **Remote SandAcquire Agents (LAN / Network)**: `docker-compose.yml` publishes `127.0.0.1:5050:5050` only. Agents enroll through four machine-authenticated endpoints (enrollment token, then per-agent AES-256-GCM) and never need the admin password. For remote agents, keep the localhost binding and expose the app through a TLS reverse proxy (Nginx/Caddy) or an SSH tunnel rather than publishing the plaintext port on all interfaces.
+- **Remote SandAcquire Agents (LAN / Network)**: `docker-compose.yml` publishes `127.0.0.1:5050:5050` only. Agents enroll through four machine-authenticated endpoints (enrollment token, then per-agent AES-256-GCM) and never need the admin password. For remote agents, keep the localhost binding and expose the app through a TLS reverse proxy (Nginx/Caddy), an SSH tunnel, or the on-demand Cloudflare Tunnel below rather than publishing the plaintext port on all interfaces.
+
+#### On-Demand Cloudflare Tunnel / İsteğe Bağlı Cloudflare Tunnel
+The app is never reachable from the internet by default. When you need remote access, start a `cloudflared` sidecar that opens an **outbound-only** tunnel to Cloudflare — nothing is published on the host, and a plain `docker compose up -d` never starts it:
+```bash
+# Ephemeral tunnel (no Cloudflare account): random https://<name>.trycloudflare.com, new on every start
+docker compose --profile tunnel-quick up -d
+docker compose logs tunnel-quick | grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' | head -1
+docker compose stop tunnel-quick            # close public access again
+
+# Named tunnel with a stable hostname: create a remotely-managed tunnel in Cloudflare Zero Trust,
+# route its public hostname to service http://sandanalyze:5050, put the tunnel token in .env as
+# SANDANALYZE_TUNNEL_TOKEN=eyJ... (it is handed to the sidecar only, never to the app container) and run:
+docker compose --profile tunnel up -d
+docker compose stop tunnel
+```
+`--profile` must precede the subcommand in current Docker Compose versions. Without a token the named sidecar exits with `requires the ID or name of the tunnel to run as ...`. A running sidecar is not affected by a later plain `docker compose up -d`, so public access lasts until you `stop` it; `docker compose down` only removes the services of the profiles it is given (stopped sidecars linger as exited containers).
+- **Security**: the full JWT authentication, CSRF checks and CSP stay in force behind the tunnel. For a named tunnel, add a Cloudflare Access application in front of the hostname (approved e-mails / mTLS) so only identities you allow ever reach the sign-in page. Keep Cloudflare features that inject scripts into pages (e.g. Rocket Loader) disabled for this hostname — the strict nonce-based CSP blocks them.
+- **Sidecar hardening**: `cloudflared` is pinned by version and digest, runs as an unprivileged user on a read-only root filesystem with all capabilities dropped and `no-new-privileges`, publishes no ports, and only starts when its profile is requested.
+- **Real client IPs**: the tunnel sidecars (`10.254.254.3` / `10.254.254.4`) are the only trusted proxies, so sign-in throttling sees each visitor's own address instead of one shared gateway.
+- **Cloudflare limits**: responses longer than ~100 s are cut with HTTP 524 (run very long analyses locally or through `/api/tasks`), and upload size depends on the plan (100 MB on Free) — upload large evidence locally. Quick tunnels are for temporary use: no uptime guarantee and a URL that lives only as long as the container.
 
 #### Security & Authentication / Kimlik Doğrulama
 - **Per-boot bootstrap admin**: every process start creates the account `admin` with a new ~124-bit random password (printed once to the log) and a new JWT signing key. A restart therefore invalidates the previous password and every active session.
@@ -202,6 +222,7 @@ docker logs sandanalyze 2>&1 | grep -A3 "bootstrap admin"
   - `SANDANALYZE_TRUSTED_PROXIES="172.18.0.0/16"` — CIDRs whose `X-Forwarded-For` may be trusted for client IPs (never set when the app is directly reachable).
   - `SANDANALYZE_USERS="alice:pass123:admin,bob:secret:analyst,eve:read:viewer"` — optional additional accounts with static passwords (viewer = read-only, analyst = no upgrade/restart/case deletion). Prefer omitting it and using the per-boot admin account.
   - `SANDANALYZE_ENROLL_TOKEN="SA-STATIC-TOKEN"` — optional static enrollment token for unattended SandAcquire agent onboarding.
+  - `SANDANALYZE_TUNNEL_TOKEN="eyJ..."` — token of a remotely-managed Cloudflare tunnel, used only by `docker compose --profile tunnel up -d` (see On-Demand Cloudflare Tunnel).
   - `SANDANALYZE_THREADS=16` — Gunicorn gthread worker thread count (default `16`). Keep one Gunicorn worker: the session registry is in-memory.
   - `GET /api/health` is the only unauthenticated API route and returns just `{"status":"ok"}` (used by the container healthcheck).
 - **Logs, Healthcheck & Stop**:

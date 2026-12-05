@@ -1,3 +1,21 @@
+# Shared runtime hardening for the on-demand Cloudflare Tunnel sidecars (must precede its use).
+x-tunnel: &tunnel
+  image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+  user: "65532:65532"
+  restart: unless-stopped
+  init: true
+  depends_on:
+    sandanalyze:
+      condition: service_healthy
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  pids_limit: 64
+  ulimits:
+    core: 0
+
 services:
   sandanalyze:
     platform: linux/amd64
@@ -8,7 +26,7 @@ services:
     restart: unless-stopped
     init: true
     ports:
-      # Localhost only. For LAN / remote SandAcquire agents put a TLS reverse proxy in front
+      # Localhost only. For LAN / remote access start the on-demand Cloudflare Tunnel below
       # (or use an SSH tunnel) instead of publishing the port on all interfaces.
       - "127.0.0.1:5050:5050"
     env_file:
@@ -17,8 +35,15 @@ services:
     environment:
       - HOST=0.0.0.0
       - PORT=5050
+      # Only the Cloudflare Tunnel sidecars below may vouch for a client IP (X-Forwarded-For).
+      - SANDANALYZE_TRUSTED_PROXIES=${SANDANALYZE_TRUSTED_PROXIES:-10.254.254.3,10.254.254.4}
+      # The tunnel token from .env belongs to the sidecar only: blank it out for the app container.
+      - SANDANALYZE_TUNNEL_TOKEN=
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    networks:
+      default:
+        ipv4_address: 10.254.254.2
     # No host bind mounts: uploads, cases, reports, sessions and rules live in Docker-managed
     # volumes (`docker compose down -v` erases them). Nothing is written to local folders.
     volumes:
@@ -42,6 +67,37 @@ services:
     pids_limit: 512
     ulimits:
       core: 0
+
+  # On-demand public access through a Cloudflare Tunnel. Neither sidecar starts with a plain
+  # `docker compose up -d`; both are outbound-only (no published ports) and hardened like the app.
+  tunnel-quick:
+    <<: *tunnel
+    profiles: ["tunnel-quick"]
+    # Ephemeral random https://<name>.trycloudflare.com (no Cloudflare account), printed in the logs.
+    command: tunnel --no-autoupdate --url http://sandanalyze:5050
+    networks:
+      default:
+        ipv4_address: 10.254.254.3
+
+  tunnel:
+    <<: *tunnel
+    profiles: ["tunnel"]
+    # Named tunnel with a stable hostname, routed by the public hostname configured in the
+    # Cloudflare Zero Trust dashboard. Requires SANDANALYZE_TUNNEL_TOKEN in .env (without it
+    # cloudflared exits with "requires the ID or name of the tunnel to run as ...").
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${SANDANALYZE_TUNNEL_TOKEN:-}
+    networks:
+      default:
+        ipv4_address: 10.254.254.4
+
+networks:
+  default:
+    # Fixed small subnet so the tunnel sidecars keep predictable, individually trusted addresses.
+    ipam:
+      config:
+        - subnet: 10.254.254.0/24
 
 volumes:
   uploads:
