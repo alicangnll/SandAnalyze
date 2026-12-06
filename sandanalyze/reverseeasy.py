@@ -17,6 +17,8 @@ import time
 from collections import Counter
 from typing import Any
 
+from sandanalyze.rootfs_setup import RootfsNotReadyError, prepare_windows_rootfs
+
 
 URL_RE = re.compile(r"https?://[^\s\"'<>]{4,200}", re.IGNORECASE)
 IPV4_RE = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
@@ -217,6 +219,7 @@ def run_reverseeasy(config: dict[str, Any], patch_qiling_compat: Any, write_repo
             rootfs = config.get("rootfs") or os.path.join(
                 rootfs_base, "x8664_windows" if arch_choice == "x86_64" else "x86_windows"
             )
+            prepare_windows_rootfs(rootfs)
             bin_dir = os.path.join(rootfs, "bin")
             os.makedirs(bin_dir, exist_ok=True)
             target_bin = os.path.join(bin_dir, os.path.basename(src))
@@ -243,6 +246,8 @@ def run_reverseeasy(config: dict[str, Any], patch_qiling_compat: Any, write_repo
             ql_arch = arch_map.get(arch_choice, QL_ARCH.X86)
             default_rtfs = f"{'x8664' if arch_choice == 'x86_64' else arch_choice}_{target_os}"
             rootfs = config.get("rootfs") or os.path.join(rootfs_base, default_rtfs)
+            if target_os == "windows" and arch_choice in ("x86", "x86_64"):
+                prepare_windows_rootfs(rootfs, require_dlls=False)
             print(f"[*] ReverseEasy loading {len(raw)} bytes shellcode ({target_os}/{arch_choice})", flush=True)
             ql = Qiling(code=raw, rootfs=rootfs, archtype=ql_arch, ostype=ql_os, verbose=QL_VERBOSE.DEBUG)
         else:
@@ -323,7 +328,8 @@ def run_reverseeasy(config: dict[str, Any], patch_qiling_compat: Any, write_repo
         ql.run(timeout=timeout or 15000)
         return 0
     except Exception as exc:
-        err = f"{type(exc).__name__}: {exc}"
+        # A rootfs problem is an operator task, not an emulation failure: print it as written.
+        err = str(exc) if isinstance(exc, RootfsNotReadyError) else f"{type(exc).__name__}: {exc}"
         if ql is not None:
             try:
                 pc = ql.arch.regs.arch_pc

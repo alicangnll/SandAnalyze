@@ -1266,6 +1266,23 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   color: var(--muted);
   border-radius: 3px;
 }
+.rootfs-hint {
+  grid-column: 1 / -1;
+  padding: 10px 12px;
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  border-radius: 3px;
+  font-size: 12px;
+  line-height: 1.5;
+  display: grid;
+  gap: 6px;
+}
+.rootfs-hint code {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--amber);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
 
 .notes {
   padding: 12px 14px;

@@ -15,6 +15,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+from sandanalyze.rootfs_setup import windows_rootfs_state
+
 ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 
 
@@ -182,6 +184,9 @@ _CLIENT_JOB_KEYS = frozenset({
 })
 _MIN_JOB_TIMEOUT_MS = 1000
 _MAX_JOB_TIMEOUT_MS = 30 * 60 * 1000
+# Both values name the emulation rootfs directory, so anything else is refused.
+_SHELLCODE_OS = frozenset({"windows", "linux"})
+_SHELLCODE_ARCHS = frozenset({"x86", "x86_64", "arm", "arm64", "mips", "powerpc", "riscv32", "riscv64"})
 
 
 def _clamp_job_timeout(value: Any) -> int:
@@ -269,8 +274,10 @@ class SandboxManager:
                 if os.path.isdir(full):
                     rootfs_list.append({"name": name, "path": os.path.relpath(full, self.project_root)})
 
-        win64_dlls = os.path.isdir(os.path.join(self.rootfs_dir, "x8664_windows", "Windows", "System32"))
-        win32_dlls = os.path.isdir(os.path.join(self.rootfs_dir, "x86_windows", "Windows", "System32"))
+        windows = {
+            arch: windows_rootfs_state(os.path.join(self.rootfs_dir, profile))
+            for arch, profile in (("x86_64", "x8664_windows"), ("x86", "x86_windows"))
+        }
 
         return {
             "python_version": platform.python_version(),
@@ -278,7 +285,8 @@ class SandboxManager:
             "os": platform.system(),
             "arch": platform.machine(),
             "dependencies": deps,
-            "windows_rootfs_ready": win64_dlls or win32_dlls,
+            "windows_rootfs_ready": any(state["ready"] for state in windows.values()),
+            "windows_rootfs": windows,
             "rootfs_count": len(rootfs_list),
             "rootfs": rootfs_list,
             "profiles": ANALYSIS_PROFILES,
@@ -337,7 +345,11 @@ class SandboxManager:
             worker_cfg["file_path"] = sample_path
             target_label = os.path.basename(sample_path)
         else:
-            target_label = f"shellcode ({config.get('target_os', 'windows' if engine == 'reverseeasy' else 'linux')}/{config.get('arch', 'x86')})"
+            target_os = str(config.get("target_os") or ("windows" if engine == "reverseeasy" else "linux")).lower()
+            arch = str(config.get("arch") or "x86").lower()
+            if target_os not in _SHELLCODE_OS or arch not in _SHELLCODE_ARCHS:
+                raise ValueError("Unsupported shellcode target_os or arch")
+            target_label = f"shellcode ({target_os}/{arch})"
 
         job = SandboxJob(
             id=job_id,

@@ -21,6 +21,8 @@ import time
 from collections import defaultdict
 from typing import Any
 
+from sandanalyze.rootfs_setup import RootfsNotReadyError, prepare_windows_rootfs
+
 
 WINDOWS_MONITORED_APIS = [
     "LoadLibraryA",
@@ -666,6 +668,7 @@ def _run_qiling(config: dict[str, Any]) -> int:
             rootfs = config.get("rootfs") or os.path.join(
                 rootfs_base, "x8664_windows" if arch_choice == "x86_64" else "x86_windows"
             )
+            prepare_windows_rootfs(rootfs)
             target_bin = _ensure_bin_copy(src, rootfs)
             ql = Qiling([target_bin, *extra_args], rootfs, archtype=ql_arch, ostype=QL_OS.WINDOWS, verbose=verbose)
             attach_telemetry(ql, is_windows=True)
@@ -683,6 +686,7 @@ def _run_qiling(config: dict[str, Any]) -> int:
             src = config["file_path"]
             drive_id = int(config.get("drive_id", 0))
             rootfs = config.get("rootfs") or os.path.join(rootfs_base, "x86_windows")
+            prepare_windows_rootfs(rootfs)
             target_bin = _ensure_bin_copy(src, rootfs)
             print(f"[*] Mapping \\\\.\\PHYSICALDRIVE{drive_id} -> FakeDrive", flush=True)
             ql = Qiling([target_bin, *extra_args], rootfs, archtype=QL_ARCH.X86, ostype=QL_OS.WINDOWS, verbose=verbose)
@@ -1123,6 +1127,8 @@ def _run_qiling(config: dict[str, Any]) -> int:
             ql_arch = arch_map.get(arch_choice, QL_ARCH.X86)
             default_rtfs = rootfs_arch_map.get(arch_choice, f"x86_{target_os}")
             rootfs = config.get("rootfs") or os.path.join(rootfs_base, default_rtfs)
+            if target_os == "windows" and arch_choice in ("x86", "x86_64"):
+                prepare_windows_rootfs(rootfs, require_dlls=False)
 
             print(f"[*] Running {len(shellcode)} bytes of shellcode ({target_os}/{arch_choice})", flush=True)
             ql = Qiling(code=shellcode, rootfs=rootfs, archtype=ql_arch, ostype=ql_os, verbose=verbose)
@@ -1135,7 +1141,8 @@ def _run_qiling(config: dict[str, Any]) -> int:
 
         return 0
     except Exception as exc:
-        err = f"{type(exc).__name__}: {exc}"
+        # A rootfs problem is an operator task, not an emulation failure: print it as written.
+        err = str(exc) if isinstance(exc, RootfsNotReadyError) else f"{type(exc).__name__}: {exc}"
         if ql is not None:
             try:
                 pc = ql.arch.regs.arch_pc

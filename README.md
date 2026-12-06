@@ -108,7 +108,8 @@ pip3 install -r requirements.txt
 *(Static inspection, Capstone disassembly, CFG graph, Pseudo-Code decompiler, YARA, and MCP work even if `qiling` is not installed.)*
 
 ### 2. Optional Rootfs Setup / İsteğe Bağlı Rootfs Kurulumu
-- **Windows DLLs (for Qiling Windows PE emulation)**: Run `dllscollector.bat` as Administrator on a Windows machine and copy `examples/rootfs/x8664_windows` and `examples/rootfs/x86_windows` into this repository.
+- **Windows DLLs (for Qiling Windows PE emulation)**: Run `dllscollector.bat` as Administrator on a Windows machine and copy `examples/rootfs/x8664_windows` and `examples/rootfs/x86_windows` into this repository. Without a Windows machine, `examples/scripts/setup_windows_rootfs.sh` builds a rootfs from the DLLs of the Wine project (needs `python3`, `curl`, `7z`).
+- **Windows registry hives**: they do not have to be complete. Before every Windows emulation SandAnalyze creates any missing hive (`SECURITY`, `SAM`, `SOFTWARE`, `SYSTEM`, `HARDWARE`, `NTUSER.DAT`) itself and never modifies an existing one, so the `SAM` and `SECURITY` hives that `dllscollector.bat` deliberately does not export are filled in automatically. Under Docker the DLL folders live in a named volume: see *Windows Emulation Rootfs* below before importing them into a stack that has already started.
 - **macOS Dylibs**: Run `./dylibcollector_macos.sh` on macOS. On macOS 11+ (including Apple Silicon), the script automatically extracts `libSystem.B.dylib`, `libc++.1.dylib`, `libc++abi.dylib`, and `libobjc.A.dylib` from the Rosetta/x86_64 `dyld_shared_cache` using `ipsw` (`brew install blacktop/tap/ipsw`).
 
 ### 3. AI Provider Configuration (`.env`)
@@ -191,6 +192,15 @@ If the guard container is restarted, the application notices the lost interface 
   docker compose cp ./cases/.   sandanalyze:/app/cases/
   ```
   `docker compose down` keeps the volumes; `docker compose down -v` erases all uploaded evidence and paired-agent keys.
+- **Windows Emulation Rootfs / Windows Emülasyon Rootfs'i**: `examples/rootfs/x8664_windows` and `x86_windows` (the DLLs collected with `dllscollector.bat`) are not part of the repository, and two things make them easy to get wrong. A named volume is filled from the image only when it is first created, so adding them to the checkout later and rebuilding does **not** update a stack that has already started; and `docker compose cp` leaves the copy owned by the operator account, while the emulation (which copies the sample into `<rootfs>/bin`) runs as uid 10001. Import them into the running stack from the Docker host, with the two folders placed under `examples/rootfs/` next to `docker-compose.yml`:
+  ```bash
+  docker compose cp ./examples/rootfs/x8664_windows/. sandanalyze:/app/examples/rootfs/x8664_windows/
+  docker compose cp ./examples/rootfs/x86_windows/.    sandanalyze:/app/examples/rootfs/x86_windows/
+  docker run --rm --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE \
+    -v <project>_rootfs:/rootfs alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc \
+    chown -R 10001:10001 /rootfs     # volume name: docker volume ls --filter name=rootfs
+  ```
+  While a profile is missing or not writable, the Environment panel and every Windows PE job repeat exactly these steps; all other profiles and features keep working. A stack that has not been started yet simply takes the folders from the checkout when its rootfs volume is first created.
 - **Immutable Container / Değişmez Konteyner**: The root filesystem is read-only (`read_only: true`), Linux capabilities are dropped, privilege escalation is blocked, and core dumps are disabled. The in-app **Upgrade** action is therefore disabled in Docker (HTTP `409`); update by rebuilding the image (`docker compose up --build -d`). The **Restart** action still works and prints a fresh admin password.
 - **Host Isolation / Ana Bilgisayar Yalıtımı**: no SandAnalyze container has a network of its own (the guard itself runs as root with only `NET_ADMIN` + `NET_RAW`; its single job is to install and watch the rules). A tiny `egress-guard` container (Alpine + `iptables`, pinned by digest) owns the shared network namespace and refuses, in the kernel, every outbound connection to loopback, private, carrier-grade NAT and link-local/metadata ranges; the application starts only after that policy is in place. Even with code execution inside the app container, the Docker host, the host's `localhost` services, the LAN and cloud metadata endpoints are unreachable — only the public internet and Docker's embedded DNS remain. Consequences by design: no `host.docker.internal`, no Ollama/LiteLLM on the host or LAN, and no direct SandAcquire peering to LAN agents (use reverse-connect agents or the tunnel).
 - **Apple Silicon (M1/M2/M3/M4)**: `docker-compose.yml` pins `platform: linux/amd64` for full Unicorn / Qiling emulation stability.
@@ -307,7 +317,7 @@ The HTTP transport `POST http://127.0.0.1:5050/mcp` is JWT-protected like every 
 These are typically expected emulation limitations rather than bugs:
 1. **Unimplemented Windows API or syscall**: Try the **ReverseEasy** profile for Windows binaries or launch **QDB** to pinpoint the exact instruction/API.
 2. **Environment-specific requirements**: Use the **Linux Patch** option (`ql.patch`) or custom `argv` arguments in the Sandbox window.
-3. **Missing DLLs / libraries**: Ensure `dllscollector.bat` (Windows) or `./dylibcollector_macos.sh` (macOS) has been run.
+3. **Missing DLLs / libraries**: Ensure `dllscollector.bat` (Windows) or `./dylibcollector_macos.sh` (macOS) has been run. A Windows job that stops with *"Windows emulation rootfs is not installed"* has no DLLs at all (the default on a fresh clone): see *Docker → Windows Emulation Rootfs* for the import steps.
 4. **Apple Silicon ARM32 Unicorn crashes**: Run via `docker compose up --build -d` (which runs under `linux/amd64`) if 32-bit ARM NEON emulation hits upstream macOS Unicorn JIT issues.
 
 ---

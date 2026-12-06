@@ -26,6 +26,15 @@ WINE_VER="${WINE_VER:-11.0.0.0~noble-1}"
 WINE_BASE="${WINE_BASE:-https://dl.winehq.org/wine-builds/ubuntu/pool/main/w/wine}"
 ROOTFS_DIR="examples/rootfs"
 
+# The DLL copy below overwrites same-named files: never run it over a rootfs that
+# already holds DLLs collected from a real Windows installation.
+for profile in x8664_windows x86_windows; do
+    if [ -e "$ROOTFS_DIR/$profile/Windows/System32/ntdll.dll" ]; then
+        echo "[!] $ROOTFS_DIR/$profile already has Windows DLLs; this script only prepares an empty rootfs." >&2
+        exit 1
+    fi
+done
+
 fetch_and_install() {
     local deb_url="$1" wine_dll_dir="$2" dest="$3"
     local tmp src
@@ -55,7 +64,7 @@ fetch_and_install() {
 }
 
 echo "[*] Generating minimal registry hives ..."
-python3 "$ROOTFS_DIR/scripts/generate_windows_registry.py" \
+python3 examples/scripts/generate_windows_registry.py \
     "$ROOTFS_DIR/x8664_windows" "$ROOTFS_DIR/x86_windows"
 
 fetch_and_install "$WINE_BASE/wine-stable-amd64_${WINE_VER}_amd64.deb" \

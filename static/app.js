@@ -1084,17 +1084,47 @@ async function loadEnvironment() {
       .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
       .join("");
 
+    // Real state of the two Windows profiles: DLLs present and writable by the service user.
+    const win = env.windows_rootfs || {};
+    const winArches = Object.keys(win);
+    const winReady = winArches.filter((arch) => win[arch]?.ready);
+    const winBroken = winArches.filter((arch) => !win[arch]?.ready);
+    const winLabel = !winBroken.length
+      ? t("dyn.win_ready", "Present (x86_64 + x86)")
+      : winReady.length
+        ? t("dyn.win_partial", "Present ({arch} only)").replace("{arch}", winReady.join(", "))
+        : winArches.some((arch) => win[arch]?.dlls_present)
+          ? t("dyn.win_readonly", "Present, not writable")
+          : t("dyn.win_missing", "Missing");
+
     $("#env-detail-cards").innerHTML = `
       <div class="kv"><span class="k">Python</span><span class="v mono">${escapeHtml(env.python_version)}</span></div>
       <div class="kv"><span class="k">${escapeHtml(t("dyn.k_host", "Host"))}</span><span class="v mono">${escapeHtml(env.os)} / ${escapeHtml(env.arch)}</span></div>
       <div class="kv"><span class="k">Qiling / ReverseEasy</span><span class="v">${deps.qiling ? "Ready" : "Not installed"}</span></div>
       <div class="kv"><span class="k">Capstone</span><span class="v">${deps.capstone ? "Installed" : "Not installed"}</span></div>
-      <div class="kv"><span class="k">${escapeHtml(t("dyn.k_win_dlls", "Windows DLLs"))}</span><span class="v">${env.windows_rootfs_ready ? "Present" : "Missing"}</span></div>
+      <div class="kv"><span class="k">${escapeHtml(t("dyn.k_win_dlls", "Windows DLLs"))}</span><span class="v">${escapeHtml(winLabel)}</span></div>
     `;
 
-    $("#rootfs-grid").innerHTML = (env.rootfs || [])
-      .map((r) => `<div class="rootfs-item">${escapeHtml(r.name)}</div>`)
-      .join("") || `<div class="empty-line">${escapeHtml(t("dyn.no_rootfs", "No rootfs directories found."))}</div>`;
+    const rootfsItems = (env.rootfs || []).map((r) => `<div class="rootfs-item">${escapeHtml(r.name)}</div>`);
+    if (winBroken.length) {
+      // Same pinned helper image as docker/egress-guard/Dockerfile; the volume name comes from
+      // `docker volume ls --filter name=rootfs`.
+      const ownerCmd = "docker run --rm --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE -v <project>_rootfs:/rootfs alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc chown -R 10001:10001 /rootfs";
+      const needsDlls = winBroken.some((arch) => !win[arch].dlls_present);
+      const commands = needsDlls
+        ? [
+            "docker compose cp ./examples/rootfs/x8664_windows/. sandanalyze:/app/examples/rootfs/x8664_windows/",
+            "docker compose cp ./examples/rootfs/x86_windows/.    sandanalyze:/app/examples/rootfs/x86_windows/",
+            ownerCmd,
+          ]
+        : [ownerCmd];
+      rootfsItems.push(
+        `<div class="rootfs-hint"><span>${escapeHtml(t(needsDlls ? "dyn.win_hint" : "dyn.win_hint_owner", ""))}</span>` +
+          commands.map((cmd) => `<code>${escapeHtml(cmd)}</code>`).join("") +
+          "</div>",
+      );
+    }
+    $("#rootfs-grid").innerHTML = rootfsItems.join("") || `<div class="empty-line">${escapeHtml(t("dyn.no_rootfs", "No rootfs directories found."))}</div>`;
   } catch (err) {
     showToast(`Environment error: ${err.message}`);
   }
