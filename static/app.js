@@ -1107,19 +1107,20 @@ async function loadEnvironment() {
 
     const rootfsItems = (env.rootfs || []).map((r) => `<div class="rootfs-item">${escapeHtml(r.name)}</div>`);
     if (winBroken.length) {
-      // Same pinned helper image as docker/egress-guard/Dockerfile; the volume name comes from
-      // `docker volume ls --filter name=rootfs`.
-      const ownerCmd = "docker run --rm --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE -v <project>_rootfs:/rootfs alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc chown -R 10001:10001 /rootfs";
+      // The Docker image ships Windows DLLs and installs them into the rootfs volume on start;
+      // elsewhere the rootfs has to be built or collected first.
+      const bundled = Boolean(env.windows_rootfs_bundled);
       const needsDlls = winBroken.some((arch) => !win[arch].dlls_present);
-      const commands = needsDlls
-        ? [
-            "docker compose cp ./examples/rootfs/x8664_windows/. sandanalyze:/app/examples/rootfs/x8664_windows/",
-            "docker compose cp ./examples/rootfs/x86_windows/.    sandanalyze:/app/examples/rootfs/x86_windows/",
-            ownerCmd,
-          ]
-        : [ownerCmd];
+      const ownerCmd = "docker run --rm --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE -v <project>_rootfs:/rootfs alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc chown -R 10001:10001 /rootfs";
+      const [hintKey, commands] = !needsDlls
+        ? bundled
+          ? ["dyn.win_hint_owner", [ownerCmd]]
+          : ["dyn.win_hint_local_owner", ["chmod -R u+w examples/rootfs/x8664_windows examples/rootfs/x86_windows"]]
+        : bundled
+          ? ["dyn.win_hint_bundled", ["docker compose up -d --force-recreate sandanalyze", "docker compose logs sandanalyze"]]
+          : ["dyn.win_hint", ["bash examples/scripts/setup_windows_rootfs.sh"]];
       rootfsItems.push(
-        `<div class="rootfs-hint"><span>${escapeHtml(t(needsDlls ? "dyn.win_hint" : "dyn.win_hint_owner", ""))}</span>` +
+        `<div class="rootfs-hint"><span>${escapeHtml(t(hintKey, ""))}</span>` +
           commands.map((cmd) => `<code>${escapeHtml(cmd)}</code>`).join("") +
           "</div>",
       );

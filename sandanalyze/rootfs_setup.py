@@ -1,22 +1,34 @@
 """Windows emulation rootfs preparation for Qiling.
 
-Qiling's Windows backend needs, inside the rootfs profile it emulates in, the DLLs collected by
-``dllscollector.bat`` (``Windows/System32``) and six registry hive files in ``Windows/registry``.
-The DLLs are Microsoft binaries and are never part of the repository, so on a fresh clone (or a
-new Docker host) a Windows job has nothing to load and must stop with instructions instead of a
-raw loader error. The hives can be synthesised: a missing one is generated on demand and an
-existing hive is never touched.
+Qiling's Windows backend needs, inside the rootfs profile it emulates in, PE-format system DLLs
+(``Windows/System32``) and six registry hive files in ``Windows/registry``. Neither is part of the
+repository: the DLLs because they are Microsoft's to distribute, the hives because real ones hold
+password hashes. So they are provided in two ways. The Docker image ships the Wine project's build
+of the DLLs for both profiles and installs it into the rootfs volume on first start, which needs
+no step from whoever runs ``docker compose up``. Outside Docker a rootfs has to be collected
+(``dllscollector.bat``) or built (``examples/scripts/setup_windows_rootfs.sh``); a Windows job
+then stops with instructions instead of a raw loader error if it is missing. The hives are always
+synthesised: a missing one is generated on demand and an existing hive is never touched.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import struct
+import sys
+import time
 from typing import Any
 
 HIVE_FILETIME = 132679680000000000  # fixed timestamp (2020-01-01, FILETIME)
 
 WINDOWS_HIVES = ("SECURITY", "SAM", "SOFTWARE", "SYSTEM", "HARDWARE", "NTUSER.DAT")
+
+# Qiling rootfs profile directory of each Windows architecture.
+WINDOWS_PROFILES = {"x86_64": "x8664_windows", "x86": "x86_windows"}
+
+# Windows DLLs shipped inside the Docker image (see the windows-rootfs stage of the Dockerfile).
+BUNDLED_ROOTFS = "/opt/sandanalyze/windows-rootfs"
 
 # Without these two Qiling cannot even start loading a PE.
 CORE_DLLS = ("ntdll.dll", "kernel32.dll")
@@ -39,21 +51,29 @@ _FIX_OWNER = (
     "docker run --rm --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE -v <project>_rootfs:/rootfs "
     "alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc chown -R 10001:10001 /rootfs"
 )
-_MISSING_DLLS = (
+_BUNDLED_NOT_INSTALLED = (
+    "The Windows DLLs bundled with the image are not installed in the rootfs volume: "
+    "{rootfs}/Windows/System32 has no Windows DLLs (ntdll.dll, kernel32.dll).\n"
+    "Recreate the application container so they are installed on start, and read its log:\n"
+    "  docker compose up -d --force-recreate sandanalyze\n"
+    "  docker compose logs sandanalyze"
+)
+_COLLECTED_NOT_INSTALLED = (
     "Windows emulation rootfs is not installed: {rootfs}/Windows/System32 has no Windows DLLs "
     "(ntdll.dll, kernel32.dll).\n"
-    "Qiling needs the DLLs collected with dllscollector.bat; they are not part of the repository.\n"
-    "Import them from the Docker host (README: Docker > Windows emulation rootfs):\n"
-    "  docker compose cp ./examples/rootfs/x8664_windows/. sandanalyze:/app/examples/rootfs/x8664_windows/\n"
-    "  docker compose cp ./examples/rootfs/x86_windows/.    sandanalyze:/app/examples/rootfs/x86_windows/\n"
-    f"  {_FIX_OWNER}\n"
-    "  (volume name: docker volume ls --filter name=rootfs)"
+    "Build it from the Wine project's DLLs, or collect it with dllscollector.bat on a Windows machine:\n"
+    "  bash examples/scripts/setup_windows_rootfs.sh\n"
+    "  (README: Optional Rootfs Setup)"
 )
-_NOT_WRITABLE = (
+_BUNDLED_NOT_WRITABLE = (
     "Windows emulation rootfs {rootfs} is not writable by the user running SandAnalyze ({reason}).\n"
     "Fix its ownership from the Docker host:\n"
     f"  {_FIX_OWNER}\n"
     "  (volume name: docker volume ls --filter name=rootfs)"
+)
+_COLLECTED_NOT_WRITABLE = (
+    "Windows emulation rootfs {rootfs} is not writable by the user running SandAnalyze ({reason}).\n"
+    "  chmod -R u+w examples/rootfs/x8664_windows examples/rootfs/x86_windows"
 )
 
 
@@ -161,13 +181,85 @@ def ensure_windows_registry(rootfs: str, overwrite: bool = False) -> list[str]:
     return written
 
 
+def bundled_rootfs_available() -> bool:
+    """True in the Docker image, which ships the Windows DLLs for both profiles."""
+    return os.path.isdir(BUNDLED_ROOTFS)
+
+
 def prepare_windows_rootfs(rootfs: str, require_dlls: bool = True) -> None:
     """Make `rootfs` usable for Qiling Windows emulation, or raise an error that says what to do."""
+    bundled = bundled_rootfs_available()
     if require_dlls and not _dlls_present(rootfs):
-        raise RootfsNotReadyError(_MISSING_DLLS.format(rootfs=rootfs))
+        template = _BUNDLED_NOT_INSTALLED if bundled else _COLLECTED_NOT_INSTALLED
+        raise RootfsNotReadyError(template.format(rootfs=rootfs))
     try:
         ensure_windows_registry(rootfs)
     except OSError as exc:
-        raise RootfsNotReadyError(_NOT_WRITABLE.format(rootfs=rootfs, reason=exc)) from exc
+        raise RootfsNotReadyError(_rootfs_error(bundled, rootfs, str(exc))) from exc
     if not _emulation_writable(rootfs):
-        raise RootfsNotReadyError(_NOT_WRITABLE.format(rootfs=rootfs, reason="bin/ and registry/ are read-only"))
+        raise RootfsNotReadyError(_rootfs_error(bundled, rootfs, "bin/ and registry/ are read-only"))
+
+
+def _rootfs_error(bundled: bool, rootfs: str, reason: str) -> str:
+    template = _BUNDLED_NOT_WRITABLE if bundled else _COLLECTED_NOT_WRITABLE
+    return template.format(rootfs=rootfs, reason=reason)
+
+
+def default_rootfs_dir() -> str:
+    """The emulation rootfs directory of this SandAnalyze checkout (``examples/rootfs``)."""
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "examples", "rootfs")
+
+
+def install_bundled_rootfs(seed_dir: str | None = None, rootfs_dir: str | None = None) -> dict[str, str]:
+    """Install the DLL tree shipped with the image into every Windows profile that has none.
+
+    A rootfs volume is created empty on a new machine and is never updated by a rebuild, so the
+    container entrypoint runs this on every start; it only copies where DLLs are missing and
+    leaves a rootfs collected with ``dllscollector.bat`` alone. Returns a status per profile:
+    ``installed``, ``present``, ``not bundled`` or ``failed: <reason>``.
+    """
+    seed_dir = seed_dir or BUNDLED_ROOTFS
+    rootfs_dir = rootfs_dir or default_rootfs_dir()
+    results: dict[str, str] = {}
+    for profile in WINDOWS_PROFILES.values():
+        source = os.path.join(seed_dir, profile)
+        target = os.path.join(rootfs_dir, profile)
+        # Removed only after a complete copy: a leftover means an earlier attempt was cut short,
+        # so the copy is repeated over whatever half of it arrived.
+        marker = os.path.join(rootfs_dir, f".installing-{profile}")
+        try:
+            if not os.path.isdir(source):
+                results[profile] = "not bundled"
+            elif _dlls_present(target) and not os.path.exists(marker):
+                results[profile] = "present"
+            else:
+                os.makedirs(marker, exist_ok=True)
+                started = time.monotonic()
+                shutil.copytree(source, target, dirs_exist_ok=True)
+                prepare_windows_rootfs(target)
+                os.rmdir(marker)
+                dlls = sum(len(names) for _, _, names in os.walk(os.path.join(target, "Windows", "System32")))
+                results[profile] = f"installed {dlls} files in {time.monotonic() - started:.1f} s"
+        except (OSError, RootfsNotReadyError) as exc:
+            results[profile] = f"failed: {exc}"
+    return results
+
+
+def _main(argv: list[str]) -> int:
+    """Entry point of the container: ``python3 -m sandanalyze.rootfs_setup --install-bundled``."""
+    if argv != ["--install-bundled"]:
+        print("usage: python3 -m sandanalyze.rootfs_setup --install-bundled", file=sys.stderr)
+        return 2
+    if not bundled_rootfs_available():
+        return 0  # not the Docker image: there is nothing to install from
+    failed = False
+    for profile, status in install_bundled_rootfs().items():
+        ok = not status.startswith("failed")
+        failed |= not ok
+        if status != "present":
+            print(f"[{'+' if ok else '!'}] {profile}: {status}", flush=True)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(_main(sys.argv[1:]))

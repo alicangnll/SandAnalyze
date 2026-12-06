@@ -15,7 +15,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-from sandanalyze.rootfs_setup import windows_rootfs_state
+from sandanalyze.rootfs_setup import WINDOWS_PROFILES, bundled_rootfs_available, windows_rootfs_state
 
 ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 
@@ -275,8 +275,7 @@ class SandboxManager:
                     rootfs_list.append({"name": name, "path": os.path.relpath(full, self.project_root)})
 
         windows = {
-            arch: windows_rootfs_state(os.path.join(self.rootfs_dir, profile))
-            for arch, profile in (("x86_64", "x8664_windows"), ("x86", "x86_windows"))
+            arch: windows_rootfs_state(os.path.join(self.rootfs_dir, profile)) for arch, profile in WINDOWS_PROFILES.items()
         }
 
         return {
@@ -287,6 +286,7 @@ class SandboxManager:
             "dependencies": deps,
             "windows_rootfs_ready": any(state["ready"] for state in windows.values()),
             "windows_rootfs": windows,
+            "windows_rootfs_bundled": bundled_rootfs_available(),
             "rootfs_count": len(rootfs_list),
             "rootfs": rootfs_list,
             "profiles": ANALYSIS_PROFILES,

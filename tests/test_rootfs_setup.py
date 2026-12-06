@@ -1,11 +1,14 @@
-"""Regression tests for the Windows emulation rootfs preparation.
+"""Regression tests for the Windows emulation rootfs.
 
-A Windows job used to die inside Qiling ("Windows registry directory not found") whenever the
-rootfs profile lacked registry hives: the default on a fresh clone, in a Docker rootfs volume
-filled from an image built without dllscollector.bat output, and ever since dllscollector.bat
-stopped exporting the SAM / SECURITY hives. Missing hives are now generated on demand, an
-existing hive is never touched, and a rootfs without DLLs (or one the service cannot write to)
-stops the job with instructions instead of a raw loader error.
+Qiling's Windows backend needs PE-format system DLLs and six registry hives in the rootfs
+profile, and a Windows job used to die inside Qiling ("Windows registry directory not found")
+whichever of them was missing: the default on a fresh clone, in a Docker rootfs volume filled
+from an image built without them, and ever since dllscollector.bat stopped exporting the SAM and
+SECURITY hives. Covered here: the Docker image ships Wine's build of the DLLs and the container
+entrypoint installs it into any profile that has none (collected DLLs are never replaced, an
+interrupted copy is completed, a failure leaves the application usable), missing hives are
+generated on demand without touching existing ones, and a rootfs that cannot work stops the job
+with instructions that fit the deployment.
 
 Run with:
     python3 -B -m unittest discover -s tests -v
@@ -13,24 +16,31 @@ Run with:
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import os
+import shutil
 import struct
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 os.environ.setdefault("SANDANALYZE_QUIET_BOOT", "1")
 
 import app as web_app  # noqa: E402
 from auth_helpers import admin_client  # noqa: E402
+from sandanalyze import rootfs_setup  # noqa: E402
 from sandanalyze.rootfs_setup import (  # noqa: E402
     CORE_DLLS,
     WINDOWS_HIVES,
+    WINDOWS_PROFILES,
     RootfsNotReadyError,
     _build_hive,
+    _main,
     ensure_windows_registry,
+    install_bundled_rootfs,
     prepare_windows_rootfs,
     windows_rootfs_state,
 )
@@ -44,6 +54,8 @@ except ImportError:  # pragma: no cover
 
 COLLECTED_HIVES = ("SYSTEM", "SOFTWARE", "HARDWARE", "NTUSER.DAT")  # what dllscollector.bat exports
 SYNTHETIC_HIVES = ("SAM", "SECURITY")
+BUNDLED_DLLS = (*CORE_DLLS, "user32.dll")
+X64, X86 = WINDOWS_PROFILES["x86_64"], WINDOWS_PROFILES["x86"]
 
 
 def _xor_checksum(data: bytes) -> int:
@@ -74,6 +86,20 @@ def _isolate_manager_dirs(testcase: unittest.TestCase) -> str:
     return tmp.name
 
 
+def _write(path: str, content: bytes) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(content)
+
+
+def _system32(rootfs: str) -> str:
+    return os.path.join(rootfs, "Windows", "System32")
+
+
+def _marker(rootfs_dir: str, profile: str) -> str:
+    return os.path.join(rootfs_dir, f".installing-{profile}")
+
+
 PE64_STUB = b"MZ" + b"\x00" * 58 + struct.pack("<I", 64) + b"PE\x00\x00" + struct.pack("<H", 0x8664) + b"\x00" * 66
 
 
@@ -101,35 +127,30 @@ class TestRootfsPreparation(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.rootfs = os.path.join(self._tmp.name, "x8664_windows")
+        self.rootfs = os.path.join(self._tmp.name, X64)
         self.registry = os.path.join(self.rootfs, "Windows", "registry")
 
     def _install_dlls(self) -> None:
-        system32 = os.path.join(self.rootfs, "Windows", "System32")
-        os.makedirs(system32, exist_ok=True)
         for dll in CORE_DLLS:
-            open(os.path.join(system32, dll), "wb").close()
+            _write(os.path.join(_system32(self.rootfs), dll), b"")
 
     def test_status_never_touches_the_filesystem(self) -> None:
         self.assertEqual(windows_rootfs_state(self.rootfs), {"dlls_present": False, "writable": False, "ready": False})
         self.assertFalse(os.path.exists(self.rootfs))
 
-    def test_rootfs_without_dlls_fails_with_import_instructions(self) -> None:
+    def test_rootfs_without_dlls_fails_with_instructions_and_creates_nothing(self) -> None:
         with self.assertRaises(RootfsNotReadyError) as ctx:
             prepare_windows_rootfs(self.rootfs)
         message = str(ctx.exception)
         self.assertIn("Windows emulation rootfs is not installed", message)
         self.assertIn("dllscollector.bat", message)
-        self.assertIn("docker compose cp ./examples/rootfs/x8664_windows/. sandanalyze:/app/examples/rootfs/x8664_windows/", message)
-        self.assertIn("chown -R 10001:10001 /rootfs", message)
+        self.assertIn("bash examples/scripts/setup_windows_rootfs.sh", message)
         self.assertFalse(os.path.exists(self.rootfs))  # nothing is created for a rootfs that cannot work
 
     def test_missing_hives_are_generated_and_existing_ones_are_kept(self) -> None:
         self._install_dlls()
-        os.makedirs(self.registry)
         for hive in COLLECTED_HIVES:
-            with open(os.path.join(self.registry, hive), "wb") as f:
-                f.write(b"real hive from the collector host")
+            _write(os.path.join(self.registry, hive), b"real hive from the collector host")
 
         prepare_windows_rootfs(self.rootfs)
 
@@ -161,7 +182,7 @@ class TestRootfsPreparation(unittest.TestCase):
 
 
 class TestRootfsNotWritable(unittest.TestCase):
-    """`docker compose cp` leaves the copied tree owned by the operator account, not by the service."""
+    """A copied rootfs tree is typically owned by the account that copied it, not by the service."""
 
     SUBDIRS = ("", "bin", "registry", "Windows", "Windows/registry", "Windows/System32")
 
@@ -170,18 +191,16 @@ class TestRootfsNotWritable(unittest.TestCase):
             self.skipTest("root ignores directory permissions")
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.rootfs = os.path.join(self._tmp.name, "x8664_windows")
-        system32 = os.path.join(self.rootfs, "Windows", "System32")
-        os.makedirs(system32, exist_ok=True)
+        self.rootfs = os.path.join(self._tmp.name, X64)
         for dll in CORE_DLLS:
-            open(os.path.join(system32, dll), "wb").close()
+            _write(os.path.join(_system32(self.rootfs), dll), b"")
         prepare_windows_rootfs(self.rootfs)
 
     def _chmod(self, mode: int) -> None:
         for sub in self.SUBDIRS:
             os.chmod(os.path.join(self.rootfs, sub), mode)
 
-    def test_copied_tree_fails_with_the_ownership_fix(self) -> None:
+    def test_copied_tree_fails_with_a_local_ownership_fix(self) -> None:
         self._chmod(0o555)
         self.addCleanup(self._chmod, 0o755)
         self.assertEqual(windows_rootfs_state(self.rootfs), {"dlls_present": True, "writable": False, "ready": False})
@@ -189,8 +208,8 @@ class TestRootfsNotWritable(unittest.TestCase):
             prepare_windows_rootfs(self.rootfs)
         message = str(ctx.exception)
         self.assertIn("is not writable by the user running SandAnalyze", message)
-        self.assertIn("chown -R 10001:10001 /rootfs", message)
-        self.assertNotIn("dllscollector.bat", message)
+        self.assertIn("chmod -R u+w examples/rootfs/x8664_windows examples/rootfs/x86_windows", message)
+        self.assertNotIn("docker", message)
 
     def test_hive_that_cannot_be_written_is_reported_the_same_way(self) -> None:
         registry = os.path.join(self.rootfs, "Windows", "registry")
@@ -213,13 +232,167 @@ class TestRootfsNotWritable(unittest.TestCase):
             prepare_windows_rootfs(self.rootfs)
 
 
+class TestBundledInstall(unittest.TestCase):
+    """The container entrypoint installs the DLL tree shipped with the image into the rootfs volume."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.seed = os.path.join(self._tmp.name, "bundled")
+        self.rootfs_dir = os.path.join(self._tmp.name, "rootfs")
+        os.makedirs(self.rootfs_dir)
+        for profile in WINDOWS_PROFILES.values():
+            for name in BUNDLED_DLLS:
+                _write(os.path.join(self.seed, profile, "Windows", "System32", name), b"Wine build of " + name.encode())
+
+    def _installed(self, profile: str) -> str:
+        return os.path.join(self.rootfs_dir, profile)
+
+    def _snapshot(self, profile: str) -> dict:
+        snapshot = {}
+        for base, _, names in os.walk(self._installed(profile)):
+            for name in names:
+                path = os.path.join(base, name)
+                stat = os.stat(path)
+                snapshot[path] = (stat.st_ino, stat.st_mtime_ns)
+        return snapshot
+
+    def test_an_empty_volume_gets_both_profiles_ready(self) -> None:
+        results = install_bundled_rootfs(self.seed, self.rootfs_dir)
+        for profile in WINDOWS_PROFILES.values():
+            with self.subTest(profile=profile):
+                self.assertTrue(results[profile].startswith(f"installed {len(BUNDLED_DLLS)} files"), results[profile])
+                with open(os.path.join(_system32(self._installed(profile)), "user32.dll"), "rb") as f:
+                    self.assertEqual(f.read(), b"Wine build of user32.dll")
+                self.assertEqual(sorted(os.listdir(os.path.join(self._installed(profile), "Windows", "registry"))), sorted(WINDOWS_HIVES))
+                self.assertEqual(windows_rootfs_state(self._installed(profile))["ready"], True)
+                self.assertFalse(os.path.exists(_marker(self.rootfs_dir, profile)))
+
+    def test_a_later_start_changes_nothing(self) -> None:
+        install_bundled_rootfs(self.seed, self.rootfs_dir)
+        before = {profile: self._snapshot(profile) for profile in WINDOWS_PROFILES.values()}
+        self.assertEqual(set(install_bundled_rootfs(self.seed, self.rootfs_dir).values()), {"present"})
+        for profile in WINDOWS_PROFILES.values():
+            self.assertEqual(self._snapshot(profile), before[profile], profile)
+
+    def test_a_rootfs_collected_on_windows_is_never_replaced(self) -> None:
+        for dll in CORE_DLLS:
+            _write(os.path.join(_system32(self._installed(X86)), dll), b"collected with dllscollector.bat")
+        results = install_bundled_rootfs(self.seed, self.rootfs_dir)
+        self.assertEqual(results[X86], "present")
+        self.assertEqual(sorted(os.listdir(_system32(self._installed(X86)))), sorted(CORE_DLLS))
+        self.assertTrue(results[X64].startswith("installed"))  # the other profile is still filled in
+
+    def test_an_interrupted_install_is_completed(self) -> None:
+        install_bundled_rootfs(self.seed, self.rootfs_dir)
+        # The copy was cut short after the two files the readiness check looks for.
+        os.remove(os.path.join(_system32(self._installed(X64)), "user32.dll"))
+        os.makedirs(_marker(self.rootfs_dir, X64))
+        self.assertEqual(windows_rootfs_state(self._installed(X64))["ready"], True)  # would look complete
+
+        results = install_bundled_rootfs(self.seed, self.rootfs_dir)
+
+        self.assertTrue(results[X64].startswith("installed 3 files"))
+        self.assertTrue(os.path.isfile(os.path.join(_system32(self._installed(X64)), "user32.dll")))
+        self.assertFalse(os.path.exists(_marker(self.rootfs_dir, X64)))
+        self.assertEqual(results[X86], "present")
+
+    def test_a_profile_that_only_ever_had_the_directory_skeleton_is_filled(self) -> None:
+        # An older deployment whose jobs created the skeleton and hives but never had DLLs.
+        prepare_windows_rootfs(self._installed(X86), require_dlls=False)
+        results = install_bundled_rootfs(self.seed, self.rootfs_dir)
+        self.assertTrue(results[X86].startswith("installed 3 files"))
+        self.assertEqual(windows_rootfs_state(self._installed(X86))["ready"], True)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_a_volume_that_cannot_be_written_is_reported_without_stopping_the_other_profile(self) -> None:
+        install_bundled_rootfs(self.seed, self.rootfs_dir)
+        shutil.rmtree(self._installed(X86))
+        os.chmod(self.rootfs_dir, 0o555)
+        self.addCleanup(os.chmod, self.rootfs_dir, 0o755)
+
+        results = install_bundled_rootfs(self.seed, self.rootfs_dir)
+
+        self.assertTrue(results[X86].startswith("failed: "), results[X86])
+        self.assertIn("Permission denied", results[X86])
+        self.assertEqual(results[X64], "present")
+
+    def test_a_profile_missing_from_the_image_is_reported_as_not_bundled(self) -> None:
+        shutil.rmtree(os.path.join(self.seed, X86))
+        results = install_bundled_rootfs(self.seed, self.rootfs_dir)
+        self.assertEqual(results[X86], "not bundled")
+        self.assertTrue(results[X64].startswith("installed 3 files"))
+
+    def test_container_entry_point_exits_non_zero_only_when_an_install_failed(self) -> None:
+        with mock.patch.object(rootfs_setup, "BUNDLED_ROOTFS", self.seed), mock.patch.object(rootfs_setup, "default_rootfs_dir", return_value=self.rootfs_dir):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(_main(["--install-bundled"]), 0)
+            self.assertEqual(len(out.getvalue().splitlines()), 2)  # one line per installed profile
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(_main(["--install-bundled"]), 0)
+            self.assertEqual(out.getvalue(), "")  # a later start has nothing to say
+        self.assertEqual(_main([]), 2)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_container_entry_point_fails_when_an_install_fails(self) -> None:
+        install_bundled_rootfs(self.seed, self.rootfs_dir)
+        shutil.rmtree(self._installed(X86))
+        os.chmod(self.rootfs_dir, 0o555)
+        self.addCleanup(os.chmod, self.rootfs_dir, 0o755)
+        with mock.patch.object(rootfs_setup, "BUNDLED_ROOTFS", self.seed), mock.patch.object(rootfs_setup, "default_rootfs_dir", return_value=self.rootfs_dir):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(_main(["--install-bundled"]), 1)
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
+        self.assertIn("[!] x86_windows: failed: ", out.getvalue())
+
+    def test_without_a_bundled_rootfs_the_entry_point_does_nothing(self) -> None:
+        with mock.patch.object(rootfs_setup, "BUNDLED_ROOTFS", os.path.join(self._tmp.name, "absent")):
+            self.assertEqual(_main(["--install-bundled"]), 0)  # a checkout that is not the Docker image
+
+
+class TestInstructionsFollowTheDeployment(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.rootfs = os.path.join(self._tmp.name, X64)
+
+    def _bundled(self):
+        return mock.patch.object(rootfs_setup, "BUNDLED_ROOTFS", self._tmp.name)
+
+    def test_outside_docker_a_missing_rootfs_has_to_be_built_or_collected(self) -> None:
+        with self.assertRaises(RootfsNotReadyError) as ctx:
+            prepare_windows_rootfs(self.rootfs)
+        self.assertIn("bash examples/scripts/setup_windows_rootfs.sh", str(ctx.exception))
+        self.assertNotIn("docker compose", str(ctx.exception))
+
+    def test_in_docker_a_missing_install_points_at_the_container_and_its_log(self) -> None:
+        with self._bundled(), self.assertRaises(RootfsNotReadyError) as ctx:
+            prepare_windows_rootfs(self.rootfs)
+        message = str(ctx.exception)
+        self.assertIn("bundled with the image", message)
+        self.assertIn("docker compose up -d --force-recreate sandanalyze", message)
+        self.assertIn("docker compose logs sandanalyze", message)
+        self.assertNotIn("dllscollector.bat", message)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_in_docker_an_unwritable_rootfs_points_at_the_ownership_fix(self) -> None:
+        for dll in CORE_DLLS:
+            _write(os.path.join(_system32(self.rootfs), dll), b"")
+        prepare_windows_rootfs(self.rootfs)
+        for sub in ("", "bin", "registry"):
+            os.chmod(os.path.join(self.rootfs, sub), 0o555)
+            self.addCleanup(os.chmod, os.path.join(self.rootfs, sub), 0o755)
+        with self._bundled(), self.assertRaises(RootfsNotReadyError) as ctx:
+            prepare_windows_rootfs(self.rootfs)
+        self.assertIn("chown -R 10001:10001 /rootfs", str(ctx.exception))
+
+
 class TestJobUsesThePreparation(unittest.TestCase):
     """The real worker subprocess, against a rootfs directory that holds no Windows profile (a fresh clone)."""
 
     def setUp(self) -> None:
         self.rootfs_dir = _isolate_manager_dirs(self)
-        with open(os.path.join(web_app.manager.uploads_dir, "sample.exe"), "wb") as f:
-            f.write(PE64_STUB)
+        _write(os.path.join(web_app.manager.uploads_dir, "sample.exe"), PE64_STUB)
 
     @unittest.skipUnless(importlib.util.find_spec("qiling"), "qiling is not installed")
     def test_reverseeasy_without_dlls_stops_with_instructions_in_the_job_log(self) -> None:
@@ -228,14 +401,14 @@ class TestJobUsesThePreparation(unittest.TestCase):
         log = "\n".join(job.logs)
         self.assertIn("ReverseEasy stopped: Windows emulation rootfs is not installed", log)
         self.assertIn("/x8664_windows/Windows/System32 has no Windows DLLs", log)
-        self.assertIn("docker compose cp ./examples/rootfs/x8664_windows/. sandanalyze:/app/examples/rootfs/x8664_windows/", log)
+        self.assertIn("bash examples/scripts/setup_windows_rootfs.sh", log)
         self.assertNotIn("QlErrorFileNotFound", log)
         self.assertEqual(os.listdir(self.rootfs_dir), ["uploads"])  # no profile directory is created for a job that cannot run
 
     @unittest.skipUnless(importlib.util.find_spec("qiling"), "qiling is not installed")
     def test_windows_shellcode_run_prepares_the_registry_without_dlls(self) -> None:
         job = _wait(web_app.manager.start_job({"mode": "reverseeasy_shellcode", "shellcode_hex": "c3", "arch": "x86", "target_os": "windows", "timeout": 3000}))
-        registry = os.path.join(self.rootfs_dir, "x86_windows", "Windows", "registry")
+        registry = os.path.join(self.rootfs_dir, X86, "Windows", "registry")
         self.assertEqual(sorted(os.listdir(registry)), sorted(WINDOWS_HIVES))
         self.assertNotIn("Windows emulation rootfs", "\n".join(job.logs))
 
@@ -262,10 +435,11 @@ class TestShellcodeValuesAndStatus(unittest.TestCase):
                 self.assertEqual(job.target, f"shellcode ({expected})")
                 self.assertIn(_wait(job).status, ("completed", "failed"))  # a refused value never reaches a running job
 
-    def test_status_reports_each_windows_profile(self) -> None:
+    def test_status_reports_each_windows_profile_and_where_dlls_come_from(self) -> None:
         status = admin_client().get("/api/status").get_json()
         self.assertEqual(sorted(status["windows_rootfs"]), ["x86", "x86_64"])
         for state in status["windows_rootfs"].values():
             self.assertEqual(set(state), {"dlls_present", "writable", "ready"})
             self.assertEqual(state["ready"], state["dlls_present"] and state["writable"])
         self.assertEqual(status["windows_rootfs_ready"], any(s["ready"] for s in status["windows_rootfs"].values()))
+        self.assertIs(status["windows_rootfs_bundled"], False)  # the test suite does not run inside the image

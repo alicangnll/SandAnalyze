@@ -8,6 +8,12 @@
 # namespace instead of leaving a service that looks alive but is unreachable.
 set -eu
 
+# First start only: a new rootfs volume is empty and a rebuild never refills one that exists, so
+# the Windows DLLs bundled with the image are installed here, as the service user. If that fails
+# the application still starts and the Environment panel reports what is missing.
+python3 -m sandanalyze.rootfs_setup --install-bundled \
+    || echo "sandanalyze: the Windows rootfs bundled with the image could not be installed (see above)" >&2
+
 gunicorn --worker-class gthread --workers 1 --threads "${SANDANALYZE_THREADS:-16}" --timeout 600 --keep-alive 5 \
     --worker-tmp-dir /dev/shm --bind "${HOST:-0.0.0.0}:${PORT:-5050}" app:app &
 APP_PID=$!

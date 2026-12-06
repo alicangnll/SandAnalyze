@@ -593,11 +593,16 @@ class TestDeploymentFiles(unittest.TestCase):
             self.assertNotIn("go-version: \"1.22\"", text)
             self.assertNotIn("pull_request_target", text)
 
-    def test_runtime_image_contains_no_build_tools_and_two_stages(self) -> None:
+    def test_runtime_image_contains_no_build_tools(self) -> None:
         text = open(os.path.join(web_app.BASE_DIR, "Dockerfile"), encoding="utf-8").read()
-        self.assertEqual(text.count("FROM "), 2)
-        self.assertNotIn("gdb-multiarch", text)
-        self.assertIn("--no-index --find-links /wheels", text)
+        wheels, windows_rootfs, runtime = text.split("\nFROM ")[1:]  # three stages
+        self.assertTrue(wheels.startswith("python:3.12-slim AS wheels\n"))
+        self.assertTrue(windows_rootfs.startswith("python:3.12-slim AS windows-rootfs\n"))
+        self.assertTrue(runtime.startswith("python:3.12-slim\n"))
+        for tool in ("gdb-multiarch", "build-essential", "add-architecture"):
+            self.assertNotIn(tool, runtime)
+        self.assertNotIn("apt-get install", windows_rootfs)  # the DLL stage downloads two packages and installs nothing
+        self.assertIn("--no-index --find-links /wheels", runtime)
 
     def test_agent_hardening_is_present_in_source(self) -> None:
         agent = os.path.join(web_app.BASE_DIR, "tools", "sandacquire")
