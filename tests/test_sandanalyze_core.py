@@ -231,7 +231,7 @@ class TestInlineDisasmAndWebSecurity(unittest.TestCase):
         self.assertGreater(updater._parse_semver("v2.2.0"), updater._parse_semver("2.1.0"))
 
         # MCP tools count (72 tools)
-        self.assertEqual(len(mcp_server.MCP_TOOLS), 72)
+        self.assertEqual(len(mcp_server.MCP_TOOLS), 77)
 
     def test_rbac_roles_zipbomb_and_symbol_loader(self) -> None:
         from sandanalyze.safe_io import safe_zlib_decompress

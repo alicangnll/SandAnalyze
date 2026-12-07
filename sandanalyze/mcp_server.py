@@ -789,6 +789,61 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "detect_crypto_constants",
+        "description": "Detect cryptographic algorithms embedded in any file by their structural constants: AES S-box, SHA-1/256/512 and MD5 words, CRC polynomials, TEA delta, ChaCha/Salsa sigma, DES tables, Base64 alphabets. Every match carries its file offset, virtual address, section and confidence. Table-less implementations (AES-NI, computed CRC) carry no constant.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Binary, dump or any other uploaded file"},
+                "max_mb": {"type": "integer", "description": "Max MB to scan from the start of the file (default 256, max 1024)"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "fingerprint_libraries",
+        "description": "Identify statically-linked libraries and their exact versions from version banners in the strings (OpenSSL/BoringSSL/LibreSSL, zlib, libcurl, SQLite, Boost, Qt, Go, ...), so known CVEs of the pinned version can be checked.",
+        "inputSchema": {"type": "object", "properties": {"filename": {"type": "string", "description": "Binary filename"}}, "required": ["filename"]},
+    },
+    {
+        "name": "detect_ssl_pinning",
+        "description": "Detect TLS certificate pinning from structure, not from framework names alone: verification entry points among the imports (with the functions that call them), trust-manager symbols defined in the binary, embedded pin material (OkHttp sha256/ pins, PEM certificates, HPKP pin-sha256) and TLS-adjacent strings. Returns a confidence-backed verdict (high/medium/low/none), the evidence with addresses, hook/patch targets and interception notes per framework. Works on PE, ELF, Mach-O and APK.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Binary, APK or DEX filename"},
+                "with_callers": {"type": "boolean", "description": "Resolve the functions that call verification imports (PE only; default true)"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
+        "name": "analyze_capabilities",
+        "description": "Map imported Windows/POSIX APIs to malware capabilities with severity and MITRE ATT&CK technique (process injection, code injection, memory/process/registry/file/network/crypto/anti-analysis), list anti-debugging APIs and (x86/x64) anti-debug instructions such as rdtsc, sidt/sgdt or int 2d in the code, each with the calling functions. With `job_id` instead of `filename`, maps the API calls a sandbox job actually observed. An import shows what the binary can do, not what it did.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Binary filename (omit when job_id is given)"},
+                "job_id": {"type": "string", "description": "Sandbox job whose report is mapped (omit when filename is given)"},
+                "with_callers": {"type": "boolean", "description": "Resolve calling functions for imports (PE only; default true)"},
+                "scan_code": {"type": "boolean", "description": "Disassemble x86/x64 code for anti-debug instructions (default true)"},
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "audit_dangerous_calls",
+        "description": "Vulnerability triage of a native binary: imported functions that are classic bug sinks (strcpy/sprintf/gets/memcpy, the printf format-string family, system/exec, free) and taint sources (read/recv, getenv, file/path input), each with the functions that call it. Static hint only: it cannot tell whether the argument reaching a sink is bounded.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string", "description": "Binary filename"},
+                "with_callers": {"type": "boolean", "description": "Resolve calling functions for imports (PE only; default true)"},
+            },
+            "required": ["filename"],
+        },
+    },
+    {
         "name": "manage_cases",
         "description": "List, create, or switch isolated DFIR Case Workspaces (`cases/<id>/`) with per-case audit logs.",
         "inputSchema": {
@@ -1856,6 +1911,47 @@ class SandAnalyzeMCP:
             ep, payload = ep_map[name]
             res, _ = peer_rpc(peer["url"], peer["key_hex"], ep, payload, tls_fp=peer.get("tls_fingerprint", ""))
             return res
+
+        if name == "detect_crypto_constants":
+            from sandanalyze.crypto_detect import detect_crypto_constants
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return detect_crypto_constants(path, max_mb=max(1, min(1024, int(args.get("max_mb", 256)))))
+
+        if name == "fingerprint_libraries":
+            from sandanalyze.lib_fingerprint import fingerprint_libraries_in_file
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return fingerprint_libraries_in_file(path)
+
+        if name == "detect_ssl_pinning":
+            from sandanalyze.ssl_pinning import detect_ssl_pinning
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return detect_ssl_pinning(path, with_callers=bool(args.get("with_callers", True)))
+
+        if name == "analyze_capabilities":
+            from sandanalyze.api_catalogs import analyze_capabilities, map_observed_apis
+
+            if args.get("job_id"):
+                report = self.sandbox.get_job_report(str(args["job_id"]))
+                if report is None:
+                    raise FileNotFoundError(f"Job report not available yet: {args['job_id']}")
+                return map_observed_apis(entry.get("api", "") for entry in report.get("apis") or [])
+            if not args.get("filename"):
+                raise ValueError("Give either filename or job_id")
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return analyze_capabilities(
+                path,
+                with_callers=bool(args.get("with_callers", True)),
+                scan_code=bool(args.get("scan_code", True)),
+            )
+
+        if name == "audit_dangerous_calls":
+            from sandanalyze.api_catalogs import audit_dangerous_calls
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            return audit_dangerous_calls(path, with_callers=bool(args.get("with_callers", True)))
 
         raise ValueError(f"Unknown MCP tool: {name}")
 
