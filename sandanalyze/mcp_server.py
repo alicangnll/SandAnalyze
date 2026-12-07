@@ -1508,17 +1508,18 @@ class SandAnalyzeMCP:
             return {"filename": out_name, "saved_as": saved_as, "size": len(raw)}
 
         if name == "export_case_report":
-            from sandanalyze.report_exporter import export_html_report, export_stix21_bundle
+            from sandanalyze.report_exporter import collect_deep_findings, export_html_report, export_stix21_bundle
             from sandanalyze.timeline_engine import build_super_timeline
 
             path = self.sandbox.resolve_sample_path(args["filename"])
             insp = inspect_binary(path)
+            deep = collect_deep_findings(path)
             fmt = (args.get("format") or "stix").lower()
             if fmt == "html":
                 tl = build_super_timeline([(args["filename"], path)], limit=100)
-                html_str = export_html_report(args["filename"], insp, timeline=tl)
+                html_str = export_html_report(args["filename"], insp, timeline=tl, deep=deep)
                 return {"format": "html", "size": len(html_str), "download_url": f"/api/export/{args['filename']}?format=html"}
-            return export_stix21_bundle(args["filename"], insp)
+            return export_stix21_bundle(args["filename"], insp, deep=deep)
 
         if name == "analyze_windows_artifact":
             from sandanalyze.win_artifacts import analyze_windows_artifact

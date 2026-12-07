@@ -259,6 +259,21 @@
               <button class="die-node macho-only-tree hidden" data-subtab="macho_segments"><span class="die-tag">SEG</span><span data-i18n="tree.macho_segments">Segments</span></button>
               <button class="die-node macho-only-tree hidden" data-subtab="macho_dylibs"><span class="die-tag">DYB</span><span data-i18n="tree.macho_dylibs">Linked Dylibs</span></button>
 
+              <!-- Capability / ATT&CK, bug-prone calls, crypto constants, libraries and TLS pinning (native executables) -->
+              <div class="die-sep native-only-tree hidden"></div>
+              <div class="die-group native-only-tree hidden" data-group="deep">
+                <button class="die-node die-branch" data-subtab="capabilities" data-toggle-group="deep">
+                  <span class="die-caret">▾</span><span class="die-tag">CAP</span><span data-i18n="tree.deep">Capability &amp; ATT&amp;CK</span>
+                </button>
+                <div class="die-children">
+                  <button class="die-node" data-subtab="capabilities"><span class="die-tag">ATT</span><span data-i18n="tree.capabilities">Capabilities / ATT&amp;CK</span></button>
+                  <button class="die-node" data-subtab="dangerous_calls"><span class="die-tag">SNK</span><span data-i18n="tree.dangerous_calls">Bug-Prone Calls</span></button>
+                  <button class="die-node" data-subtab="crypto"><span class="die-tag">CRY</span><span data-i18n="tree.crypto">Crypto Constants</span></button>
+                  <button class="die-node" data-subtab="libraries"><span class="die-tag">LIB</span><span data-i18n="tree.libraries">Embedded Libraries</span></button>
+                  <button class="die-node" data-subtab="pinning"><span class="die-tag">PIN</span><span data-i18n="tree.pinning">TLS Pinning</span></button>
+                </div>
+              </div>
+
               <!-- APK / DEX -> Java Project Decompiler -->
               <div class="die-sep apk-only-tree hidden"></div>
               <button class="die-node apk-only-tree hidden" data-subtab="apk_java"><span class="die-tag">JAV</span><span data-i18n="tree.apk_java">APK &rarr; Java Project</span></button>
@@ -868,6 +883,13 @@
                 <div class="activity-scroll" id="insp-ios-body"></div>
               </div>
 
+              <!-- Capability / ATT&CK mapping and the other analyzers ported from Spectra -->
+              <div class="subview" id="subtab-capabilities"><div class="activity-scroll" id="insp-capabilities-body"></div></div>
+              <div class="subview" id="subtab-dangerous_calls"><div class="activity-scroll" id="insp-dangerous-body"></div></div>
+              <div class="subview" id="subtab-crypto"><div class="activity-scroll" id="insp-crypto-body"></div></div>
+              <div class="subview" id="subtab-libraries"><div class="activity-scroll" id="insp-libraries-body"></div></div>
+              <div class="subview" id="subtab-pinning"><div class="activity-scroll" id="insp-pinning-body"></div></div>
+
               <!-- VOLATILITY-STYLE RAM / MEMORY FORENSICS -->
               <div class="subview" id="subtab-memforensics">
                 <div class="activity-scroll" id="insp-memforensics-body"></div>
@@ -1351,6 +1373,7 @@
               <div class="subtabs">
                 <button class="jtab active" data-jtab="console" data-i18n="tab.console">Console</button>
                 <button class="jtab" data-jtab="apis" data-i18n="tab.apis">API Calls</button>
+                <button class="jtab" data-jtab="attack" data-i18n="tab.attack">Capabilities</button>
                 <button class="jtab" data-jtab="registry" data-i18n="tab.registry">Registry</button>
                 <button class="jtab" data-jtab="filesnet" data-i18n="tab.filesnet">Files &amp; Net</button>
                 <button class="jtab" data-jtab="procs" data-i18n="tab.procs">Proc &amp; Services</button>
@@ -1362,6 +1385,10 @@
 
             <div class="jview active" id="jtab-console">
               <pre class="console-output" id="job-console"></pre>
+            </div>
+
+            <div class="jview" id="jtab-attack">
+              <div class="activity-scroll" id="job-attack-body"></div>
             </div>
 
             <div class="jview" id="jtab-apis">

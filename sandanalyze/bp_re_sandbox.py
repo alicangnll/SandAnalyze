@@ -216,6 +216,45 @@ def create_re_sandbox_blueprint(
         except Exception as exc:
             return jsonify({"error": f"Xrefs analysis failed: {exc}"}), 500
 
+    # Focused analyzers ported from Spectra. Each is computed once per file state.
+    _DEEP_ANALYSES = {
+        "capabilities": ("sandanalyze.api_catalogs", "analyze_capabilities"),
+        "dangerous_calls": ("sandanalyze.api_catalogs", "audit_dangerous_calls"),
+        "crypto": ("sandanalyze.crypto_detect", "detect_crypto_constants"),
+        "libraries": ("sandanalyze.lib_fingerprint", "fingerprint_libraries_in_file"),
+        "pinning": ("sandanalyze.ssl_pinning", "detect_ssl_pinning"),
+    }
+
+    @bp.route("/api/inspect/<path:filename>/deep/<analysis>", methods=["GET"])
+    def api_deep_analysis(filename: str, analysis: str):
+        target = _DEEP_ANALYSES.get(analysis)
+        if not target:
+            return jsonify({"error": f"Unknown analysis '{analysis}'", "available": sorted(_DEEP_ANALYSES)}), 404
+        try:
+            path = manager.resolve_sample_path(filename)
+            fp = file_fingerprint(path)
+
+            def _compute():
+                import importlib
+
+                return getattr(importlib.import_module(target[0]), target[1])(path)
+
+            return jsonify(API_ANALYSIS_CACHE.get_or_compute((f"deep:{analysis}", fp), _compute))
+        except FileNotFoundError:
+            return jsonify({"error": "Sample not found"}), 404
+        except Exception as exc:
+            return jsonify({"error": f"{analysis} analysis failed: {exc}"}), 500
+
+    @bp.route("/api/jobs/<job_id>/capabilities", methods=["GET"])
+    def api_job_capabilities(job_id: str):
+        """Map the API calls a finished sandbox job observed to capabilities and ATT&CK techniques."""
+        report = manager.get_job_report(job_id)
+        if report is None:
+            return jsonify({"error": "Job report not available yet"}), 404
+        from sandanalyze.api_catalogs import map_observed_apis
+
+        return jsonify(map_observed_apis(entry.get("api", "") for entry in report.get("apis") or []))
+
     @bp.route("/api/callgraph/<path:filename>", methods=["GET"])
     def api_callgraph_sample(filename: str):
         try:

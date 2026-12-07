@@ -720,21 +720,22 @@ def create_dfir_blueprint(base_dir: str, manager: Any, annotations_store: Any) -
     @bp.route("/api/export/<path:filename>", methods=["GET"])
     def api_export_report(filename: str):
         try:
-            from sandanalyze.report_exporter import export_html_report, export_stix21_bundle
+            from sandanalyze.report_exporter import collect_deep_findings, export_html_report, export_stix21_bundle
             from sandanalyze.timeline_engine import build_super_timeline
 
             path = manager.resolve_sample_path(filename)
             fmt = (request.args.get("format") or "html").strip().lower()
             insp = inspect_binary(path)
+            deep = collect_deep_findings(path)
             if fmt == "stix":
-                bundle = export_stix21_bundle(filename, insp)
+                bundle = export_stix21_bundle(filename, insp, deep=deep)
                 resp = current_app.response_class(response=json.dumps(bundle, indent=2), status=200, mimetype="application/json")
                 resp.headers["Content-Disposition"] = f'attachment; filename="{os.path.basename(filename)}.stix.json"'
                 return resp
             tl = build_super_timeline([(filename, path)], limit=100)
             ann = annotations_store.get(filename)
             notes = (ann or {}).get("notes", "") if isinstance(ann, dict) else ""
-            html_doc = export_html_report(filename, insp, timeline=tl, notes=notes)
+            html_doc = export_html_report(filename, insp, timeline=tl, notes=notes, deep=deep)
             resp = current_app.response_class(response=html_doc, status=200, mimetype="text/html; charset=utf-8")
             resp.headers["Content-Disposition"] = f'attachment; filename="{os.path.basename(filename)}_report.html"'
             return resp

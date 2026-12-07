@@ -3281,7 +3281,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   border: 1px solid rgba(52, 211, 153, 0.32);
 }
 
-/* iOS / IPA analysis */
+/* iOS / IPA analysis and the analyzers ported from Spectra */
 .ios-summary {
   margin: 0 0 10px;
   white-space: pre-wrap;
@@ -3303,6 +3303,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
 }
 .ios-findings .fa-card strong { font-size: 12.5px; }
 .ios-section { margin-top: 10px; }
+.sev-text-high { color: #f87171; font-weight: 600; }
+.sev-text-critical { color: #f87171; font-weight: 700; }
+.sev-text-medium { color: #fbbf24; font-weight: 600; }
+.sev-text-info, .sev-text-low { color: var(--muted); font-weight: 600; }
+#job-attack-body pre { margin: 0; }
 .ios-note {
   padding: 8px 2px 2px;
   font-size: 11.5px;
@@ -3324,14 +3329,14 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   background: rgba(74, 222, 128, 0.12);
 }
 /* Equal columns of a fixed width: long keys and long texts wrap inside their own column. */
-.ios-table { table-layout: fixed; }
-.ios-table th, .ios-table td {
+.wrap-table { table-layout: fixed; }
+.wrap-table th, .wrap-table td {
   padding: 5px 8px;
   white-space: normal;
   overflow-wrap: anywhere;
   vertical-align: top;
 }
-.ios-table td.ios-nowrap { white-space: nowrap; overflow-wrap: normal; }
+.wrap-table td.ios-nowrap { white-space: nowrap; overflow-wrap: normal; }
 
 .mit-pill.off {
   color: var(--muted);

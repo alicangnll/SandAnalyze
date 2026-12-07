@@ -1026,6 +1026,9 @@ function switchInspectorView(subtab, mfTab, ufedTab, pcapTab, dockerTab, mbrTab)
   if (subtab === "apk_java" && state.selectedSample && state.apkJavaData?.forSample !== state.selectedSample) {
     loadApkJavaProject(state.selectedSample);
   }
+  if (DEEP_VIEWS[subtab] && state.selectedSample) {
+    loadDeepAnalysis(subtab);
+  }
 }
 
 $$("#inspector-tree .die-node").forEach((btn) => {
@@ -1320,6 +1323,7 @@ function renderInspection(r) {
   const isElf = fmt === "ELF";
   const isMacho = fmt === "Mach-O";
   const isApk = fmt.startsWith("APK") || fmt.startsWith("DEX");
+  const isNative = isPe || isElf || isMacho;
   $$("#inspector-tree .pe-only-tree").forEach((el) => el.classList.toggle("hidden", !isPe));
   $$("#inspector-tree .elf-only-tree").forEach((el) => el.classList.toggle("hidden", !isElf));
   $$("#inspector-tree .macho-only-tree").forEach((el) => el.classList.toggle("hidden", !isMacho));
@@ -1327,6 +1331,7 @@ function renderInspection(r) {
   $$("#inspector-tree .dotnet-only-tree").forEach((el) => el.classList.toggle("hidden", !r.dotnet_info));
   $$("#inspector-tree .gorust-only-tree").forEach((el) => el.classList.toggle("hidden", !r.gorust_info));
   $$("#inspector-tree .ios-only-tree").forEach((el) => el.classList.toggle("hidden", !r.ios_info));
+  $$("#inspector-tree .native-only-tree").forEach((el) => el.classList.toggle("hidden", !isNative));
 
   // Context-aware DFIR sidebar visibility: only show forensic groups matching the selected file
   const hasMem = Boolean(r.memory_forensics);
@@ -1611,7 +1616,7 @@ function renderIosInfo(info) {
   const show = (value) => (value === null || value === undefined || value === "" ? "—" : escapeHtml(String(plain(value))));
   const block = (title, body) => blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(title)}</div>${body}</div>`);
   const strip = (entries) => `<div class="kv-strip ios-kv">${cards(entries)}</div>`;
-  const table = (headers, rows) => `<div class="table-scroll"><table class="grid-table mono ios-table"><thead><tr>${headers.map((header) => `<th>${escapeHtml(header)}</th>`).join("")}</tr></thead><tbody>${rows.length ? rows.join("") : `<tr><td colspan="${headers.length}" class="muted">${escapeHtml(t("ios.none", "None found."))}</td></tr>`}</tbody></table></div>`;
+  const table = (headers, rows) => `<div class="table-scroll"><table class="grid-table mono wrap-table"><thead><tr>${headers.map((header) => `<th>${escapeHtml(header)}</th>`).join("")}</tr></thead><tbody>${rows.length ? rows.join("") : `<tr><td colspan="${headers.length}" class="muted">${escapeHtml(t("ios.none", "None found."))}</td></tr>`}</tbody></table></div>`;
   const cards = (entries) => entries
     .filter(([, value]) => value !== null && value !== undefined && value !== "" && !(Array.isArray(value) && !value.length))
     .map(([label, value]) => `<div class="kv"><span class="k">${escapeHtml(label)}</span><span class="v">${show(value)}</span></div>`)
@@ -1799,6 +1804,181 @@ function renderIosInfo(info) {
   list(t("ios.libraries", "Linked Libraries"), (info.linked_libraries || []).map((item) => item.path));
   list(t("ios.urls", "Embedded URLs"), info.urls);
   host.innerHTML = blocks.join("");
+}
+
+/* Capability / ATT&CK mapping, bug-prone calls, crypto constants, embedded libraries and TLS pinning
+   (ported from Spectra). Each view is loaded the first time it is opened for a sample. */
+const DEEP_VIEWS = {
+  capabilities: "insp-capabilities-body",
+  dangerous_calls: "insp-dangerous-body",
+  crypto: "insp-crypto-body",
+  libraries: "insp-libraries-body",
+  pinning: "insp-pinning-body",
+};
+const deepCache = {};
+
+// `widths` are column widths in percent: a fixed layout keeps every column inside the panel.
+function deepTable(headers, rows, widths = null) {
+  const cols = widths ? `<colgroup>${widths.map((width) => `<col style="width:${width}%">`).join("")}</colgroup>` : "";
+  return `<div class="table-scroll"><table class="grid-table mono wrap-table">${cols}<thead><tr>${headers.map((header) => `<th>${escapeHtml(header)}</th>`).join("")}</tr></thead><tbody>${rows.length ? rows.join("") : `<tr><td colspan="${headers.length}" class="muted">${escapeHtml(t("ios.none", "None found."))}</td></tr>`}</tbody></table></div>`;
+}
+
+const callerList = (callers) => (callers || []).map((caller) => caller.function || caller.address).filter(Boolean).join(", ") || "—";
+
+function attackBlocks(view, deepBlock, observed) {
+  const blocks = [];
+  const countHeader = t("deep.count", "Count");
+  const countCell = (entry) => (observed ? `<td>${Number(entry.count) || 1}</td>` : "");
+  deepBlock(
+    t("deep.techniques", "MITRE ATT&CK Techniques"),
+    deepTable(
+      [t("deep.technique_id", "ATT&CK ID"), t("deep.technique", "Technique"), t("deep.categories", "Categories")],
+      (view.techniques || []).map((technique) => `<tr><td>${escapeHtml(technique.id)}</td><td>${escapeHtml(technique.name)}</td><td>${escapeHtml((technique.categories || []).join(", "))}</td></tr>`),
+      [20, 40, 40],
+    ),
+  );
+  deepBlock(
+    t("deep.capabilities", "Capabilities"),
+    deepTable(
+      observed
+        ? [t("deep.severity", "Severity"), t("deep.capability", "Capability"), t("deep.api", "API"), countHeader, t("tbl.description", "Description"), t("deep.callers", "Called by")]
+        : [t("deep.severity", "Severity"), t("deep.capability", "Capability"), t("deep.api", "API"), t("tbl.description", "Description"), t("deep.callers", "Called by")],
+      (view.capabilities || []).flatMap((capability) =>
+        capability.apis.map((entry) => `<tr><td class="sev-text-${escapeHtml(entry.severity)}">${escapeHtml(entry.severity.toUpperCase())}</td><td>${escapeHtml(capability.category.replace(/_/g, " "))}</td><td>${escapeHtml(entry.api)}</td>${countCell(entry)}<td>${escapeHtml(entry.description || "")}</td><td>${escapeHtml(callerList(entry.callers))}</td></tr>`),
+      ),
+      observed ? [13, 15, 15, 11, 26, 20] : [16, 17, 17, 28, 22],
+    ),
+  );
+  deepBlock(
+    t("deep.antidebug_apis", "Anti-Debug APIs"),
+    deepTable(
+      observed
+        ? [t("deep.severity", "Severity"), t("deep.api", "API"), countHeader, t("ios.category", "Category"), t("tbl.description", "Description"), t("deep.callers", "Called by")]
+        : [t("deep.severity", "Severity"), t("deep.api", "API"), t("ios.category", "Category"), t("tbl.description", "Description"), t("deep.callers", "Called by")],
+      (view.anti_debug_apis || []).map((entry) => `<tr><td class="sev-text-${escapeHtml(entry.severity)}">${escapeHtml(entry.severity.toUpperCase())}</td><td>${escapeHtml(entry.api)}</td>${countCell(entry)}<td>${escapeHtml(entry.category.replace(/_/g, " "))}</td><td>${escapeHtml(entry.description || "")}</td><td>${escapeHtml(callerList(entry.callers))}</td></tr>`),
+      observed ? [13, 19, 11, 13, 23, 21] : [15, 21, 14, 26, 24],
+    ),
+  );
+  return blocks;
+}
+
+function renderDeepAnalysis(name, data) {
+  const host = document.getElementById(DEEP_VIEWS[name]);
+  if (!host) return;
+  const blocks = [];
+  const deepBlock = (title, body) => blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(title)}</div>${body}</div>`);
+  blocks.push(`<div class="activity-block"><pre class="ios-summary">${escapeHtml(data.summary || "")}</pre>${data.note ? `<div class="ios-note muted">${escapeHtml(data.note)}</div>` : ""}</div>`);
+  if (name === "capabilities") {
+    attackBlocks(data, deepBlock, false);
+    const scan = data.anti_debug_instructions || {};
+    if (scan.scanned) {
+      deepBlock(
+        t("deep.antidebug_code", "Anti-Debug Instructions in the Code"),
+        deepTable(
+          [t("tbl.instruction", "Instruction"), t("deep.severity", "Severity"), t("tbl.description", "Description"), t("deep.count", "Count"), t("deep.addresses", "Addresses")],
+          Object.entries(scan.hits || {}).map(([instruction, hit]) => `<tr><td>${escapeHtml(instruction)}</td><td class="sev-text-${escapeHtml(hit.severity)}">${escapeHtml(String(hit.severity).toUpperCase())}</td><td>${escapeHtml(hit.description || "")}</td><td>${Number(hit.count)}</td><td>${escapeHtml((hit.addresses || []).join(", "))}</td></tr>`),
+          [16, 11, 37, 8, 28],
+        ) + `<div class="ios-note muted">${escapeHtml(scan.note || "")}${scan.truncated ? ` (${escapeHtml(scan.bytes_scanned || "")} ${escapeHtml(t("sum.bytes", "bytes"))})` : ""}</div>`,
+      );
+    } else if (scan.note) {
+      deepBlock(t("deep.antidebug_code", "Anti-Debug Instructions in the Code"), `<div class="empty-line">${escapeHtml(scan.note)}</div>`);
+    }
+  } else if (name === "dangerous_calls") {
+    deepBlock(t("deep.sinks", "Bug-Prone Calls (Sinks)"), deepTable([t("deep.api", "API"), t("deep.risk", "Risk"), t("deep.callers", "Called by")], (data.sinks || []).map((sink) => `<tr><td>${escapeHtml(sink.api)}</td><td>${escapeHtml(sink.risk)}</td><td>${escapeHtml(callerList(sink.callers))}</td></tr>`), [22, 56, 22]));
+    deepBlock(t("deep.sources", "Input Sources"), deepTable([t("deep.api", "API"), t("tbl.description", "Description"), t("deep.callers", "Called by")], (data.sources || []).map((source) => `<tr><td>${escapeHtml(source.api)}</td><td>${escapeHtml(source.description)}</td><td>${escapeHtml(callerList(source.callers))}</td></tr>`), [22, 56, 22]));
+  } else if (name === "crypto") {
+    deepBlock(
+      t("deep.algorithms", "Cryptographic Algorithms"),
+      deepTable(
+        [t("deep.algorithm", "Algorithm"), t("tbl.type", "Type"), t("deep.confidence", "Confidence"), t("deep.constants", "Constants Matched")],
+        (data.algorithms || []).map((algorithm) => `<tr><td>${escapeHtml(algorithm.name)}</td><td>${escapeHtml(algorithm.category)}</td><td class="sev-text-${escapeHtml(algorithm.confidence === "high" ? "high" : algorithm.confidence === "low" ? "info" : "medium")}">${escapeHtml(algorithm.confidence)}</td><td>${escapeHtml((algorithm.constants_matched || []).join(", "))}</td></tr>`),
+        [24, 12, 15, 49],
+      ),
+    );
+    deepBlock(
+      t("deep.occurrences", "Occurrences"),
+      deepTable(
+        [t("deep.algorithm", "Algorithm"), t("deep.constant", "Constant"), t("tbl.offset", "Offset"), t("ios.address", "Address"), t("tbl.section", "Section")],
+        (data.detected || []).map((hit) => `<tr><td>${escapeHtml(hit.name)}</td><td>${escapeHtml(hit.constant)}</td><td class="mono">0x${Number(hit.file_offset).toString(16)}</td><td>${hit.vaddr !== undefined && hit.vaddr !== null ? "0x" + Number(hit.vaddr).toString(16) : "—"}</td><td>${escapeHtml(hit.section || "—")}</td></tr>`),
+        [20, 33, 13, 16, 18],
+      ),
+    );
+  } else if (name === "libraries") {
+    deepBlock(
+      t("deep.libraries", "Embedded Libraries"),
+      deepTable(
+        [t("deep.library", "Library"), t("tbl.version", "Version"), t("deep.evidence", "Evidence"), t("deep.note", "Note")],
+        (data.libraries || []).map((entry) => `<tr><td>${escapeHtml(entry.library)}</td><td>${escapeHtml(entry.version)}</td><td>${escapeHtml((entry.evidence || []).join("\n"))}</td><td>${escapeHtml(entry.note || "")}</td></tr>`),
+        [22, 13, 45, 20],
+      ) + ((data.presence_only || []).length ? `<div class="ios-note muted">${escapeHtml(t("deep.presence_only", "Present without a version banner"))}: ${escapeHtml(data.presence_only.join(", "))}</div>` : ""),
+    );
+  } else if (name === "pinning") {
+    const cards = [
+      [t("ios.verdict", "Verdict"), data.verdict],
+      [t("ios.confidence", "Confidence"), data.confidence],
+      [t("ios.pinning_frameworks", "Frameworks"), (data.frameworks || []).join(", ")],
+    ].filter(([, value]) => value)
+      .map(([label, value]) => `<div class="kv"><span class="k">${escapeHtml(label)}</span><span class="v">${escapeHtml(value)}</span></div>`)
+      .join("");
+    if (cards) blocks.push(`<div class="activity-block"><div class="kv-strip ios-kv">${cards}</div></div>`);
+    deepBlock(
+      t("ios.evidence", "Evidence"),
+      deepTable(
+        [t("tbl.kind", "Kind"), t("tbl.name", "Name"), t("tbl.details", "Details"), t("tbl.type", "Type"), t("deep.callers", "Called by")],
+        [16, 23, 26, 15, 20],
+        (data.findings || []).map((finding) => {
+          const callers = finding.callers || [];
+          return `<tr><td>${escapeHtml(finding.kind.replace(/_/g, " "))}</td><td>${escapeHtml(finding.symbol || finding.value || "")}</td><td>${escapeHtml(finding.detail || "")}</td><td>${finding.kind === "verify_import" ? escapeHtml(finding.pinning_specific ? t("deep.pinning_specific", "Pinning-specific") : t("deep.generic_verify", "Generic verification")) : "—"}</td><td>${escapeHtml(callers.map((caller) => `${caller.name || "sub"} (${caller.address || "?"})`).join(", "))}</td></tr>`;
+        }),
+      ),
+    );
+    deepBlock(t("deep.hook_targets", "Hook / Patch Targets"), deepTable([t("ios.address", "Address"), t("ios.name", "Name"), t("deep.reason", "Reason")], (data.hook_targets || []).map((target) => `<tr><td class="mono">${escapeHtml(target.address || "—")}</td><td>${escapeHtml(target.name || "—")}</td><td>${escapeHtml(target.reason)}</td></tr>`), [18, 28, 54]));
+    const methods = Object.entries(data.interception || {}).filter(([, entries]) => entries && entries.length);
+    if (methods.length) {
+      deepBlock(
+        t("deep.interception", "Interception Notes"),
+        methods.map(([method, entries]) => `<pre>${escapeHtml(method.toUpperCase())}\n${escapeHtml(entries.map((entry) => `  ${entry.framework}${entry.language ? ` (${entry.language})` : ""}: ${entry.technique}`).join("\n"))}</pre>`).join(""),
+      );
+    }
+    if ((data.strings || []).length) {
+      deepBlock(t("deep.tls_strings", "TLS-Related Strings"), `<pre>${escapeHtml(data.strings.map((entry) => entry.value).join("\n"))}</pre>`);
+    }
+  }
+  host.innerHTML = blocks.join("");
+}
+
+async function loadDeepAnalysis(name) {
+  const host = document.getElementById(DEEP_VIEWS[name]);
+  if (!host || !state.selectedSample) return;
+  const sample = state.selectedSample;
+  if (deepCache[name]?.forSample === sample) {
+    renderDeepAnalysis(name, deepCache[name].data);
+    return;
+  }
+  host.innerHTML = `<div class="empty-line">${escapeHtml(t("deep.loading", "Analysing…"))}</div>`;
+  try {
+    const data = await api(`/api/inspect/${encodeURIComponent(sample)}/deep/${name}`);
+    if (state.selectedSample !== sample) return; // the analyst moved on to another sample
+    deepCache[name] = { forSample: sample, data };
+    renderDeepAnalysis(name, data);
+  } catch (err) {
+    if (state.selectedSample === sample) host.innerHTML = `<div class="empty-line">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function loadJobCapabilities(jobId) {
+  const host = $("#job-attack-body");
+  if (!host) return;
+  try {
+    const view = await api(`/api/jobs/${jobId}/capabilities`);
+    const blocks = [`<div class="activity-block"><div class="pane-head">${escapeHtml(t("deep.observed", "Capabilities Observed at Runtime"))}</div><pre class="ios-summary">${escapeHtml(view.summary || "")}</pre>${view.note ? `<div class="ios-note muted">${escapeHtml(view.note)}</div>` : ""}</div>`];
+    attackBlocks(view, (title, body) => blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(title)}</div>${body}</div>`), true);
+    host.innerHTML = blocks.join("");
+  } catch (err) {
+    // The report is written when the job ends, so the first load usually comes too early.
+    const early = /not available/i.test(err.message);
+    host.innerHTML = `<div class="empty-line">${escapeHtml(early ? t("deep.waiting", "The report is written when the job finishes.") : err.message)}</div>`;
+  }
 }
 
 function renderMemoryMap(r) {
@@ -7155,10 +7335,12 @@ function clearReportViews() {
   $("#job-procs-body").innerHTML = `<tr><td colspan="4" class="muted">${escapeHtml(t("msg.no_procs", "No process, service, or dynamic API events recorded."))}</td></tr>`;
   $("#job-activity-body").innerHTML = `<div class="empty-line">${escapeHtml(t("msg.no_activity", "No alerts, IOCs, or dynamic strings recorded."))}</div>`;
   $("#job-maps-body").innerHTML = `<tr><td colspan="5" class="muted">${escapeHtml(t("msg.no_memmaps", "No memory map snapshot captured."))}</td></tr>`;
+  $("#job-attack-body").innerHTML = `<div class="empty-line">${escapeHtml(t("msg.no_apis", "No API calls captured."))}</div>`;
   $("#job-json-view").textContent = "";
 }
 
 async function loadJobReport(jobId) {
+  loadJobCapabilities(jobId);
   try {
     const rep = await api(`/api/jobs/${jobId}/report`);
     const exp = $("#export-report-btn");
