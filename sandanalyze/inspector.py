@@ -1868,6 +1868,135 @@ def _parse_apk(path: str, data: bytes) -> dict[str, Any]:
     }
 
 
+def _parse_ipa(path: str, data: bytes) -> dict[str, Any]:
+    """Parse an iOS app archive (an IPA or a zipped .app): identity, entitlements, signing, embedded code."""
+    from sandanalyze.ios_analyzer import analyze_ipa
+
+    info = analyze_ipa(path)
+    archs = info.get("archs") or []
+    if len(archs) == 1:
+        arch = {"arm64": "ARM64", "x86_64": "x86_64"}.get(archs[0], archs[0].upper())
+        bits = 32 if archs[0] in ("x86", "arm") else 64
+    elif archs:
+        arch, bits = f"Universal ({', '.join(archs)})", 64
+    else:
+        arch, bits = "iOS App", None
+
+    labels = {
+        "executable": "App executable", "extension": "App extension", "framework": "Framework",
+        "privacy manifest": "Privacy manifest", "provisioning profile": "Provisioning profile", "Info.plist": "Info.plist",
+    }
+    sections: list[dict[str, Any]] = []
+    extractables: list[dict[str, Any]] = []
+    strings_out: list[str] = []
+    with zipfile.ZipFile(path, "r") as zf:
+        names = set(zf.namelist())
+        for index, member in enumerate(info.get("members", [])):
+            try:
+                head = _zip_prefix(zf, member["path"], 512 * 1024)
+            except Exception:
+                head = b""
+            entropy = calculate_entropy(head[:256 * 1024])
+            code = member["kind"] in ("executable", "extension", "framework")
+            sections.append({
+                "name": os.path.basename(member["path"]), "virtual_address": "0x00000000", "virtual_size": member["size"],
+                "raw_offset": f"0x{member['offset']:08x}", "raw_size": member["compressed"],
+                "perms": "r-x" if code else "r--", "characteristics": labels[member["kind"]], "entropy": entropy,
+            })
+            extractables.append({
+                "kind": "ipa_entry", "index": index, "name": member["path"], "offset": f"0x{member['offset']:08x}",
+                "rva": "—", "size": member["size"], "entropy": entropy, "magic": labels[member["kind"]],
+            })
+        executable_path = (info.get("executable") or {}).get("path") or ""
+        if executable_path in names:
+            strings_out = extract_strings(_zip_prefix(zf, executable_path, 4 * 1024 * 1024), min_len=5, limit=300)
+
+    signature = info.get("code_signature") or {}
+    directories = signature.get("code_directories") or []
+    team = next((entry["team_id"] for entry in directories if entry.get("team_id")), "")
+    provisioning = info.get("provisioning") or {}
+    security = info.get("security") or {}
+    signatures = [
+        {
+            "category": "Package",
+            "name": "iOS App (IPA)",
+            "detail": f"{len(info.get('frameworks', []))} framework(s), {len(info.get('extensions', []))} extension(s), "
+            f"{len(info.get('permissions', []))} declared permission(s)",
+        }
+    ]
+    if provisioning.get("present"):
+        devices = provisioning.get("device_count")
+        signatures.append(
+            {
+                "category": "Provisioning",
+                "name": f"{provisioning.get('distribution', '')} profile".strip(),
+                "detail": f"{provisioning.get('team_name', '')} ({provisioning.get('team_id', '')}), "
+                f"{devices if devices is not None else 'all'} device(s), expires {str(provisioning.get('expires', ''))[:10]}",
+            }
+        )
+    if signature.get("present"):
+        hashes = ", ".join(sorted({entry["hash_type"] for entry in directories}))
+        signatures.append({"category": "Code Signature", "name": team or "no team identifier", "detail": f"{hashes or 'unknown hash'}, {len(signature.get('certificates', []))} certificate(s)"})
+
+    imports: list[dict[str, Any]] = []
+    if info.get("linked_libraries"):
+        imports.append({"dll": "Linked frameworks and libraries", "functions": [item["path"] for item in info["linked_libraries"]][:80]})
+    if info.get("imports"):
+        imports.append({"dll": "Imported symbols", "functions": info["imports"][:200]})
+
+    return {
+        "format": "IPA (iOS App)",
+        "platform_hint": "ios",
+        "arch": arch,
+        "bits": bits,
+        "entry_point": os.path.basename((info.get("executable") or {}).get("path") or ""),
+        "signature": {
+            "signed": bool(signature.get("present")),
+            "cert_type": "Apple code signature" if signature.get("present") else "",
+            "certificates": provisioning.get("certificates") or signature.get("certificates") or [],
+        },
+        "signatures": signatures,
+        "sections": sections[:60],
+        "imports": imports,
+        "extractables": extractables[:80],
+        "strings": strings_out,
+        "mitigations": _ios_mitigations(security),
+        "ios_info": info,
+    }
+
+
+def _ios_mitigations(security: dict[str, Any]) -> dict[str, bool]:
+    if not security:
+        return {}
+    return {
+        "PIE (ASLR)": bool(security.get("pie")),
+        "Stack Canary": bool(security.get("stack_canary")),
+        "Heap Execution Blocked": bool(security.get("heap_execution_blocked")),
+        "Hardened Runtime": bool(security.get("hardened_runtime")),
+    }
+
+
+def _add_ios_analysis(path: str, result: dict[str, Any]) -> None:
+    """What a bare Mach-O reveals beyond its structure: platform, imported symbols and, for iOS, the app analysis."""
+    from sandanalyze.ios_analyzer import analyze_ios_binary
+
+    try:
+        info = analyze_ios_binary(path)
+    except Exception as exc:
+        result["parse_warning"] = f"iOS analysis warning: {exc}"
+        return
+    if not info.get("is_macho"):
+        return
+    if info.get("platform"):
+        result["platform_hint"] = "ios" if info["platform"].startswith("iOS") else info["platform"].split(" (")[0].lower().replace(" ", "")
+    # The Mach-O parser lists the linked libraries but leaves their symbol table out.
+    if info.get("imports"):
+        result["imports"] = [{"dll": "Imported symbols", "functions": info["imports"][:400]}]
+    if info.get("platform_id") in (2, 3, 4, 5, 7, 8, 9):
+        result["ios_info"] = info
+        result["mitigations"] = _ios_mitigations(info.get("security") or {})
+
+
 def extract_artifact(path: str, kind: str, index: int = 0) -> tuple[str, bytes]:
     """Extract a PE resource, PE overlay, or APK DEX/.so entry as raw bytes."""
     if not os.path.isfile(path):
@@ -1892,6 +2021,21 @@ def extract_artifact(path: str, kind: str, index: int = 0) -> tuple[str, bytes]:
             raw = safe_zip_read(zf, zi.filename, max_bytes=64 * 1024 * 1024)
             safe_name = re.sub(r"[^a-zA-Z0-9_.-]+", "_", f"{base}_{os.path.basename(zi.filename)}")
             return safe_name, raw
+
+    if kind == "ipa_entry":
+        from sandanalyze.ios_analyzer import ipa_members
+        from sandanalyze.safe_io import assert_bounded_zip
+
+        assert_bounded_zip(path)
+        with zipfile.ZipFile(path, "r") as zf:
+            members = ipa_members(zf)
+            if index < 0 or index >= len(members):
+                raise ValueError(f"IPA entry index {index} not found")
+            member = members[index]
+            raw = safe_zip_read(zf, member["path"], max_bytes=128 * 1024 * 1024, max_ratio=2000)
+        leaf = os.path.basename(member["path"])
+        stem = leaf if "." in leaf else f"{base}_{re.sub(r'[^a-zA-Z0-9_.-]+', '_', leaf)}"
+        return stem, raw
 
     if kind == "overlay":
         if pefile is not None and data[:2] == b"MZ":
@@ -2019,6 +2163,7 @@ def inspect_binary(path: str) -> dict[str, Any]:
         and struct.unpack_from(("<" if data[:4] in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe") else ">") + "I", data, 12)[0] == 4
     ):
         result.update(_parse_macho(data))
+        _add_ios_analysis(path, result)
     elif data[:4] == b"dex\n":
         try:
             from sandanalyze.dex_analyzer import DexFile, disassemble_dex_preview
@@ -2073,8 +2218,10 @@ def inspect_binary(path: str) -> dict[str, Any]:
                     names = set(zf.namelist())
                 if "AndroidManifest.xml" in names or "classes.dex" in names or path.lower().endswith(".apk"):
                     result.update(_parse_apk(path, data))
+                elif any(name.startswith("Payload/") and name.endswith(".app/Info.plist") for name in names) or path.lower().endswith(".ipa"):
+                    result.update(_parse_ipa(path, data))
         except Exception as exc:
-            result["parse_warning"] = f"APK/ZIP/UFED parse warning: {exc}"
+            result["parse_warning"] = f"APK/IPA/ZIP/UFED parse warning: {exc}"
     else:
         from sandanalyze.browser_artifacts import analyze_browser_artifact, detect_browser_artifact
         from sandanalyze.doc_analyzer import analyze_document_file, detect_document_file

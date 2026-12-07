@@ -263,6 +263,10 @@
               <div class="die-sep apk-only-tree hidden"></div>
               <button class="die-node apk-only-tree hidden" data-subtab="apk_java"><span class="die-tag">JAV</span><span data-i18n="tree.apk_java">APK &rarr; Java Project</span></button>
 
+              <!-- iOS / IPA static analysis -->
+              <div class="die-sep ios-only-tree hidden"></div>
+              <button class="die-node ios-only-tree hidden" data-subtab="ios"><span class="die-tag">IOS</span><span data-i18n="tree.ios">iOS / IPA Analysis</span></button>
+
               <!-- .NET (CLR / CIL) & Go / Rust Analyzers -->
               <div class="die-sep dotnet-only-tree hidden"></div>
               <button class="die-node dotnet-only-tree hidden" data-subtab="dotnet"><span class="die-tag">CLR</span><span data-i18n="tree.dotnet">.NET / CLR (IL)</span></button>
@@ -857,6 +861,11 @@
               <!-- GO / RUST BINARY ANALYZER -->
               <div class="subview" id="subtab-gorust">
                 <div class="activity-scroll" id="insp-gorust-body"></div>
+              </div>
+
+              <!-- iOS / IPA static analysis -->
+              <div class="subview" id="subtab-ios">
+                <div class="activity-scroll" id="insp-ios-body"></div>
               </div>
 
               <!-- VOLATILITY-STYLE RAM / MEMORY FORENSICS -->

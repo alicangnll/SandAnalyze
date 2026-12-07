@@ -3281,6 +3281,58 @@ input:focus, select:focus, textarea:focus { border-color: var(--border-strong); 
   border: 1px solid rgba(52, 211, 153, 0.32);
 }
 
+/* iOS / IPA analysis */
+.ios-summary {
+  margin: 0 0 10px;
+  white-space: pre-wrap;
+  color: var(--text);
+}
+.ios-kv {
+  border: 1px solid var(--border);
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+}
+.ios-kv .kv { min-width: 0; }
+.ios-kv .kv .v {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.ios-findings {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 8px;
+}
+.ios-findings .fa-card strong { font-size: 12.5px; }
+.ios-section { margin-top: 10px; }
+.ios-note {
+  padding: 8px 2px 2px;
+  font-size: 11.5px;
+}
+.ios-pill {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 2px;
+}
+.ios-pill.on {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.16);
+}
+.ios-pill.off {
+  color: #86efac;
+  background: rgba(74, 222, 128, 0.12);
+}
+/* Equal columns of a fixed width: long keys and long texts wrap inside their own column. */
+.ios-table { table-layout: fixed; }
+.ios-table th, .ios-table td {
+  padding: 5px 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+.ios-table td.ios-nowrap { white-space: nowrap; overflow-wrap: normal; }
+
 .mit-pill.off {
   color: var(--muted);
   background: rgba(255, 255, 255, 0.04);

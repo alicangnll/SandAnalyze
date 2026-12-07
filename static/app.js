@@ -1326,6 +1326,7 @@ function renderInspection(r) {
   $$("#inspector-tree .apk-only-tree").forEach((el) => el.classList.toggle("hidden", !isApk));
   $$("#inspector-tree .dotnet-only-tree").forEach((el) => el.classList.toggle("hidden", !r.dotnet_info));
   $$("#inspector-tree .gorust-only-tree").forEach((el) => el.classList.toggle("hidden", !r.gorust_info));
+  $$("#inspector-tree .ios-only-tree").forEach((el) => el.classList.toggle("hidden", !r.ios_info));
 
   // Context-aware DFIR sidebar visibility: only show forensic groups matching the selected file
   const hasMem = Boolean(r.memory_forensics);
@@ -1587,10 +1588,217 @@ function renderInspection(r) {
   } else {
     $("#insp-tls-body").innerHTML = `<div class="empty-line">${escapeHtml(t("dyn.no_tls", "No TLS directory present."))}</div>`;
   }
+  // 16. iOS / IPA static analysis
+  renderIosInfo(r.ios_info);
+
   const tlsCbs = r.tls_callbacks || [];
   $("#insp-tls-cb-body").innerHTML = tlsCbs.length
     ? tlsCbs.map((cb) => `<tr><td>${escapeHtml(cb.index)}</td><td>${escapeHtml(cb.va)}</td><td>${escapeHtml(cb.rva)}</td><td>${escapeHtml(cb.section)}</td></tr>`).join("")
     : `<tr><td colspan="4" class="muted">${escapeHtml(t("dyn.no_tls_cb", "No TLS callbacks present."))}</td></tr>`;
+}
+
+/* iOS / IPA static analysis */
+function renderIosInfo(info) {
+  const host = $("#insp-ios-body");
+  if (!host) return;
+  if (!info) {
+    host.innerHTML = `<div class="empty-line">${escapeHtml(t("dyn.not_available", "Not available."))}</div>`;
+    return;
+  }
+  const blocks = [];
+  const isApp = info.kind === "ipa";
+  const plain = (value) => (Array.isArray(value) ? value.join(", ") : value && typeof value === "object" ? JSON.stringify(value) : value);
+  const show = (value) => (value === null || value === undefined || value === "" ? "—" : escapeHtml(String(plain(value))));
+  const block = (title, body) => blocks.push(`<div class="activity-block"><div class="pane-head">${escapeHtml(title)}</div>${body}</div>`);
+  const strip = (entries) => `<div class="kv-strip ios-kv">${cards(entries)}</div>`;
+  const table = (headers, rows) => `<div class="table-scroll"><table class="grid-table mono ios-table"><thead><tr>${headers.map((header) => `<th>${escapeHtml(header)}</th>`).join("")}</tr></thead><tbody>${rows.length ? rows.join("") : `<tr><td colspan="${headers.length}" class="muted">${escapeHtml(t("ios.none", "None found."))}</td></tr>`}</tbody></table></div>`;
+  const cards = (entries) => entries
+    .filter(([, value]) => value !== null && value !== undefined && value !== "" && !(Array.isArray(value) && !value.length))
+    .map(([label, value]) => `<div class="kv"><span class="k">${escapeHtml(label)}</span><span class="v">${show(value)}</span></div>`)
+    .join("");
+  const list = (title, items) => {
+    if (items && items.length) block(title, `<pre>${escapeHtml(items.join("\n"))}</pre>`);
+  };
+  const toggle = (label, on) => `<div class="kv"><span class="k">${escapeHtml(label)}</span><span class="v"><span class="ios-pill ${on ? "on" : "off"}">${on ? "ON" : "OFF"}</span></span></div>`;
+
+  const signature = info.code_signature || {};
+  const directories = signature.code_directories || [];
+  const security = info.security || {};
+  const team = directories.map((entry) => entry.team_id).find(Boolean) || "";
+  const signedLabel = !signature.present
+    ? t("ios.not_signed", "Not code-signed")
+    : security.ad_hoc
+      ? t("ios.adhoc_signed", "Ad-hoc (no Apple certificate)")
+      : team ? `${t("ios.team_signed", "Team")} ${team}` : t("ios.signed_no_team", "Signed (no team identifier)");
+  const distribution = { development: t("ios.development", "Development"), "ad hoc": t("ios.adhoc", "Ad hoc"), enterprise: t("ios.enterprise", "Enterprise"), "app store": t("ios.appstore", "App Store") };
+
+  blocks.push(`<div class="activity-block"><pre class="ios-summary">${escapeHtml(info.summary || "")}</pre><div class="kv-strip ios-kv">${cards(isApp
+    ? [
+        [t("ios.app", "App"), info.display_name || info.name],
+        [t("ios.bundle_id", "Bundle ID"), info.bundle_id],
+        [t("ios.version", "Version"), info.version ? `${info.version} (${info.build})` : ""],
+        [t("ios.platform", "Platform"), `${info.platform || ""} ${info.minimum_os ? `${info.minimum_os}+` : ""}`.trim()],
+        [t("ios.archs", "Architectures"), info.archs],
+        [t("ios.signed", "Code signature"), `${signedLabel}${security.hardened_runtime ? ` · ${t("ios.hardened", "Hardened runtime")}` : ""}`],
+        [t("ios.distribution", "Distribution"), distribution[info.distribution] || info.distribution],
+      ]
+    : [
+        [t("ios.platform", "Platform"), `${info.platform || ""} ${info.minimum_os ? `${info.minimum_os}+` : ""}`.trim()],
+        [t("ios.archs", "Architectures"), info.archs],
+        [t("ios.uuid", "UUID"), info.uuid],
+        [t("ios.signed", "Code signature"), `${signedLabel}${security.hardened_runtime ? ` · ${t("ios.hardened", "Hardened runtime")}` : ""}`],
+      ])}</div></div>`);
+
+  const findings = info.findings || [];
+  block(
+    t("ios.findings", "Findings"),
+    findings.length
+      ? `<div class="ios-findings">${findings
+          .map((finding) => `<div class="fa-card sev-${escapeHtml(finding.severity)}"><div class="fa-head"><span class="fa-badge sev-${escapeHtml(finding.severity)}">${escapeHtml(finding.severity.toUpperCase())}</span><strong>${escapeHtml(finding.title)}</strong></div><span class="muted">${escapeHtml(finding.detail)}</span></div>`)
+          .join("")}</div>`
+      : `<div class="empty-line">${escapeHtml(t("ios.no_findings", "No findings."))}</div>`,
+  );
+
+  if (isApp && info.permissions && info.permissions.length) {
+    block(
+      t("ios.permissions", "Declared Permissions"),
+      table(
+        [t("ios.permission", "Permission"), t("ios.key", "Key"), t("ios.purpose", "Stated Purpose")],
+        info.permissions.map((entry) => `<tr><td>${escapeHtml(entry.name)}</td><td>${escapeHtml(entry.key)}</td><td>${escapeHtml(entry.purpose)}</td></tr>`),
+      ),
+    );
+  }
+
+  const entitlements = Object.entries(info.entitlements || {});
+  if (entitlements.length) {
+    block(
+      t("ios.entitlements", "Entitlements (what the app is allowed to do)"),
+      table(
+        [t("ios.key", "Key"), t("ios.value", "Value")],
+        entitlements.map(([key, value]) => `<tr><td>${escapeHtml(key)}</td><td>${show(value)}</td></tr>`),
+      ) + (info.entitlements_source ? `<div class="ios-note muted">${escapeHtml(t("ios.source", "Source"))}: ${escapeHtml(info.entitlements_source)}</div>` : ""),
+    );
+  }
+
+  const provisioning = info.provisioning || {};
+  if (isApp && provisioning.present) {
+    const devices = provisioning.device_count ?? (provisioning.distribution === "enterprise" ? "all" : "");
+    block(
+      t("ios.provisioning", "Provisioning Profile"),
+      strip([
+        [t("ios.name", "Name"), provisioning.name],
+        [t("ios.team", "Team"), [provisioning.team_name, provisioning.team_id].filter(Boolean).join(" · ")],
+        [t("ios.distribution", "Distribution"), distribution[provisioning.distribution] || provisioning.distribution],
+        [t("ios.devices", "Provisioned devices"), devices],
+        [t("ios.created", "Created"), provisioning.created],
+        [t("ios.expires", "Expires"), provisioning.expires ? `${String(provisioning.expires).slice(0, 10)}${provisioning.expired ? ` (${t("ios.expired", "expired")})` : ""}` : ""],
+      ]) + (provisioning.certificates && provisioning.certificates.length
+        ? `<pre>${escapeHtml(provisioning.certificates.map((cert) => `${cert.subject}\n    SHA-256 ${cert.sha256}`).join("\n"))}</pre>`
+        : ""),
+    );
+  }
+
+  const ats = info.transport_security || {};
+  if (isApp && Object.keys(ats).length) {
+    block(
+      t("ios.ats", "App Transport Security"),
+      `<div class="kv-strip ios-kv">${[
+        [t("ios.ats_arbitrary", "Arbitrary loads allowed"), ats.allows_arbitrary_loads],
+        [t("ios.ats_web", "Relaxed for web content"), ats.allows_arbitrary_loads_in_web_content],
+        [t("ios.ats_media", "Relaxed for media"), ats.allows_arbitrary_loads_for_media],
+        [t("ios.local_network", "Local networking allowed"), ats.allows_local_networking],
+      ].map(([label, on]) => toggle(label, on)).join("")}</div>` +
+        (ats.exception_domains && ats.exception_domains.length
+          ? `<div class="ios-note">${escapeHtml(t("ios.ats_exceptions", "Exception domains"))}</div>` + table(
+              [t("ios.domain", "Domain"), "HTTP", "TLS"],
+              ats.exception_domains.map((domain) => `<tr><td>${escapeHtml(domain.domain)}${domain.includes_subdomains ? " *" : ""}</td><td>${domain.allows_insecure_http ? "allowed" : "—"}</td><td>${escapeHtml(domain.minimum_tls_version || "default")}</td></tr>`),
+            )
+          : ""),
+    );
+  }
+
+  if (Object.keys(security).length) {
+    const hardening = [
+      ["PIE (ASLR)", security.pie],
+      ["Stack Canary", security.stack_canary],
+      ["ARC", security.arc],
+      ["Heap Execution Blocked", security.heap_execution_blocked],
+      [t("ios.hardened", "Hardened runtime"), security.hardened_runtime],
+    ];
+    block(
+      t("ios.security", "Binary Security"),
+      `<div class="mit-grid">${hardening
+        .map(([label, on]) => {
+          const unknown = on === null || on === undefined;
+          return `<div class="mit-card ${unknown ? "" : on ? "mit-on" : "mit-off"}"><span class="mono">${escapeHtml(label)}</span><span class="mit-pill ${unknown ? "" : on ? "on" : "off"}">${unknown ? "n/a" : escapeHtml(on ? t("sum.enabled", "ENABLED") : t("sum.disabled", "DISABLED"))}</span></div>`;
+        })
+        .join("")}</div>` +
+        `<div class="ios-section"></div><div class="kv-strip ios-kv">${cards([
+          [t("ios.encryption", "FairPlay encryption"), security.encrypted ? "ON" : "OFF"],
+          [t("ios.identifier", "Identifier"), directories.map((entry) => entry.identifier).find(Boolean) || ""],
+          [t("ios.team_signed", "Team"), team || t("ios.none", "None found.")],
+          [t("ios.hash_type", "Hash type"), [...new Set(directories.map((entry) => entry.hash_type))]],
+          [t("ios.flags", "Flags"), [...new Set(directories.flatMap((entry) => entry.flags))]],
+        ])}</div>`,
+    );
+  }
+
+  block(
+    t("ios.indicators", "Checks in the Code"),
+    table(
+      [t("ios.category", "Category"), t("ios.name", "Name"), t("ios.evidence", "Evidence"), t("ios.address", "Address")],
+      (info.indicators || []).map((entry) => `<tr><td>${escapeHtml(String(entry.category).replace(/_/g, " "))}</td><td>${escapeHtml(entry.title)}</td><td>${escapeHtml(entry.evidence)}</td><td class="ios-nowrap">${escapeHtml(entry.vaddr || "—")}</td></tr>`),
+    ),
+  );
+
+  if (info.ssl_pinning) {
+    const pinning = info.ssl_pinning;
+    block(
+      t("ios.pinning", "TLS Certificate Pinning"),
+      strip([
+        [t("ios.verdict", "Verdict"), pinning.verdict],
+        [t("ios.confidence", "Confidence"), pinning.confidence],
+        [t("ios.pinning_frameworks", "Frameworks"), pinning.frameworks],
+      ]),
+    );
+  }
+
+  if (isApp) {
+    block(
+      t("ios.frameworks", "Embedded Frameworks"),
+      table(
+        [t("ios.name", "Name"), t("ios.version", "Version"), t("ios.archs", "Architectures"), t("ios.bundle_id", "Bundle ID")],
+        (info.frameworks || []).map((framework) => `<tr><td>${escapeHtml(framework.name)}</td><td>${escapeHtml(framework.version)}</td><td>${escapeHtml((framework.archs || []).join(", "))}</td><td>${escapeHtml(framework.bundle_id)}</td></tr>`),
+      ),
+    );
+    block(
+      t("ios.extensions", "App Extensions"),
+      table(
+        [t("ios.name", "Name"), t("ios.point", "Extension point"), t("ios.archs", "Architectures"), t("ios.bundle_id", "Bundle ID")],
+        (info.extensions || []).map((extension) => `<tr><td>${escapeHtml(extension.display_name || extension.name)}</td><td>${escapeHtml(extension.point)}</td><td>${escapeHtml((extension.archs || []).join(", "))}</td><td>${escapeHtml(extension.bundle_id)}</td></tr>`),
+      ),
+    );
+    const privacy = (info.privacy || {}).app;
+    if (privacy) {
+      block(t("ios.privacy", "Privacy Manifest"), `<div class="kv-strip ios-kv">${toggle(t("ios.tracking", "Tracks you"), privacy.tracking)}</div><div class="ios-section"></div>` + table(
+        [t("ios.key", "Key"), t("ios.value", "Value")],
+        [
+          privacy.tracking_domains.length ? `<tr><td>${escapeHtml(t("ios.tracking_domains", "Tracking domains"))}</td><td>${escapeHtml(privacy.tracking_domains.join(", "))}</td></tr>` : "",
+          privacy.collected_data_types.length ? `<tr><td>${escapeHtml(t("ios.collected", "Collected data types"))}</td><td>${escapeHtml(privacy.collected_data_types.join(", "))}</td></tr>` : "",
+          ...privacy.accessed_apis.map((entry) => `<tr><td>${escapeHtml(entry.api)}</td><td>${escapeHtml(entry.reasons.join(", "))}</td></tr>`),
+        ].filter(Boolean),
+      ));
+    }
+    const plist = Object.entries(info.info_plist || {});
+    if (plist.length) {
+      block(t("ios.plist", "Info.plist"), table([t("ios.key", "Key"), t("ios.value", "Value")], plist.map(([key, value]) => `<tr><td>${escapeHtml(key)}</td><td class="ios-wrap">${show(value)}</td></tr>`)));
+    }
+    list(t("ios.background", "Background Modes"), info.background_modes);
+    list(t("ios.schemes", "URL Schemes"), [...(info.url_schemes || []).map((scheme) => `${scheme}://`), ...(info.query_schemes || []).map((scheme) => `${scheme}:// (query)`)]);
+  }
+  list(t("ios.libraries", "Linked Libraries"), (info.linked_libraries || []).map((item) => item.path));
+  list(t("ios.urls", "Embedded URLs"), info.urls);
+  host.innerHTML = blocks.join("");
 }
 
 function renderMemoryMap(r) {

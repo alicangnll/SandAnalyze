@@ -844,6 +844,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "analyze_ios_app",
+        "description": "Static analysis of an iOS app (IPA or zipped .app) or of a bare iOS Mach-O: bundle identity and version, declared permissions (NS*UsageDescription), background modes, URL schemes, App Transport Security exceptions, entitlements signed into the executable, provisioning profile (development / ad hoc / enterprise / App Store, team, expiry), code signature, embedded frameworks and extensions, privacy manifest, binary hardening (PIE, stack canary, ARC, FairPlay encryption), jailbreak / simulator / debugger checks with addresses, TLS pinning and embedded URLs. iOS cannot be emulated here, so this is the iOS analysis.",
+        "inputSchema": {"type": "object", "properties": {"filename": {"type": "string", "description": ".ipa, zipped .app or iOS Mach-O filename"}}, "required": ["filename"]},
+    },
+    {
         "name": "manage_cases",
         "description": "List, create, or switch isolated DFIR Case Workspaces (`cases/<id>/`) with per-case audit logs.",
         "inputSchema": {
@@ -1946,6 +1951,15 @@ class SandAnalyzeMCP:
                 with_callers=bool(args.get("with_callers", True)),
                 scan_code=bool(args.get("scan_code", True)),
             )
+
+        if name == "analyze_ios_app":
+            from sandanalyze.ios_analyzer import analyze_ios
+
+            path = self.sandbox.resolve_sample_path(args["filename"])
+            result = analyze_ios(path)
+            if result.get("errors"):  # an agent must see that this is not an iOS app
+                raise ValueError(result["errors"][0])
+            return result
 
         if name == "audit_dangerous_calls":
             from sandanalyze.api_catalogs import audit_dangerous_calls

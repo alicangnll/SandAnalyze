@@ -21,7 +21,7 @@ import os
 import re
 from typing import Any
 
-from sandanalyze.binary_facts import android_identifier_strings, api_callers, binary_facts, iter_strings, map_offset
+from sandanalyze.binary_facts import android_identifier_strings, api_callers, binary_facts, iter_strings, map_offset, parse_binary
 
 DEFAULT_MAX_MB = 64
 
@@ -369,24 +369,19 @@ def interception_techniques(frameworks: list[str]) -> dict[str, list[dict[str, s
     return techniques
 
 
-def detect_ssl_pinning(path: str, with_callers: bool = True, max_mb: int = DEFAULT_MAX_MB) -> dict[str, Any]:
-    """`analyze_pinning_facts` over a PE, ELF, Mach-O, APK or DEX file."""
-    facts = binary_facts(path, max_mb=max_mb)
-    sections = facts["sections"] if facts["parsed"] else []
-    resolve_callers = with_callers and facts["format"] == "pe"
-    callers = api_callers(path) if resolve_callers else {}
-
+def _detect(facts: dict[str, Any], data: bytes, android_app: bool, callers: dict[str, list[dict[str, Any]]], resolve_callers: bool, filename: str) -> dict[str, Any]:
+    sections = facts["sections"]
     imports = [
         {"symbol": symbol, "callers": [{"address": c.get("address"), "name": c.get("function", "")} for c in callers.get(symbol, [])[:5]]}
         for symbol in facts["imports"]
         if match_verify_import(symbol)
     ]
     defined_names = [{"address": None, "name": name} for name in facts["exports"]]
-    if facts["android_app"]:
-        defined_names += [{"address": None, "name": name} for name in android_identifier_strings(facts["data"])]
+    if android_app:
+        defined_names += [{"address": None, "name": name} for name in android_identifier_strings(data)]
 
     strings = []
-    for offset, value in iter_strings(facts["data"]):
+    for offset, value in iter_strings(data):
         if any(keyword in value.lower() for keyword in SSL_STRING_KEYWORDS) or classify_pin_string(value) is not None:
             vaddr, _section = map_offset(sections, offset)
             strings.append({"address": vaddr if vaddr is not None else offset, "file_offset": offset, "value": value})
@@ -401,14 +396,21 @@ def detect_ssl_pinning(path: str, with_callers: bool = True, max_mb: int = DEFAU
     )
     result["interception"] = interception_techniques(result["frameworks"]) if result["frameworks"] else {}
     result["summary"] = f"{result['verdict']} [{confidence} confidence]" + (f": {', '.join(result['frameworks'])}" if result["frameworks"] else "")
-    result.update(
-        {
-            "filename": os.path.basename(path),
-            "format": facts["format"],
-            "native_libraries": facts.get("native_libraries", []),
-            "truncated": facts["truncated"],
-            "note": "Static evidence: an imported verification entry point shows the binary can drive TLS verification, not that pinning is active at runtime."
-            + ("" if resolve_callers else " The functions that call an import are resolved for PE files only."),
-        }
+    result.update({"filename": filename, "format": facts["format"], "native_libraries": facts.get("native_libraries", []), "truncated": bool(facts.get("truncated"))})
+    result["note"] = (
+        "Static evidence: an imported verification entry point shows the binary can drive TLS verification, not that pinning is active at runtime."
+        + ("" if resolve_callers else " The functions that call an import are resolved for PE files only.")
     )
     return result
+
+
+def detect_ssl_pinning(path: str, with_callers: bool = True, max_mb: int = DEFAULT_MAX_MB) -> dict[str, Any]:
+    """`analyze_pinning_facts` over a PE, ELF, Mach-O, APK or DEX file."""
+    facts = binary_facts(path, max_mb=max_mb)
+    resolve_callers = with_callers and facts["format"] == "pe"
+    return _detect(facts, facts["data"], facts["android_app"], api_callers(path) if resolve_callers else {}, resolve_callers, os.path.basename(path))
+
+
+def detect_ssl_pinning_in_bytes(data: bytes, android_app: bool = False) -> dict[str, Any]:
+    """The same analysis for bytes that are not a file of their own, such as an archive member."""
+    return _detect(parse_binary(data), data, android_app, {}, False, "")

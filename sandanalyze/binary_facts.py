@@ -248,11 +248,45 @@ LC_DYLD_INFO, LC_DYLD_INFO_ONLY, LC_EXPORTS_TRIE, LC_CHAINED_FIXUPS = 0x22, 0x80
 MACHO_MAGICS = {b"\xfe\xed\xfa\xce": (">", 32), b"\xce\xfa\xed\xfe": ("<", 32), b"\xfe\xed\xfa\xcf": (">", 64), b"\xcf\xfa\xed\xfe": ("<", 64)}
 
 
-def _macho_arch(cputype: int) -> tuple[str, int]:
+def macho_arch(cputype: int) -> tuple[str, int]:
+    """(architecture name, bits) of a Mach-O CPU type."""
     kind, wide = cputype & 0x00FFFFFF, bool(cputype & 0x01000000)
     table = {7: ("x86", "x86_64"), 12: ("arm", "arm64"), 18: ("powerpc", "powerpc64")}
     narrow, broad = table.get(kind, ("unknown", "unknown"))
     return (broad, 64) if wide else (narrow, 32)
+
+
+FAT_MAGICS = (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
+
+
+def macho_slices(data: bytes) -> list[dict[str, Any]]:
+    """The architecture slices of a Mach-O: one for a thin file, several for a universal binary."""
+    magic = data[:4]
+    if magic in FAT_MAGICS:
+        wide = magic == b"\xca\xfe\xba\xbf"
+        count = _u32(data, 4, ">")
+        if not 0 < count <= 64:
+            return []
+        entry = 32 if wide else 20
+        slices = []
+        for index in range(count):
+            cputype, _cpusubtype = struct.unpack_from(">ii", data, 8 + entry * index)
+            if wide:
+                offset, size = struct.unpack_from(">QQ", data, 8 + entry * index + 8)
+            else:
+                offset, size = struct.unpack_from(">II", data, 8 + entry * index + 8)
+            arch, bits = macho_arch(cputype)
+            slices.append({"arch": arch, "bits": bits, "cputype": cputype, "offset": offset, "size": size})
+        return slices
+    if magic in MACHO_MAGICS:
+        cputype = _s32(data, 4, MACHO_MAGICS[magic][0])
+        arch, bits = macho_arch(cputype)
+        return [{"arch": arch, "bits": bits, "cputype": cputype, "offset": 0, "size": len(data)}]
+    return []
+
+
+def _s32(data: bytes, off: int, e: str = "<") -> int:
+    return struct.unpack_from(e + "i", data, off)[0]
 
 
 def _uleb(data: bytes, pos: int) -> tuple[int, int]:
@@ -345,7 +379,7 @@ def _macho_facts(data: bytes, base: int = 0) -> dict[str, Any] | None:
     endian, bits = MACHO_MAGICS[magic]
     if len(data) < (32 if bits == 64 else 28):
         return None
-    arch, _ = _macho_arch(_u32(data, 4, endian))
+    arch, _ = macho_arch(_s32(data, 4, endian))
     command_count, commands_size = _u32(data, 16, endian), _u32(data, 20, endian)
     sections: list[dict[str, Any]] = []
     symtab = None
