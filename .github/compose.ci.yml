@@ -1,0 +1,6 @@
+# Used by the CI smoke test only. The stack is started exactly as documented (docker compose up),
+# on a host port nothing else on the runner uses; the application still listens on localhost only.
+services:
+  egress-guard:
+    ports: !override
+      - "127.0.0.1:5099:5050"
