@@ -1087,7 +1087,7 @@ async function loadEnvironment() {
       .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
       .join("");
 
-    // Real state of the two Windows profiles: DLLs present and writable by the service user.
+    // Real state of the two Windows profiles: DLLs present, and a directory the service user can copy them for a job.
     const win = env.windows_rootfs || {};
     const winArches = Object.keys(win);
     const winReady = winArches.filter((arch) => win[arch]?.ready);
@@ -1118,7 +1118,7 @@ async function loadEnvironment() {
       const [hintKey, commands] = !needsDlls
         ? bundled
           ? ["dyn.win_hint_owner", [ownerCmd]]
-          : ["dyn.win_hint_local_owner", ["chmod -R u+w examples/rootfs/x8664_windows examples/rootfs/x86_windows"]]
+          : ["dyn.win_hint_local_owner", ["chmod -R u+w examples/rootfs"]]
         : bundled
           ? ["dyn.win_hint_bundled", ["docker compose up -d --force-recreate sandanalyze", "docker compose logs sandanalyze"]]
           : ["dyn.win_hint", ["bash examples/scripts/setup_windows_rootfs.sh"]];

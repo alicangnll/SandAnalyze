@@ -539,6 +539,14 @@ class TestAiAssistantAndMcp(unittest.TestCase):
         out = rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "read_hex", "arguments": {"filename": "none.bin"}}})
         self.assertNotIn(web_app.BASE_DIR, out["result"]["content"][0]["text"])
 
+    def test_regex_budget_stops_a_single_catastrophic_search(self) -> None:
+        started = time.monotonic()
+        # About 2^30 backtracking steps: minutes of CPU time in an uninterrupted search.
+        with self.assertRaises(ValueError):
+            mcp_server._regex_filter(re.compile(r"(?:a+)+b"), ["a" * 30 + "c"] * 5, budget_s=0.5)
+        self.assertLess(time.monotonic() - started, 4)
+        self.assertEqual(mcp_server._regex_filter(re.compile(r"k\w+32\.dll", re.IGNORECASE), ["KERNEL32.dll", "ntdll.dll", "x" * 513]), ["KERNEL32.dll"])
+
     def test_keylog_input_is_capped(self) -> None:
         client = admin_client()
         name = "_unit_keylog_cap.pcap"
@@ -592,6 +600,17 @@ class TestDeploymentFiles(unittest.TestCase):
                 self.assertEqual(len(action[1]), 40, f"{wf}: {action[0]} is not pinned to a commit SHA")
             self.assertNotIn("go-version: \"1.22\"", text)
             self.assertNotIn("pull_request_target", text)
+
+    def test_ci_builds_the_image_and_smoke_tests_the_running_stack(self) -> None:
+        compose = "docker compose -f docker-compose.yml -f .github/compose.ci.yml"
+        text = open(os.path.join(root_ci(), ".github", "workflows", "ci.yml"), encoding="utf-8").read()
+        self.assertIn(f"{compose} up -d --build --wait", text)
+        self.assertIn("python3 -B tests/docker_smoke.py", text)
+        self.assertIn(f"{compose} down -v --remove-orphans", text)
+        self.assertIn("password :).*/\\1 [redacted]", text)  # the per-boot admin password stays out of the CI log
+        self.assertNotIn("${{", text)  # nothing that comes from a pull request reaches a shell command
+        override = open(os.path.join(root_ci(), ".github", "compose.ci.yml"), encoding="utf-8").read()
+        self.assertIn('"127.0.0.1:5099:5050"', override)  # localhost only, as in docker-compose.yml
 
     def test_runtime_image_contains_no_build_tools(self) -> None:
         text = open(os.path.join(web_app.BASE_DIR, "Dockerfile"), encoding="utf-8").read()

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from sandanalyze.engine import worker_environment
+from sandanalyze.rootfs_overlay import overlay_path, remove_overlay
 
 ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 
@@ -162,6 +163,7 @@ class QdbManager:
             "argv": config.get("argv", ""),
             "rootfs_base": self.rootfs_dir,
             "capture_telemetry": False,
+            "job_id": sid,  # names the session's scratch rootfs
         }
 
         master_fd, slave_fd = pty.openpty()
@@ -254,6 +256,9 @@ class QdbManager:
                     pass
                 session._master_fd = None
             rc = proc.wait() if proc is not None else 0
+            # The worker deletes its scratch rootfs itself; one killed by a stop cannot.
+            if path := overlay_path(session.id, self.rootfs_dir):
+                remove_overlay(path)
             session.return_code = rc
             session.finished_at = time.time()
             if session.status != "stopped":

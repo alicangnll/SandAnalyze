@@ -15,6 +15,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+from sandanalyze.rootfs_overlay import overlay_path, remove_overlay, remove_stale_overlays
 from sandanalyze.rootfs_setup import WINDOWS_PROFILES, bundled_rootfs_available, windows_rootfs_state
 
 ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
@@ -259,6 +260,7 @@ class SandboxManager:
         self._lock = threading.Lock()
         os.makedirs(self.uploads_dir, exist_ok=True)
         os.makedirs(self.reports_dir, exist_ok=True)
+        remove_stale_overlays(self.rootfs_dir)  # copies of jobs that were running when the previous server process died
 
     def get_environment_status(self) -> dict[str, Any]:
         deps = {
@@ -271,7 +273,7 @@ class SandboxManager:
         if os.path.isdir(self.rootfs_dir):
             for name in sorted(os.listdir(self.rootfs_dir)):
                 full = os.path.join(self.rootfs_dir, name)
-                if os.path.isdir(full):
+                if os.path.isdir(full) and not name.startswith("."):  # scratch copies and install markers
                     rootfs_list.append({"name": name, "path": os.path.relpath(full, self.project_root)})
 
         windows = {
@@ -323,6 +325,7 @@ class SandboxManager:
                 f"Concurrent sandbox limit reached ({active_running}/{max_jobs} running). "
                 f"Wait for a job to finish or raise SANDANALYZE_MAX_JOBS."
             )
+        remove_stale_overlays(self.rootfs_dir)  # the sweep at start-up skips copies younger than a minute
         job_id = uuid.uuid4().hex[:10]
         mode = config.get("mode", "reverseeasy_pe")
         engine = "reverseeasy" if mode.startswith("reverseeasy_") else "qiling"
@@ -335,6 +338,7 @@ class SandboxManager:
         worker_cfg = {key: config[key] for key in _CLIENT_JOB_KEYS if key in config}
         worker_cfg["engine"] = engine
         worker_cfg["rootfs_base"] = self.rootfs_dir
+        worker_cfg["job_id"] = job_id  # names the job's scratch rootfs
         worker_cfg["report_path"] = report_path
         timeout_ms = _clamp_job_timeout(worker_cfg.get("timeout"))
         worker_cfg["timeout"] = timeout_ms
@@ -412,6 +416,9 @@ class SandboxManager:
                         job.logs = job.logs[-2000:]
         finally:
             rc = proc.wait()
+            # The worker deletes its scratch rootfs itself; a killed one cannot.
+            if path := overlay_path(job.id, self.rootfs_dir):
+                remove_overlay(path)
             with self._lock:
                 job.return_code = rc
                 job.finished_at = time.time()

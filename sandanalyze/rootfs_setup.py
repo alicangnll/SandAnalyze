@@ -20,6 +20,8 @@ import sys
 import time
 from typing import Any
 
+from sandanalyze.rootfs_overlay import shared_path
+
 HIVE_FILETIME = 132679680000000000  # fixed timestamp (2020-01-01, FILETIME)
 
 WINDOWS_HIVES = ("SECURITY", "SAM", "SOFTWARE", "SYSTEM", "HARDWARE", "NTUSER.DAT")
@@ -66,14 +68,17 @@ _COLLECTED_NOT_INSTALLED = (
     "  (README: Optional Rootfs Setup)"
 )
 _BUNDLED_NOT_WRITABLE = (
-    "Windows emulation rootfs {rootfs} is not writable by the user running SandAnalyze ({reason}).\n"
-    "Fix its ownership from the Docker host:\n"
+    "Emulation rootfs {rootfs} is not writable by the user running SandAnalyze ({reason}).\n"
+    "Every job emulates in a private copy of the rootfs, created under this directory and deleted\n"
+    "when the job ends, so the directory has to be writable. Fix its ownership from the Docker host:\n"
     f"  {_FIX_OWNER}\n"
     "  (volume name: docker volume ls --filter name=rootfs)"
 )
 _COLLECTED_NOT_WRITABLE = (
-    "Windows emulation rootfs {rootfs} is not writable by the user running SandAnalyze ({reason}).\n"
-    "  chmod -R u+w examples/rootfs/x8664_windows examples/rootfs/x86_windows"
+    "Emulation rootfs {rootfs} is not writable by the user running SandAnalyze ({reason}).\n"
+    "Every job emulates in a private copy of the rootfs, created under this directory and deleted\n"
+    "when the job ends, so the directory has to be writable.\n"
+    "  chmod -R u+w examples/rootfs"
 )
 
 
@@ -144,22 +149,12 @@ def _dlls_present(rootfs: str) -> bool:
     return all(dll in names for dll in CORE_DLLS)
 
 
-def _emulation_writable(rootfs: str) -> bool:
-    """Emulation copies the sample into bin/ and stores registry changes in registry/.
-
-    Each directory either exists and must be writable itself (a copy that merged into an
-    existing profile leaves these owned by the copying account), or can still be created.
-    """
-    return all(
-        os.access(path if os.path.isdir(path) else rootfs, os.W_OK)
-        for path in (os.path.join(rootfs, "bin"), os.path.join(rootfs, "registry"))
-    )
-
-
 def windows_rootfs_state(rootfs: str) -> dict[str, Any]:
     """Readiness of one Windows rootfs profile (never modifies anything)."""
     dlls = _dlls_present(rootfs)
-    writable = _emulation_writable(rootfs)
+    # A job emulates in a private copy of the profile made next to it, so only that place must be
+    # writable; the profile itself may be read-only.
+    writable = os.access(os.path.dirname(rootfs) or os.curdir, os.W_OK)
     return {"dlls_present": dlls, "writable": writable, "ready": dlls and writable}
 
 
@@ -189,18 +184,19 @@ def bundled_rootfs_available() -> bool:
 def prepare_windows_rootfs(rootfs: str, require_dlls: bool = True) -> None:
     """Make `rootfs` usable for Qiling Windows emulation, or raise an error that says what to do."""
     bundled = bundled_rootfs_available()
+    # A job passes the private copy it emulates in; instructions name the shared directory instead.
+    shown = shared_path(rootfs)
     if require_dlls and not _dlls_present(rootfs):
         template = _BUNDLED_NOT_INSTALLED if bundled else _COLLECTED_NOT_INSTALLED
-        raise RootfsNotReadyError(template.format(rootfs=rootfs))
+        raise RootfsNotReadyError(template.format(rootfs=shown))
     try:
         ensure_windows_registry(rootfs)
     except OSError as exc:
-        raise RootfsNotReadyError(_rootfs_error(bundled, rootfs, str(exc))) from exc
-    if not _emulation_writable(rootfs):
-        raise RootfsNotReadyError(_rootfs_error(bundled, rootfs, "bin/ and registry/ are read-only"))
+        raise RootfsNotReadyError(rootfs_not_writable_error(bundled, shown, str(exc))) from exc
 
 
-def _rootfs_error(bundled: bool, rootfs: str, reason: str) -> str:
+def rootfs_not_writable_error(bundled: bool, rootfs: str, reason: str) -> str:
+    """Instructions for a rootfs directory SandAnalyze cannot write, fitting the deployment."""
     template = _BUNDLED_NOT_WRITABLE if bundled else _COLLECTED_NOT_WRITABLE
     return template.format(rootfs=rootfs, reason=reason)
 

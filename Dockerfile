@@ -60,7 +60,7 @@ COPY sandanalyze/ ./sandanalyze/
 COPY docker/app-run.sh /usr/local/bin/sandanalyze-run.sh
 COPY templates/ ./templates/
 COPY static/ ./static/
-# Emulation writes into the rootfs (sample bin/, dropped files), so it is owned by the service account.
+# Jobs emulate in private copies made under the rootfs directory, so it is owned by the service account.
 COPY --chown=10001:10001 examples/rootfs/ ./examples/rootfs/
 # Windows DLLs for emulation, root-owned and therefore read-only for the service. The entrypoint
 # copies them into the rootfs volume on first start; a rebuild never updates a volume that exists.

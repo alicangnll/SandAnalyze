@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from typing import Any
@@ -965,18 +966,36 @@ _MAX_REGEX_STRING_LENGTH = 512
 _REGEX_TIME_BUDGET_S = 3.0
 
 
-def _regex_filter(rx: "re.Pattern[str]", strings: list[str]) -> list[str]:
-    """Apply a client-supplied regex with guards against catastrophic backtracking (ReDoS)."""
-    kept: list[str] = []
-    deadline = time.monotonic() + _REGEX_TIME_BUDGET_S
-    for text in strings:
-        if len(text) > _MAX_REGEX_STRING_LENGTH:
-            continue
-        if rx.search(text):
-            kept.append(text)
-        if time.monotonic() > deadline:
-            raise ValueError("Regex search exceeded its time budget; use a more specific pattern")
-    return kept
+# Runs in its own short-lived process: the pattern and the strings arrive on argv / stdin, the
+# matching strings leave on stdout. Only the standard library is used, whatever the server imports.
+_REGEX_HELPER = """import json, re, sys
+rx = re.compile(sys.argv[1], int(sys.argv[2]))
+json.dump([text for text in json.load(sys.stdin) if rx.search(text)], sys.stdout)
+"""
+
+
+def _regex_filter(rx: "re.Pattern[str]", strings: list[str], budget_s: float | None = None) -> list[str]:
+    """Apply a client-supplied regex under a wall-clock budget that also holds for a single search.
+
+    The `re` engine cannot be interrupted: one catastrophically backtracking pattern kept a server
+    thread for as long as the search took, because the budget could only be checked between searches.
+    So the whole search runs in a helper process that is killed once the budget is spent.
+    """
+    candidates = [text for text in strings if len(text) <= _MAX_REGEX_STRING_LENGTH]
+    try:
+        run = subprocess.run(
+            [sys.executable, "-I", "-c", _REGEX_HELPER, rx.pattern, str(rx.flags)],
+            input=json.dumps(candidates).encode("utf-8"),
+            capture_output=True,
+            timeout=_REGEX_TIME_BUDGET_S if budget_s is None else budget_s,
+        )
+    except subprocess.TimeoutExpired:
+        raise ValueError("Regex search exceeded its time budget; use a more specific pattern") from None
+    except OSError as exc:
+        raise ValueError(f"Regex search could not be started: {exc}") from None
+    if run.returncode != 0:
+        raise ValueError("Regex search failed in its helper process")
+    return json.loads(run.stdout)
 
 
 _HOME_RE = re.compile(r"(?i)(?:/Users/|/home/|/var/folders/|/private/var/folders/|/tmp/)[^\s'\"]*")

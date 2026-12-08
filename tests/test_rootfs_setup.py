@@ -8,7 +8,9 @@ SECURITY hives. Covered here: the Docker image ships Wine's build of the DLLs an
 entrypoint installs it into any profile that has none (collected DLLs are never replaced, an
 interrupted copy is completed, a failure leaves the application usable), missing hives are
 generated on demand without touching existing ones, and a rootfs that cannot work stops the job
-with instructions that fit the deployment.
+with instructions that fit the deployment. A job emulates in a private copy of the profile (see
+test_rootfs_overlay.py), so the profile itself may be read-only; only the directory that holds the
+copies has to be writable.
 
 Run with:
     python3 -B -m unittest discover -s tests -v
@@ -21,6 +23,7 @@ import importlib.util
 import io
 import os
 import shutil
+import stat
 import struct
 import tempfile
 import time
@@ -31,7 +34,10 @@ os.environ.setdefault("SANDANALYZE_QUIET_BOOT", "1")
 
 import app as web_app  # noqa: E402
 from auth_helpers import admin_client  # noqa: E402
+from sandanalyze import rootfs_overlay  # noqa: E402
 from sandanalyze import rootfs_setup  # noqa: E402
+from sandanalyze import worker  # noqa: E402
+from sandanalyze.rootfs_overlay import PREFIX, SCRATCH_DIR, job_rootfs, use_rootfs  # noqa: E402
 from sandanalyze.rootfs_setup import (  # noqa: E402
     CORE_DLLS,
     WINDOWS_HIVES,
@@ -135,7 +141,8 @@ class TestRootfsPreparation(unittest.TestCase):
             _write(os.path.join(_system32(self.rootfs), dll), b"")
 
     def test_status_never_touches_the_filesystem(self) -> None:
-        self.assertEqual(windows_rootfs_state(self.rootfs), {"dlls_present": False, "writable": False, "ready": False})
+        # Nothing is installed, but the directory that would hold a job's private copy can be written.
+        self.assertEqual(windows_rootfs_state(self.rootfs), {"dlls_present": False, "writable": True, "ready": False})
         self.assertFalse(os.path.exists(self.rootfs))
 
     def test_rootfs_without_dlls_fails_with_instructions_and_creates_nothing(self) -> None:
@@ -184,52 +191,39 @@ class TestRootfsPreparation(unittest.TestCase):
 class TestRootfsNotWritable(unittest.TestCase):
     """A copied rootfs tree is typically owned by the account that copied it, not by the service."""
 
-    SUBDIRS = ("", "bin", "registry", "Windows", "Windows/registry", "Windows/System32")
-
     def setUp(self) -> None:
         if os.geteuid() == 0:
             self.skipTest("root ignores directory permissions")
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.rootfs = os.path.join(self._tmp.name, X64)
+        self.addCleanup(rootfs_overlay._unlock_directories, self._tmp.name)
+        self.rootfs_dir = self._tmp.name
+        self.rootfs = os.path.join(self.rootfs_dir, X64)
         for dll in CORE_DLLS:
             _write(os.path.join(_system32(self.rootfs), dll), b"")
         prepare_windows_rootfs(self.rootfs)
 
-    def _chmod(self, mode: int) -> None:
-        for sub in self.SUBDIRS:
-            os.chmod(os.path.join(self.rootfs, sub), mode)
+    def _lock(self, path: str) -> None:
+        for base, dirnames, names in os.walk(path):
+            for entry in [base, *(os.path.join(base, name) for name in dirnames + names)]:
+                if not os.path.islink(entry):
+                    os.chmod(entry, 0o555 if os.path.isdir(entry) else 0o444)
 
-    def test_copied_tree_fails_with_a_local_ownership_fix(self) -> None:
-        self._chmod(0o555)
-        self.addCleanup(self._chmod, 0o755)
+    def test_a_read_only_tree_is_ready_because_a_job_emulates_in_its_own_copy(self) -> None:
+        self._lock(self.rootfs)
+        self.assertEqual(windows_rootfs_state(self.rootfs), {"dlls_present": True, "writable": True, "ready": True})
+        with job_rootfs(self.rootfs_dir, "job1") as view:
+            copy = use_rootfs(view, X64)
+            prepare_windows_rootfs(copy)
+            _write(os.path.join(copy, "registry", "sample_diff.json"), b"registry changes of the job")
+            _write(os.path.join(copy, "bin", "sample.exe"), b"sample")
+        self.assertEqual(os.listdir(self.rootfs_dir), [X64])  # the job left nothing next to the shared profile
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.rootfs, "registry")).st_mode), 0o555)
+
+    def test_a_directory_that_cannot_hold_the_copies_is_not_ready(self) -> None:
+        os.chmod(self.rootfs_dir, 0o555)
+        self.addCleanup(os.chmod, self.rootfs_dir, 0o755)
         self.assertEqual(windows_rootfs_state(self.rootfs), {"dlls_present": True, "writable": False, "ready": False})
-        with self.assertRaises(RootfsNotReadyError) as ctx:
-            prepare_windows_rootfs(self.rootfs)
-        message = str(ctx.exception)
-        self.assertIn("is not writable by the user running SandAnalyze", message)
-        self.assertIn("chmod -R u+w examples/rootfs/x8664_windows examples/rootfs/x86_windows", message)
-        self.assertNotIn("docker", message)
-
-    def test_hive_that_cannot_be_written_is_reported_the_same_way(self) -> None:
-        registry = os.path.join(self.rootfs, "Windows", "registry")
-        os.remove(os.path.join(registry, "SAM"))
-        os.chmod(registry, 0o555)
-        self.addCleanup(os.chmod, registry, 0o755)
-        with self.assertRaises(RootfsNotReadyError) as ctx:
-            prepare_windows_rootfs(self.rootfs)
-        self.assertIn("is not writable by the user running SandAnalyze", str(ctx.exception))
-
-    def test_copy_merged_into_an_existing_profile_is_detected(self) -> None:
-        # The profile directory existed before (created by the service), the copy re-created bin/
-        # and registry/ inside it with the operator's ownership.
-        for sub in ("bin", "registry"):
-            os.chmod(os.path.join(self.rootfs, sub), 0o555)
-            self.addCleanup(os.chmod, os.path.join(self.rootfs, sub), 0o755)
-        self.assertTrue(os.access(self.rootfs, os.W_OK))
-        self.assertEqual(windows_rootfs_state(self.rootfs), {"dlls_present": True, "writable": False, "ready": False})
-        with self.assertRaises(RootfsNotReadyError):
-            prepare_windows_rootfs(self.rootfs)
 
 
 class TestBundledInstall(unittest.TestCase):
@@ -375,16 +369,19 @@ class TestInstructionsFollowTheDeployment(unittest.TestCase):
         self.assertNotIn("dllscollector.bat", message)
 
     @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
-    def test_in_docker_an_unwritable_rootfs_points_at_the_ownership_fix(self) -> None:
+    def test_in_docker_a_rootfs_that_cannot_hold_a_job_copy_points_at_the_ownership_fix(self) -> None:
         for dll in CORE_DLLS:
             _write(os.path.join(_system32(self.rootfs), dll), b"")
-        prepare_windows_rootfs(self.rootfs)
-        for sub in ("", "bin", "registry"):
-            os.chmod(os.path.join(self.rootfs, sub), 0o555)
-            self.addCleanup(os.chmod, os.path.join(self.rootfs, sub), 0o755)
+        os.chmod(self._tmp.name, 0o555)
+        self.addCleanup(os.chmod, self._tmp.name, 0o755)
+        config = {"mode": "reverseeasy_pe", "rootfs_base": self._tmp.name, "file_path": "sample.exe", "job_id": "job1"}
         with self._bundled(), self.assertRaises(RootfsNotReadyError) as ctx:
-            prepare_windows_rootfs(self.rootfs)
-        self.assertIn("chown -R 10001:10001 /rootfs", str(ctx.exception))
+            worker.run_job(config)
+        message = str(ctx.exception)
+        self.assertIn(f"Emulation rootfs {self._tmp.name} is not writable by the user running SandAnalyze", message)
+        self.assertIn("chown -R 10001:10001 /rootfs", message)
+        self.assertNotIn("chmod", message)
+        self.assertEqual(os.listdir(self._tmp.name), [X64])
 
 
 class TestJobUsesThePreparation(unittest.TestCase):
@@ -406,11 +403,22 @@ class TestJobUsesThePreparation(unittest.TestCase):
         self.assertEqual(os.listdir(self.rootfs_dir), ["uploads"])  # no profile directory is created for a job that cannot run
 
     @unittest.skipUnless(importlib.util.find_spec("qiling"), "qiling is not installed")
-    def test_windows_shellcode_run_prepares_the_registry_without_dlls(self) -> None:
-        job = _wait(web_app.manager.start_job({"mode": "reverseeasy_shellcode", "shellcode_hex": "c3", "arch": "x86", "target_os": "windows", "timeout": 3000}))
-        registry = os.path.join(self.rootfs_dir, X86, "Windows", "registry")
-        self.assertEqual(sorted(os.listdir(registry)), sorted(WINDOWS_HIVES))
-        self.assertNotIn("Windows emulation rootfs", "\n".join(job.logs))
+    @unittest.skipUnless(importlib.util.find_spec("qiling"), "qiling is not installed")
+    def test_windows_shellcode_prepares_the_registry_in_its_own_copy_and_leaves_nothing_behind(self) -> None:
+        prepared = {}
+
+        def spy(rootfs: str, require_dlls: bool = True) -> None:
+            prepare_windows_rootfs(rootfs, require_dlls)
+            prepared[rootfs] = sorted(os.listdir(os.path.join(rootfs, "Windows", "registry")))
+
+        copy = os.path.join(self.rootfs_dir, SCRATCH_DIR, PREFIX + "job1", X86)
+        config = {"mode": "reverseeasy_shellcode", "engine": "reverseeasy", "shellcode_hex": "c3", "arch": "x86", "target_os": "windows", "timeout": 3000, "rootfs_base": self.rootfs_dir, "job_id": "job1"}
+        with mock.patch("sandanalyze.reverseeasy.prepare_windows_rootfs", side_effect=spy), open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink):
+            worker.run_job(config)  # Qiling needs a real output file; its log is not what is tested here
+
+        self.assertEqual(prepared, {copy: sorted(WINDOWS_HIVES)})
+        self.assertFalse(os.path.exists(copy))
+        self.assertEqual(os.listdir(self.rootfs_dir), ["uploads"])  # no profile and no copy is left behind
 
 
 class TestShellcodeValuesAndStatus(unittest.TestCase):

@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ main, dev ]
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -48,3 +51,34 @@ jobs:
       - name: Run SandAcquire Go Unit Tests
         working-directory: tools/sandacquire
         run: go test -v ./...
+
+  # The image is what gets deployed, so every run builds it and starts it the way the README says
+  # (docker compose up) on a fresh volume, and tests/docker_smoke.py signs in and emulates.
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+
+      - name: Build the images and start the stack on a fresh volume
+        run: docker compose -f docker-compose.yml -f .github/compose.ci.yml up -d --build --wait --wait-timeout 300
+
+      - name: Smoke test (sign-in, Windows and Linux emulation, private rootfs per job)
+        run: python3 -B tests/docker_smoke.py
+
+      - name: Container log
+        if: always()
+        # The per-boot admin password is printed to the container log; it must not reach the CI log.
+        run: |
+          docker compose -f docker-compose.yml -f .github/compose.ci.yml ps -a
+          docker compose -f docker-compose.yml -f .github/compose.ci.yml logs --no-color --no-log-prefix 2>&1 \
+            | sed -E 's/(password :).*/\1 [redacted]/'
+
+      - name: Stop the stack and erase its volumes
+        if: always()
+        run: docker compose -f docker-compose.yml -f .github/compose.ci.yml down -v --remove-orphans

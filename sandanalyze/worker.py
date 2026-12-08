@@ -21,7 +21,13 @@ import time
 from collections import defaultdict
 from typing import Any
 
-from sandanalyze.rootfs_setup import RootfsNotReadyError, prepare_windows_rootfs
+from sandanalyze.rootfs_overlay import RootfsNotWritable, job_rootfs, use_rootfs
+from sandanalyze.rootfs_setup import (
+    RootfsNotReadyError,
+    bundled_rootfs_available,
+    prepare_windows_rootfs,
+    rootfs_not_writable_error,
+)
 
 
 WINDOWS_MONITORED_APIS = [
@@ -665,7 +671,7 @@ def _run_qiling(config: dict[str, Any]) -> int:
                 print(f"[+] Detected PE architecture: {arch_choice}", flush=True)
 
             ql_arch = QL_ARCH.X8664 if arch_choice == "x86_64" else QL_ARCH.X86
-            rootfs = config.get("rootfs") or os.path.join(
+            rootfs = config.get("rootfs") or use_rootfs(
                 rootfs_base, "x8664_windows" if arch_choice == "x86_64" else "x86_windows"
             )
             prepare_windows_rootfs(rootfs)
@@ -685,7 +691,7 @@ def _run_qiling(config: dict[str, Any]) -> int:
         elif mode == "windows_disk":
             src = config["file_path"]
             drive_id = int(config.get("drive_id", 0))
-            rootfs = config.get("rootfs") or os.path.join(rootfs_base, "x86_windows")
+            rootfs = config.get("rootfs") or use_rootfs(rootfs_base, "x86_windows")
             prepare_windows_rootfs(rootfs)
             target_bin = _ensure_bin_copy(src, rootfs)
             print(f"[*] Mapping \\\\.\\PHYSICALDRIVE{drive_id} -> FakeDrive", flush=True)
@@ -703,7 +709,7 @@ def _run_qiling(config: dict[str, Any]) -> int:
 
             src = config["file_path"]
             is_64 = mode == "android_arm64"
-            rootfs = config.get("rootfs") or os.path.join(rootfs_base, "arm64_android6")
+            rootfs = config.get("rootfs") or use_rootfs(rootfs_base, "arm64_android6")
 
             with open(src, "rb") as _f:
                 magic4 = _f.read(4)
@@ -995,7 +1001,7 @@ def _run_qiling(config: dict[str, Any]) -> int:
 
             src = config["file_path"]
             default_rtfs = "arm64_ios" if mode == "ios_arm64" else "x8664_macos"
-            rootfs = config.get("rootfs") or os.path.join(rootfs_base, default_rtfs)
+            rootfs = config.get("rootfs") or use_rootfs(rootfs_base, default_rtfs)
             target_bin = _ensure_bin_copy(src, rootfs)
 
             dyld_path = os.path.join(rootfs, "usr", "lib", "dyld")
@@ -1057,7 +1063,7 @@ def _run_qiling(config: dict[str, Any]) -> int:
                 "linux_riscv32": "riscv32_linux",
                 "freebsd_x86_64": "x8664_freebsd",
             }[mode]
-            rootfs = config.get("rootfs") or os.path.join(rootfs_base, default_rootfs)
+            rootfs = config.get("rootfs") or use_rootfs(rootfs_base, default_rootfs)
             target_bin = _ensure_bin_copy(src, rootfs)
 
             kwargs = {"verbose": verbose, "multithread": False}
@@ -1126,7 +1132,7 @@ def _run_qiling(config: dict[str, Any]) -> int:
             ql_os = os_map.get(target_os, QL_OS.LINUX)
             ql_arch = arch_map.get(arch_choice, QL_ARCH.X86)
             default_rtfs = rootfs_arch_map.get(arch_choice, f"x86_{target_os}")
-            rootfs = config.get("rootfs") or os.path.join(rootfs_base, default_rtfs)
+            rootfs = config.get("rootfs") or use_rootfs(rootfs_base, default_rtfs)
             if target_os == "windows" and arch_choice in ("x86", "x86_64"):
                 prepare_windows_rootfs(rootfs, require_dlls=False)
 
@@ -1170,12 +1176,19 @@ def _run_qiling(config: dict[str, Any]) -> int:
 
 
 def run_job(config: dict[str, Any]) -> int:
-    mode = config.get("mode", "")
-    if mode.startswith("reverseeasy_") or config.get("engine") == "reverseeasy":
-        from sandanalyze.reverseeasy import run_reverseeasy
+    rootfs = config.get("rootfs_base", "examples/rootfs")
+    # The job emulates in a private copy of the rootfs: what the sample writes cannot outlive it.
+    try:
+        with job_rootfs(rootfs, config.get("job_id")) as view:
+            config = {**config, "rootfs_base": view}
+            mode = config.get("mode", "")
+            if mode.startswith("reverseeasy_") or config.get("engine") == "reverseeasy":
+                from sandanalyze.reverseeasy import run_reverseeasy
 
-        return run_reverseeasy(config, _patch_qiling_compat, _write_report)
-    return _run_qiling(config)
+                return run_reverseeasy(config, _patch_qiling_compat, _write_report)
+            return _run_qiling(config)
+    except RootfsNotWritable as exc:
+        raise RootfsNotReadyError(rootfs_not_writable_error(bundled_rootfs_available(), rootfs, str(exc))) from exc
 
 
 if __name__ == "__main__":
