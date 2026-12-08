@@ -83,6 +83,9 @@ class Stack:
     def copies(self) -> list[str]:
         return self.container("python3", "-c", LIST_COPIES, COPIES).split()
 
+    def has_file(self, path: str) -> bool:
+        return self.container("python3", "-c", "import os, sys; print(os.path.isfile(sys.argv[1]))", path) == "True"
+
     def inspect(self) -> dict:
         return json.loads(self.container("python3", "-c", INSPECT, ROOTFS, MARKER, COPIES))
 
@@ -192,16 +195,21 @@ def smoke(stack: Stack) -> int:
 
     stack.upload("example_android_arm64", read(os.path.join(ROOT, "exefiles", "example_android_arm64")))
     job_id = stack.start_job("Android", {"filename": "example_android_arm64", "mode": "android_arm64", "timeout": 600000})
-    name = wait_for("the running job's private rootfs copy", lambda: (stack.copies() or [None])[0], limit=30)
-    copy = f"{COPIES}/{name}"
-    stack.container("test", "-f", f"{copy}/arm64_android6/system/bin/linker64")
-    stack.container("test", "-f", f"{copy}/arm64_android6/bin/example_android_arm64")
-    expect(stack.job(job_id).get("status") == "running", "the Android job ended before it could be stopped")
+    copy = f"{COPIES}/sandanalyze-rootfs-{job_id}"
+    wait_for("the running job's private rootfs copy", lambda: stack.copies() == [os.path.basename(copy)])
+
+    def sample_copied() -> bool:
+        expect(stack.job(job_id).get("status") == "running", "the Android job ended before it could be stopped")
+        return stack.has_file(f"{copy}/arm64_android6/bin/example_android_arm64")
+
+    # The copy starts out empty: the job fills it with the profile and the sample just before emulating.
+    wait_for("the job to copy the sample into its private rootfs", sample_copied)
+    expect(stack.has_file(f"{copy}/arm64_android6/system/bin/linker64"), f"the Android profile was not copied into {copy}")
     stack.call("POST", f"/api/jobs/{job_id}/stop")
     wait_for("the stopped job to end", lambda: stack.job(job_id).get("status") in FINAL)
     wait_for("the stopped job's copy to be deleted", lambda: not stack.copies())
     expect(stack.job(job_id)["status"] == "stopped", "the Android job was not stopped")
-    passed("a job that is stopped loses its private rootfs copy", name)
+    passed("a job that is stopped loses its private rootfs copy", os.path.basename(copy))
 
     status, session = stack.call("POST", "/api/qdb/sessions", {"filename": "exit_process.exe", "mode": "windows_sandbox", "arch": "x86_64", "argv": ""})
     expect(status == 201, f"starting a debugger session: HTTP {status} {session}")
